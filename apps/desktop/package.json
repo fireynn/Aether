@@ -10,17 +10,15 @@
     "build": "tsc -p tsconfig.json --noEmit && node scripts/bundle-desktop.mjs",
     "dist:win": "electron-builder --win --config electron-builder.yml"
   },
-  "dependencies": {
-    "@aether/ai-core": "*",
-    "bonjour-service": "^1.2.1",
-    "sql.js": "^1.12.0"
-  },
   "devDependencies": {
+    "@aether/ai-core": "*",
     "@types/node": "^22.10.2",
     "@types/sql.js": "^1.4.9",
+    "bonjour-service": "^1.2.1",
     "electron": "33.2.1",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.2",
+    "sql.js": "^1.12.0",
     "typescript": "^5.7.2"
   }
 }
