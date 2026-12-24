@@ -634,7 +634,7 @@ function registerIpc(): void {
 app.whenReady().then(async () => {
   // Allow microphone access for Skydive real-time VAD voice capture
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    if (permission === 'media' || permission === 'audioCapture' || permission === 'notifications') {
+    if (permission === 'media' || permission === 'notifications') {
       callback(true);
       return;
     }
