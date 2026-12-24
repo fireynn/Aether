@@ -28,19 +28,11 @@ const WIDGET_HTML = `<!doctype html>
   .dot { width: 8px; height: 8px; border-radius: 99px; background: #71717a; }
   .dot.live { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
   .dot.listen { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+  .dot.rec { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
   .head-right { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 4px; }
-  .seg {
-    display: inline-flex; background: #18181d; border-radius: 7px; padding: 2px;
-    border: 1px solid rgba(255,255,255,0.08);
-  }
-  .seg button {
-    border: none; background: transparent; color: #a1a1aa;
-    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 5px; cursor: pointer;
-  }
-  .seg button.active { background: #f4f4f5; color: #09090b; }
   .xbtn {
     border: none; background: transparent; color: #a1a1aa; width: 24px; height: 24px;
-    border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1;
+    border-radius: 6px; cursor: pointer; font-size: 14px; line-height: 1;
   }
   .xbtn:hover { background: rgba(255,255,255,0.1); color: #fff; }
   .model-row {
@@ -52,6 +44,12 @@ const WIDGET_HTML = `<!doctype html>
     flex: 1; background: #16161b; color: #e4e4e7; border: 1px solid rgba(255,255,255,0.1);
     border-radius: 7px; padding: 4px 7px; font-size: 11.5px; outline: none;
   }
+  .vu-wrap {
+    height: 3px; width: 100%; background: #16161b; overflow: hidden;
+  }
+  .vu-bar {
+    height: 100%; width: 0%; background: #38bdf8; transition: width 0.06s linear;
+  }
   .feed {
     flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px;
   }
@@ -59,12 +57,8 @@ const WIDGET_HTML = `<!doctype html>
     padding: 8px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.45;
     max-width: 92%; word-break: break-word;
   }
-  .bubble.user {
-    align-self: flex-end; background: #27272a; color: #fafafa;
-  }
-  .bubble.ai {
-    align-self: flex-start; background: #141418; border: 1px solid rgba(255,255,255,0.08); color: #e4e4e7;
-  }
+  .bubble.user { align-self: flex-end; background: #27272a; color: #fafafa; }
+  .bubble.ai { align-self: flex-start; background: #141418; border: 1px solid rgba(255,255,255,0.08); color: #e4e4e7; }
   .meta { font-size: 10.5px; color: #71717a; margin-top: 3px; font-family: Consolas, monospace; }
   .empty {
     margin: auto; text-align: center; color: #71717a; font-size: 12px; padding: 12px;
@@ -97,35 +91,33 @@ const WIDGET_HTML = `<!doctype html>
 <body>
   <div class="head">
     <div class="head-left">
-      <span id="dot" class="dot"></span>
-      <span>Skydive</span>
+      <span id="dot" class="dot live"></span>
+      <span>Skydive · Курсор активен</span>
     </div>
     <div class="head-right">
-      <div class="seg">
-        <button id="m-act" class="active" title="Выполнять действия">Делать</button>
-        <button id="m-guide" title="Подсветить на экране">Показать</button>
-      </div>
       <button id="mute-tts" class="xbtn" title="Озвучка вкл/выкл">🔊</button>
       <button id="close-btn" class="xbtn" title="Закрыть Skydive">×</button>
     </div>
   </div>
   <div class="model-row">
     <select id="model-sel"></select>
+    <button id="ref-btn" class="xbtn" title="Обновить список моделей">↻</button>
   </div>
+  <div class="vu-wrap"><div id="vu-bar" class="vu-bar"></div></div>
   <div id="feed" class="feed">
     <div class="empty">
       <strong style="color:#e4e4e7">Готов к голосовым командам</strong>
-      <span>Нажмите 🎤 для постоянного прослушивания (как в ChatGPT) или напишите: «открой YouTube», «открой Steam», «покажи настройки».</span>
+      <span>Нажмите 🎤 для реального микрофона (Groq Whisper ~250 мс) или напишите: «открой Steam», «открой YouTube».</span>
     </div>
   </div>
   <div class="dock">
-    <button id="mic-btn" class="cbtn" title="Постоянное прослушивание (Always-on)">🎤</button>
+    <button id="mic-btn" class="cbtn" title="Всегда слушать (VAD + Groq Whisper)">🎤</button>
     <input id="goal-in" placeholder="Скажите или напишите задачу..." />
     <button id="send-btn" class="cbtn send" title="Выполнить">↑</button>
     <button id="stop-btn" class="cbtn stop" style="display:none" title="Стоп (Ctrl+Shift+X)">■</button>
   </div>
   <div class="foot">
-    <span id="status-lbl">Ожидание · всегда поверх окон</span>
+    <span id="status-lbl">Курсор активен · Ctrl+Shift+X стоп</span>
     <span id="cost-lbl">0 ₽</span>
   </div>
 <script>
@@ -133,24 +125,33 @@ const WIDGET_HTML = `<!doctype html>
   const api = window.aetherDesktop;
   const feed = document.getElementById('feed');
   const dot = document.getElementById('dot');
+  const vuBar = document.getElementById('vu-bar');
   const statusLbl = document.getElementById('status-lbl');
   const costLbl = document.getElementById('cost-lbl');
   const modelSel = document.getElementById('model-sel');
+  const refBtn = document.getElementById('ref-btn');
   const goalIn = document.getElementById('goal-in');
   const micBtn = document.getElementById('mic-btn');
   const sendBtn = document.getElementById('send-btn');
   const stopBtn = document.getElementById('stop-btn');
-  const mAct = document.getElementById('m-act');
-  const mGuide = document.getElementById('m-guide');
   const muteBtn = document.getElementById('mute-tts');
   const closeBtn = document.getElementById('close-btn');
 
-  let mode = 'act';
   let running = false;
   let ttsOn = true;
-  let alwaysListen = false;
+  let vadActive = false;
   let currency = 'RUB';
-  let rec = null;
+
+  // Real Web Audio VAD + MediaRecorder state
+  let mediaStream = null;
+  let audioCtx = null;
+  let analyser = null;
+  let rafId = null;
+  let recorder = null;
+  let chunks = [];
+  let speakingNow = false;
+  let silenceStart = 0;
+  let transcribing = false;
 
   function fmtCost(usd) {
     if (!usd || usd <= 0) return currency === 'RUB' ? '0 ₽' : '$0.00';
@@ -181,48 +182,145 @@ const WIDGET_HTML = `<!doctype html>
     running = val;
     sendBtn.style.display = val ? 'none' : 'inline-flex';
     stopBtn.style.display = val ? 'inline-flex' : 'none';
-    dot.className = 'dot' + (val ? ' live' : alwaysListen ? ' listen' : '');
+    dot.className = 'dot' + (val ? ' live' : vadActive ? ' listen' : '');
   }
 
   function speakText(text) {
     if (!ttsOn || !text || !('speechSynthesis' in window)) return;
     try {
-      if (rec) { try { rec.stop(); } catch {} }
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'ru-RU';
-      u.onend = () => { if (alwaysListen && !running) startRec(); };
-      u.onerror = () => { if (alwaysListen && !running) startRec(); };
       window.speechSynthesis.speak(u);
     } catch {}
   }
 
-  function startRec() {
-    const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Ctor) { statusLbl.textContent = 'Микрофон не поддерживается'; return; }
+  async function blobToBase64(blob) {
+    return new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onloadend = () => {
+        const res = String(fr.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function startClipRecording() {
+    if (!mediaStream || recorder || transcribing || running) return;
+    chunks = [];
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+    recorder = new MediaRecorder(mediaStream, { mimeType: mime });
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      const usedMime = recorder ? recorder.mimeType : 'audio/webm';
+      recorder = null;
+      if (!chunks.length) return;
+      const blob = new Blob(chunks, { type: usedMime });
+      chunks = [];
+      if (blob.size < 1200) return;
+      transcribing = true;
+      statusLbl.textContent = 'Распознаю голос...';
+      try {
+        const b64 = await blobToBase64(blob);
+        const res = await api.skydiveTranscribe(b64, usedMime);
+        if (res && res.ok && res.text) {
+          statusLbl.textContent = 'Услышал (' + (res.provider || 'STT') + ')';
+          await runGoal(res.text);
+        } else if (res && res.error) {
+          statusLbl.textContent = res.error;
+        }
+      } catch (err) {
+        statusLbl.textContent = 'Ошибка STT';
+      } finally {
+        transcribing = false;
+      }
+    };
+    recorder.start();
+    dot.className = 'dot rec';
+    statusLbl.textContent = 'Слушаю вашу речь...';
+  }
+
+  function stopClipRecording() {
+    if (recorder && recorder.state === 'recording') {
+      try { recorder.stop(); } catch {}
+    }
+    speakingNow = false;
+    dot.className = 'dot' + (vadActive ? ' listen' : ' live');
+  }
+
+  function vadLoop() {
+    if (!vadActive || !analyser) return;
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) {
+      const v = (data[i] - 128) / 128;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / data.length);
+    const pct = Math.min(100, Math.round(rms * 420));
+    vuBar.style.width = pct + '%';
+
+    const ttsBusy = 'speechSynthesis' in window && window.speechSynthesis.speaking;
+    if (!running && !transcribing && !ttsBusy) {
+      const now = Date.now();
+      if (rms > 0.026) {
+        silenceStart = 0;
+        if (!speakingNow) {
+          speakingNow = true;
+          startClipRecording();
+        }
+      } else if (speakingNow) {
+        if (!silenceStart) silenceStart = now;
+        if (now - silenceStart > 850) {
+          stopClipRecording();
+        }
+      }
+    }
+    rafId = requestAnimationFrame(vadLoop);
+  }
+
+  async function enableVadMic() {
     try {
-      rec = new Ctor();
-      rec.lang = 'ru-RU';
-      rec.interimResults = false;
-      rec.continuous = false;
-      rec.onresult = (ev) => {
-        const txt = ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript.trim() : '';
-        if (txt && !running) {
-          runGoal(txt);
-        }
-      };
-      rec.onerror = () => {
-        if (alwaysListen && !running) setTimeout(startRec, 600);
-      };
-      rec.onend = () => {
-        if (alwaysListen && !running && !window.speechSynthesis.speaking) {
-          setTimeout(startRec, 350);
-        }
-      };
-      rec.start();
-      statusLbl.textContent = 'Слушаю голос... (скажите команду)';
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      audioCtx = new AudioContext();
+      const src = audioCtx.createMediaStreamSource(mediaStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+      vadActive = true;
+      micBtn.classList.add('mic-on');
       dot.className = 'dot listen';
-    } catch {}
+      statusLbl.textContent = 'Микрофон активен — говорите';
+      vadLoop();
+    } catch (e) {
+      statusLbl.textContent = 'Нет доступа к микрофону: ' + (e && e.message ? e.message : 'ошибка');
+      vadActive = false;
+      micBtn.classList.remove('mic-on');
+    }
+  }
+
+  function disableVadMic() {
+    vadActive = false;
+    micBtn.classList.remove('mic-on');
+    if (rafId) cancelAnimationFrame(rafId);
+    stopClipRecording();
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => t.stop());
+      mediaStream = null;
+    }
+    if (audioCtx) {
+      try { audioCtx.close(); } catch {}
+      audioCtx = null;
+    }
+    analyser = null;
+    vuBar.style.width = '0%';
+    dot.className = 'dot live';
+    statusLbl.textContent = 'Курсор активен · Ctrl+Shift+X стоп';
   }
 
   async function loadModels() {
@@ -236,12 +334,12 @@ const WIDGET_HTML = `<!doctype html>
         const info = cfg.providers[pid];
         if (!info || !info.configured) continue;
         const vis = (info.models || []).filter(m => m.supportsVision);
-        const src = vis.length ? vis : (info.models || []).slice(0, 1);
+        const src = vis.length ? vis : (info.models || []).slice(0, 2);
         for (const m of src) {
           const low = (m.id + ' ' + m.name).toLowerCase();
-          const isFree = pid === 'groq' || pid === 'github' || low.includes(':free') || m.id === 'openrouter/free';
-          const score = (isFree ? 0 : 1) + (pid === 'groq' ? -0.5 : low.includes('flash') || low.includes('mini') ? -0.2 : 0.3);
-          list.push({ value: pid + '::' + m.id, label: (isFree ? '⚡ Бесплатно' : '⚡ Быстрая') + ' · ' + info.name + ': ' + m.name, score });
+          const isFree = pid === 'groq' || pid === 'github' || pid === 'sambanova' || low.includes(':free') || m.id === 'openrouter/free';
+          const score = (isFree ? 0 : 1) + (pid === 'groq' ? -0.6 : low.includes('flash') || low.includes('mini') || low.includes('haiku') || low.includes('pixtral-12b') ? -0.25 : 0.3);
+          list.push({ value: pid + '::' + m.id, label: (isFree ? '⚡ 0 ₽' : '⚡ Быстрая') + ' · ' + info.name + ': ' + m.name, score });
         }
       }
       list.sort((a, b) => a.score - b.score);
@@ -249,7 +347,7 @@ const WIDGET_HTML = `<!doctype html>
       if (!list.length) {
         const o = document.createElement('option');
         o.value = 'auto::';
-        o.textContent = 'Fast-Path (добавьте API-ключ в Настройках для Vision)';
+        o.textContent = 'Fast-Path (добавьте Groq / CloudCompute / Gemini API)';
         modelSel.appendChild(o);
       } else {
         for (const it of list) {
@@ -272,29 +370,17 @@ const WIDGET_HTML = `<!doctype html>
     const provider = sep >= 0 ? val.slice(0, sep) : 'auto';
     const model = sep >= 0 ? val.slice(sep + 2) : '';
     setRunning(true);
-    statusLbl.textContent = mode === 'guide' ? 'Ищу на экране...' : 'Выполняю...';
-    await api.skydiveStart({ goal: text, mode, provider, model, maxSteps: mode === 'guide' ? 1 : 10, minimizeMainWindow: false });
+    statusLbl.textContent = 'Выполняю...';
+    await api.skydiveStart({ goal: text, mode: 'act', provider, model, maxSteps: 10, minimizeMainWindow: false });
   }
 
-  mAct.onclick = () => { mode = 'act'; mAct.classList.add('active'); mGuide.classList.remove('active'); };
-  mGuide.onclick = () => { mode = 'guide'; mGuide.classList.add('active'); mAct.classList.remove('active'); };
   muteBtn.onclick = () => { ttsOn = !ttsOn; muteBtn.textContent = ttsOn ? '🔊' : '🔇'; };
-  closeBtn.onclick = () => { if (api) api.skydiveCloseWidget(); };
+  closeBtn.onclick = () => { disableVadMic(); if (api) api.skydiveCloseWidget(); };
+  refBtn.onclick = () => loadModels();
   sendBtn.onclick = () => runGoal();
   stopBtn.onclick = () => { if (api) api.skydiveStop(); setRunning(false); };
   goalIn.onkeydown = (e) => { if (e.key === 'Enter') runGoal(); };
-
-  micBtn.onclick = () => {
-    alwaysListen = !alwaysListen;
-    micBtn.classList.toggle('mic-on', alwaysListen);
-    if (alwaysListen) {
-      startRec();
-    } else {
-      if (rec) { try { rec.stop(); } catch {} }
-      statusLbl.textContent = 'Ожидание · всегда поверх окон';
-      dot.className = 'dot';
-    }
-  };
+  micBtn.onclick = () => { if (vadActive) disableVadMic(); else enableVadMic(); };
 
   if (api && api.onSkydiveEvent) {
     api.onSkydiveEvent((ev) => {
@@ -308,8 +394,7 @@ const WIDGET_HTML = `<!doctype html>
         speakText(ev.speakText);
       } else if (ev.type === 'done') {
         setRunning(false);
-        statusLbl.textContent = 'Готово · слушаю';
-        if (alwaysListen && !window.speechSynthesis.speaking) setTimeout(startRec, 400);
+        statusLbl.textContent = vadActive ? 'Готово · слушаю голос' : 'Готово';
       } else if (ev.type === 'error') {
         setRunning(false);
         addBubble('ai', 'Ошибка: ' + (ev.message || 'сбой'));

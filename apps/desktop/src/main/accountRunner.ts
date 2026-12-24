@@ -103,10 +103,12 @@ const SERVICE_META: Record<
   },
 };
 
-const CHROME_DESKTOP_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const FIREFOX_AUTH_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0';
 
-const CHROME_SEC_CH_UA = '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"';
+function cleanNativeElectronUA(raw: string): string {
+  return raw.replace(/Electron\/[^\s]+\s?/g, '').replace(/Aether\/[^\s]+\s?/g, '');
+}
 
 function getDirectLoginUrl(profile: WebAccountProfile): string {
   switch (profile.service) {
@@ -140,16 +142,22 @@ export class AccountSessionManager {
     if (this.configuredPartitions.has(partition)) return;
     this.configuredPartitions.add(partition);
     const ses = session.fromPartition(partition);
-    ses.setUserAgent(CHROME_DESKTOP_UA);
+    const nativeCleanUA = cleanNativeElectronUA(ses.getUserAgent());
+    ses.setUserAgent(nativeCleanUA);
+
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
       const headers = { ...details.requestHeaders };
-      headers['User-Agent'] = CHROME_DESKTOP_UA;
-      if (headers['Sec-Ch-Ua'] !== undefined || headers['sec-ch-ua'] !== undefined) {
-        delete headers['sec-ch-ua'];
-        headers['Sec-Ch-Ua'] = CHROME_SEC_CH_UA;
-      }
-      if (headers['Sec-Ch-Ua-Platform'] !== undefined) {
-        headers['Sec-Ch-Ua-Platform'] = '"Windows"';
+      const isGoogleAuth = /^https:\/\/accounts\.google\./i.test(details.url);
+      if (isGoogleAuth) {
+        // Firefox UA avoids Chromium Sec-Ch-Ua / BotGuard mismatch that blocks Google's "Next" button in Electron
+        headers['User-Agent'] = FIREFOX_AUTH_UA;
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase().startsWith('sec-ch-ua')) {
+            delete headers[k];
+          }
+        }
+      } else {
+        headers['User-Agent'] = nativeCleanUA;
       }
       callback({ requestHeaders: headers });
     });
@@ -315,7 +323,7 @@ export class AccountSessionManager {
       },
     });
 
-    win.webContents.setUserAgent(CHROME_DESKTOP_UA);
+    win.webContents.setUserAgent(cleanNativeElectronUA(win.webContents.getUserAgent()));
 
     // Allow OAuth popups (e.g. "Continue with Google" in ChatGPT/Claude/Perplexity) inside the same partition
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -337,7 +345,7 @@ export class AccountSessionManager {
     });
 
     win.webContents.on('did-create-window', (childWin) => {
-      childWin.webContents.setUserAgent(CHROME_DESKTOP_UA);
+      childWin.webContents.setUserAgent(cleanNativeElectronUA(childWin.webContents.getUserAgent()));
       childWin.on('closed', () => {
         this.onAccountsChanged?.();
       });

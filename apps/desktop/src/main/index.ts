@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { exec, spawn, type ChildProcess } from 'node:child_process';
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import {
   DEFAULT_APP_PREFERENCES,
   fetchProviderModels,
@@ -33,6 +33,7 @@ import { AgentRunner } from './agent/loop';
 import { applyRollbackSnapshot } from './agent/tools';
 import { SkydiveEngine, type SkydiveStartParams } from './skydive/skydiveEngine';
 import { SkydiveWidgetWindow } from './skydive/skydiveWidget';
+import { transcribeSkydiveAudio } from './skydive/voiceTranscriber';
 
 let mainWindow: BrowserWindow | null = null;
 let db: AetherDatabase;
@@ -476,13 +477,18 @@ function registerIpc(): void {
     if (!skydiveWidget) {
       skydiveWidget = new SkydiveWidgetWindow(SkydiveWidgetWindow.resolvePreload(__dirname));
     }
+    await skydive?.showCursorOverlay();
     await skydiveWidget.open();
     return { ok: true };
   });
   ipcMain.handle('aether:skydiveCloseWidget', () => {
     skydive?.stop('Виджет закрыт');
+    skydive?.hideCursorOverlay();
     skydiveWidget?.close();
     return { ok: true };
+  });
+  ipcMain.handle('aether:skydiveTranscribe', async (_, audioBase64: string, mimeType: string) => {
+    return await transcribeSkydiveAudio(audioBase64, mimeType, vault);
   });
   ipcMain.handle('aether:skydiveStart', async (_, params: SkydiveStartParams) => {
     if (!skydive) return { ok: false, message: 'Skydive не инициализирован' };
@@ -626,6 +632,15 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(async () => {
+  // Allow microphone access for Skydive real-time VAD voice capture
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (permission === 'media' || permission === 'audioCapture' || permission === 'notifications') {
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+
   db = new AetherDatabase();
   await db.init();
 

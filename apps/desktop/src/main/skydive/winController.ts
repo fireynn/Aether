@@ -41,6 +41,7 @@ public static class AetherWin32 {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
 
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -199,33 +200,66 @@ while ($true) {
                 }
             }
             'launch' {
-                $cmd = [string]$req.command
-                Start-Process $cmd
+                $cmd = ([string]$req.command).Trim()
+                $low = $cmd.ToLower()
+                $launched = $false
+                if ($low -eq 'steam' -or $low -eq 'steam.exe') {
+                    $steamExe = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name 'SteamExe' -ErrorAction SilentlyContinue).SteamExe
+                    $candidates = @($steamExe, 'C:\Program Files (x86)\Steam\steam.exe', 'C:\Program Files\Steam\steam.exe', 'D:\Steam\steam.exe') | Where-Object { $_ -and (Test-Path $_) }
+                    if ($candidates.Count -gt 0) {
+                        Start-Process $candidates[0]
+                        $launched = $true
+                    }
+                }
+                if (-not $launched -and -not ($low -match '^(notepad|calc|explorer|cmd|powershell|msedge|chrome)$') -and -not $low.Contains('://')) {
+                    $dirs = @(
+                        "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
+                        "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+                        "$env:USERPROFILE\Desktop"
+                    )
+                    foreach ($d in $dirs) {
+                        if (-not (Test-Path $d)) { continue }
+                        $lnk = Get-ChildItem -Path $d -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.BaseName.ToLower().Contains($low) } | Select-Object -First 1
+                        if ($null -ne $lnk) {
+                            Start-Process $lnk.FullName
+                            $launched = $true
+                            break
+                        }
+                    }
+                }
+                if (-not $launched) {
+                    Start-Process $cmd
+                }
             }
             'ui_elements' {
-                $sw = [int]$req.screenW
-                $sh = [int]$req.screenH
+                $sw = [AetherWin32]::GetSystemMetrics(0)
+                $sh = [AetherWin32]::GetSystemMetrics(1)
                 if ($sw -le 0) { $sw = 1920 }
                 if ($sh -le 0) { $sh = 1080 }
                 $items = @()
                 try {
-                    $root = [System.Windows.Automation.AutomationElement]::FocusedElement
-                    if ($null -ne $root) {
-                        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-                        $top = $root
-                        for ($d = 0; $d -lt 12; $d++) {
-                            $p = $walker.GetParent($top)
-                            if ($null -eq $p -or $p.Current.ControlType.Id -eq 50032 -or $p.Current.Name -eq 'Desktop 1') { break }
-                            $top = $p
-                        }
-                        $cond = [System.Windows.Automation.Condition]::TrueCondition
-                        $all = $top.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-                        $count = [Math]::Min($all.Count, 220)
+                    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+                    $topWins = $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+                    $targetWin = $null
+                    for ($wIdx = 0; $wIdx -lt $topWins.Count; $wIdx++) {
+                        $wEl = $topWins.Item($wIdx)
+                        if ($wEl.Current.IsOffscreen) { continue }
+                        $wName = ($wEl.Current.Name + '').Trim()
+                        if ([string]::IsNullOrWhiteSpace($wName)) { continue }
+                        if ($wName -match 'Aether|Skydive|Taskbar|Program Manager') { continue }
+                        $wr = $wEl.Current.BoundingRectangle
+                        if ([double]::IsInfinity($wr.Width) -or $wr.Width -lt 200 -or $wr.Height -lt 150) { continue }
+                        $targetWin = $wEl
+                        break
+                    }
+                    if ($null -ne $targetWin) {
+                        $all = $targetWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                        $count = [Math]::Min($all.Count, 260)
                         for ($i = 0; $i -lt $count; $i++) {
                             $el = $all.Item($i)
                             if ($el.Current.IsOffscreen) { continue }
                             $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-                            if ($ct -notin @('Button','Edit','TabItem','MenuItem','Hyperlink','ListItem','CheckBox','ComboBox','Window')) { continue }
+                            if ($ct -notin @('Button','Edit','TabItem','MenuItem','Hyperlink','ListItem','CheckBox','ComboBox')) { continue }
                             $nm = ($el.Current.Name + '').Trim()
                             if ([string]::IsNullOrWhiteSpace($nm)) { continue }
                             $rect = $el.Current.BoundingRectangle

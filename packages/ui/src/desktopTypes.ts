@@ -157,6 +157,7 @@ export interface AetherDesktopAPI {
   onAccountsChanged(handler: (accounts: WebAccountProfile[]) => void): () => void;
   skydiveOpenWidget(): Promise<{ ok: boolean }>;
   skydiveCloseWidget(): Promise<{ ok: boolean }>;
+  skydiveTranscribe(audioBase64: string, mimeType: string): Promise<{ ok: boolean; text: string; provider?: string; error?: string }>;
   skydiveStart(params: SkydiveStartPayload): Promise<{ ok: boolean; message: string }>;
   skydiveStop(): Promise<{ ok: boolean }>;
   onSkydiveEvent(handler: (ev: SkydiveEventPayload) => void): () => void;

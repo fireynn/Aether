@@ -44,8 +44,9 @@ export const PROVIDERS: Record<ProviderId, ProviderDefinition> = {
     supportsLiveModels: true,
     secretName: 'GROQ_API_KEY',
     fallbackModels: [
+      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', name: 'Llama 4 Scout 17B Vision (Ультрабыстрая)', supportsVision: true, supportsTools: true, contextLength: 131_072 },
+      { id: 'meta-llama/llama-4-maverick-17b-128e-instruct', name: 'Llama 4 Maverick 17B Vision (Точная)', supportsVision: true, supportsTools: true, contextLength: 131_072 },
       { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Vision + Reasoning)', supportsVision: true, supportsTools: true, contextLength: 131_072 },
-      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', name: 'Llama 4 Scout 17B Vision', supportsVision: true, supportsTools: true, contextLength: 131_072 },
       { id: 'openai/gpt-oss-120b', name: 'OpenAI GPT-OSS 120B (Reasoning)', supportsVision: false, supportsTools: true, contextLength: 131_072 },
       { id: 'openai/gpt-oss-20b', name: 'OpenAI GPT-OSS 20B (Fast)', supportsVision: false, supportsTools: true, contextLength: 131_072 },
       { id: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant', supportsVision: false, supportsTools: true, contextLength: 131_072 },
@@ -81,11 +82,12 @@ export const PROVIDERS: Record<ProviderId, ProviderDefinition> = {
     supportsLiveModels: true,
     secretName: 'CLOUDCOMPUTE_API_KEY',
     fallbackModels: [
-      { id: 'openai/gpt-4o-mini', name: 'OpenAI GPT-4o Mini (Vision)', supportsVision: true, supportsTools: true, contextLength: 128_000 },
+      { id: 'openai/gpt-4o-mini', name: 'OpenAI GPT-4o Mini (Быстрая Vision)', supportsVision: true, supportsTools: true, contextLength: 128_000 },
+      { id: 'openai/gpt-4.1-mini', name: 'OpenAI GPT-4.1 Mini (Vision)', supportsVision: true, supportsTools: true, contextLength: 1_000_000 },
+      { id: 'anthropic/claude-haiku-4.5', name: 'Claude Haiku 4.5 (Fast Vision)', supportsVision: true, supportsTools: true, contextLength: 200_000 },
       { id: 'openai/gpt-4o', name: 'OpenAI GPT-4o (Vision)', supportsVision: true, supportsTools: true, contextLength: 128_000 },
       { id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6 (Vision + Tools)', supportsVision: true, supportsTools: true, contextLength: 200_000 },
       { id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6 (Vision + Reasoning)', supportsVision: true, supportsTools: true, contextLength: 200_000 },
-      { id: 'anthropic/claude-haiku-4.5', name: 'Claude Haiku 4.5 (Fast Vision)', supportsVision: true, supportsTools: true, contextLength: 200_000 },
     ],
   },
   github: {

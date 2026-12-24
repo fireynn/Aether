@@ -88,6 +88,8 @@ const api = {
   },
   skydiveOpenWidget: () => ipcRenderer.invoke('aether:skydiveOpenWidget'),
   skydiveCloseWidget: () => ipcRenderer.invoke('aether:skydiveCloseWidget'),
+  skydiveTranscribe: (audioBase64: string, mimeType: string) =>
+    ipcRenderer.invoke('aether:skydiveTranscribe', audioBase64, mimeType),
   skydiveStart: (params: unknown) => ipcRenderer.invoke('aether:skydiveStart', params),
   skydiveStop: () => ipcRenderer.invoke('aether:skydiveStop'),
   onSkydiveEvent: (handler: (ev: unknown) => void) => {
