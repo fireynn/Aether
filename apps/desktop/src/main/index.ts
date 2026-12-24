@@ -13,6 +13,7 @@ import {
   PROVIDERS,
   runChatCompletion,
   splitKeyPool,
+  type AIModelInfo,
   type AppPreferences,
   type ChatMessageRecord,
   type ConversationRecord,
@@ -84,14 +85,50 @@ function startInteractiveShell(cwd?: string): void {
   });
 }
 
+function loadCachedProviderModels(pid: ProviderId): AIModelInfo[] | null {
+  try {
+    const raw = db.getSetting(`cached.models.${pid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AIModelInfo[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedProviderModels(pid: ProviderId, models: AIModelInfo[]): void {
+  if (!Array.isArray(models) || models.length === 0) return;
+  try {
+    db.setSetting(`cached.models.${pid}`, JSON.stringify(models));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCachedAccountModels(accountId: string): string[] {
+  try {
+    const raw = db.getSetting(`cached.account_models.${accountId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as string[];
+    return Array.isArray(parsed) ? parsed.filter((s) => typeof s === 'string' && s.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
 async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
   const accounts = db.listWebAccounts();
   return await Promise.all(
-    accounts.map(async (acc) => ({
-      ...acc,
-      signedIn: await accountManager.checkAccountSignedIn(acc),
-      availableModels: accountManager.getAccountModels(acc),
-    }))
+    accounts.map(async (acc) => {
+      const liveModels = accountManager.getAccountModels(acc);
+      const cached = loadCachedAccountModels(acc.id);
+      const merged = cached.length > 0 ? cached : liveModels;
+      return {
+        ...acc,
+        signedIn: await accountManager.checkAccountSignedIn(acc),
+        availableModels: merged,
+      };
+    })
   );
 }
 
@@ -117,7 +154,7 @@ function buildLocalConfig(): GatewayConfigPayload {
       keyHint: def.keyHint,
       signupURL: def.signupURL,
       defaultModel: pid === 'custom' ? vault.getCustomDefaultModel() || def.defaultModel : def.defaultModel,
-      models: getFallbackModels(pid, vault.getCustomDefaultModel()),
+      models: (configured ? loadCachedProviderModels(pid) : null) || getFallbackModels(pid, vault.getCustomDefaultModel()),
     };
   }
 
@@ -294,12 +331,22 @@ function registerIpc(): void {
         const res = await fetch(`${phoneBridge.getApiBaseUrl()}/models?provider=${encodeURIComponent(provider)}`, {
           headers: phoneBridge.authHeaders(),
         });
-        if (res.ok) return await res.json();
+        if (res.ok) {
+          const payload = (await res.json()) as { source?: string; models?: AIModelInfo[] };
+          if (payload.models && payload.models.length > 0 && payload.source === 'live') {
+            saveCachedProviderModels(provider, payload.models);
+          }
+          return payload;
+        }
       } catch {
         // fallback
       }
     }
-    return fetchProviderModels(provider, vault, net.fetch as unknown as typeof fetch);
+    const result = await fetchProviderModels(provider, vault, net.fetch as unknown as typeof fetch);
+    if (result.source === 'live' && result.models.length > 0) {
+      saveCachedProviderModels(provider, result.models);
+    }
+    return result;
   });
 
   ipcMain.handle('aether:listConversations', (_, search?: string) => db.listConversations(search));
@@ -649,7 +696,10 @@ function registerIpc(): void {
   ipcMain.handle('aether:refreshAccountModels', async (_, id: string) => {
     const profile = db.listWebAccounts().find((a) => a.id === id);
     if (profile) {
-      await accountManager.discoverAccountModels(profile);
+      const discovered = await accountManager.discoverAccountModels(profile);
+      if (discovered.length > 0) {
+        db.setSetting(`cached.account_models.${profile.id}`, JSON.stringify(discovered));
+      }
     }
     return buildEnrichedAccounts();
   });

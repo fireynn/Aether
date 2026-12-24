@@ -76,15 +76,15 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var defaultModels: [String] {
         switch self {
         case .gemini:
-            return ["Auto (текущая)", "Gemini 2.5 Pro", "Gemini 2.5 Flash", "Gemini 2.0 Flash Thinking", "Deep Research"]
+            return ["Авто", "Повседневные дела · Helium", "Глубокий анализ · Neon", "Код и сложные задачи · Carbon"]
         case .chatgpt:
-            return ["Auto (текущая)", "GPT-4o", "o3", "o4-mini", "GPT-4.5"]
+            return ["Авто", "GPT-4o", "o3", "o4-mini", "GPT-4.5"]
         case .claude:
-            return ["Auto (текущая)", "Claude Sonnet 4.6", "Claude Opus 4.6", "Claude Haiku 4.5"]
+            return ["Авто", "Claude Sonnet 4.6", "Claude Opus 4.6", "Claude Haiku 4.5"]
         case .deepseek:
-            return ["Auto (текущая)", "DeepSeek R1", "DeepSeek V3"]
+            return ["Авто", "DeepSeek V3", "DeepSeek R1"]
         case .perplexity:
-            return ["Auto (текущая)", "Pro Search", "Sonar Reasoning", "Deep Research"]
+            return ["Авто", "Pro Search", "Sonar Reasoning", "Deep Research"]
         }
     }
 
@@ -126,13 +126,23 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var inputSelectors: [String] {
         switch self {
         case .gemini:
-            return ["rich-textarea div[contenteditable='true']", "div.ql-editor[contenteditable='true']", "div[contenteditable='true']", "textarea"]
+            return [
+                "rich-textarea .ql-editor[contenteditable='true']",
+                "rich-textarea div[contenteditable='true']",
+                "div.ql-editor[contenteditable='true']",
+                "div[role='textbox'][contenteditable='true']",
+                "[aria-label*='Спросить']",
+                "[aria-label*='Ask']",
+                "[aria-label*='Введите']",
+                "div[contenteditable='true']",
+                "textarea"
+            ]
         case .chatgpt:
-            return ["#prompt-textarea", "div.ProseMirror[contenteditable='true']", "textarea"]
+            return ["#prompt-textarea", "div.ProseMirror[contenteditable='true']", "div[contenteditable='true']", "textarea"]
         case .claude:
             return ["div.ProseMirror[contenteditable='true']", "div[contenteditable='true']", "textarea"]
         case .deepseek:
-            return ["textarea#chat-input", "textarea", "div[contenteditable='true']"]
+            return ["textarea#chat-input", "textarea[placeholder]", "textarea", "div[contenteditable='true']"]
         case .perplexity:
             return ["textarea", "div[contenteditable='true']"]
         }
@@ -141,11 +151,18 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var sendSelectors: [String] {
         switch self {
         case .gemini:
-            return ["button.send-button", "button[aria-label*='Send']", "button[aria-label*='Отправить']", "button[mattooltip*='Send']"]
+            return [
+                "button.send-button",
+                "button[aria-label*='Отправить']",
+                "button[aria-label*='Send']",
+                "button[mattooltip*='Send']",
+                "button[mattooltip*='Отправить']",
+                ".send-button-container button"
+            ]
         case .chatgpt:
             return ["button[data-testid='send-button']", "button[aria-label*='Send']", "button[aria-label*='Отправить']"]
         case .claude:
-            return ["button[aria-label*='Send']", "button[type='submit']"]
+            return ["button[aria-label*='Send']", "button[aria-label*='Отправить']", "button[type='submit']"]
         case .deepseek:
             return ["div[role='button'][aria-disabled='false']", "button[type='submit']"]
         case .perplexity:
@@ -156,7 +173,14 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var responseSelectors: [String] {
         switch self {
         case .gemini:
-            return ["model-response .markdown", "message-content .markdown", "model-response"]
+            return [
+                "model-response .markdown",
+                "message-content .markdown",
+                "response-container .markdown",
+                ".response-container-content .markdown",
+                "model-response",
+                "message-content"
+            ]
         case .chatgpt:
             return ["[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"]
         case .claude:
@@ -171,7 +195,7 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var stopSelectors: [String] {
         switch self {
         case .gemini:
-            return ["button[aria-label*='Stop']", "button[aria-label*='Остановить']", "button.stop-button"]
+            return ["button[aria-label*='Stop']", "button[aria-label*='Остановить']", "button.stop-button", ".stop-icon"]
         case .chatgpt:
             return ["button[data-testid='stop-button']", "button[aria-label*='Stop']"]
         case .claude:
@@ -186,7 +210,13 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var modelButtonSelectors: [String] {
         switch self {
         case .gemini:
-            return ["button[data-test-id='bard-mode-menu-button']", "button.gds-mode-switch-button", "bard-mode-switcher button"]
+            return [
+                "button[data-test-id='bard-mode-menu-button']",
+                "button.gds-mode-switch-button",
+                "bard-mode-switcher button",
+                "[data-test-id='logo-pill-btn']",
+                "header button"
+            ]
         case .chatgpt:
             return ["button[data-testid='model-switcher-dropdown-button']", "button[aria-label*='Model']"]
         case .claude:
@@ -216,7 +246,7 @@ enum AccountEngineError: LocalizedError {
         case .notSignedIn(let s):
             return "Нужно войти в аккаунт \(s.displayName) в Настройках → Аккаунты."
         case .inputNotFound(let s):
-            return "Не найдено поле ввода на странице \(s.shortName). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте, что чат загрузился."
+            return "Не найдено поле ввода на странице \(s.shortName). Откройте Настройки → Аккаунты → \(s.shortName) и дождитесь загрузки чата."
         case .emptyResponse(let s):
             return "\(s.shortName) не вернул ответ. Проверьте авторизацию или VPN."
         case .busy:
@@ -232,13 +262,15 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     @Published var signedInServices: Set<MobileAccountService> = []
     @Published var discoveredModels: [MobileAccountService: [String]] = [:]
     @Published var isBusy: Bool = false
+    @Published var isDiscoveringModels: Bool = false
 
     fileprivate weak var hostContainerView: UIView?
-    private var runnerWebViews: [MobileAccountService: WKWebView] = [:]
+    private var sharedWebViews: [MobileAccountService: WKWebView] = [:]
     private var lastConversationByService: [MobileAccountService: String] = [:]
 
     override init() {
         super.init()
+        loadCachedAccountModels()
         Task {
             await refreshSignInStatuses()
         }
@@ -253,15 +285,10 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     func models(for service: MobileAccountService) -> [String] {
-        var result = service.defaultModels
-        if let extra = discoveredModels[service] {
-            for item in extra {
-                if !item.isEmpty && !result.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
-                    result.append(item)
-                }
-            }
+        if let live = discoveredModels[service], !live.isEmpty {
+            return live
         }
-        return result
+        return service.defaultModels
     }
 
     func refreshSignInStatuses() async {
@@ -281,15 +308,18 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 found.insert(service)
             }
         }
-        signedInServices = found
+        if found != signedInServices {
+            signedInServices = found
+        }
     }
 
     func signOut(_ service: MobileAccountService) async {
-        if let wv = runnerWebViews.removeValue(forKey: service) {
+        if let wv = sharedWebViews.removeValue(forKey: service) {
             wv.removeFromSuperview()
         }
         lastConversationByService.removeValue(forKey: service)
         discoveredModels.removeValue(forKey: service)
+        saveCachedAccountModels()
 
         let store = WKWebsiteDataStore.default()
         let cookies = await fetchAllCookies()
@@ -340,18 +370,158 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
-    func makeInteractiveLoginWebView(for service: MobileAccountService) -> WKWebView {
+    // Reuse the EXACT same WKWebView for interactive login AND background chat (never loses hydrated SPA state!)
+    func sharedWebView(for service: MobileAccountService, forInteractiveLogin: Bool) -> WKWebView {
+        if let existing = sharedWebViews[service] {
+            if forInteractiveLogin {
+                existing.alpha = 1.0
+                existing.isUserInteractionEnabled = true
+                let cur = existing.url?.absoluteString ?? ""
+                if cur.isEmpty || cur == "about:blank" {
+                    existing.load(URLRequest(url: isSignedIn(service) ? service.chatURL : service.loginURL))
+                }
+            } else {
+                attachToHostIfNeeded(existing)
+            }
+            return existing
+        }
+
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
-        let wv = WKWebView(frame: .zero, configuration: cfg)
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
         wv.customUserAgent = Self.safariMobileUA
         wv.allowsBackForwardNavigationGestures = true
         wv.isOpaque = false
         wv.backgroundColor = .black
-        let targetURL = isSignedIn(service) ? service.chatURL : service.loginURL
-        wv.load(URLRequest(url: targetURL))
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        sharedWebViews[service] = wv
+
+        if forInteractiveLogin {
+            wv.alpha = 1.0
+            wv.isUserInteractionEnabled = true
+            let targetURL = isSignedIn(service) ? service.chatURL : service.loginURL
+            wv.load(URLRequest(url: targetURL))
+        } else {
+            attachToHostIfNeeded(wv)
+        }
         return wv
+    }
+
+    func reclaimWebView(for service: MobileAccountService) {
+        guard let wv = sharedWebViews[service] else { return }
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        attachToHostIfNeeded(wv)
+    }
+
+    // Actively scrape REAL models from the user's live logged-in page (e.g. Gemini Helium/Neon/Carbon) and persist to disk!
+    func discoverModels(for service: MobileAccountService) async {
+        guard !isDiscoveringModels else { return }
+        await refreshSignInStatuses()
+        guard isSignedIn(service) else { return }
+
+        isDiscoveringModels = true
+        defer { isDiscoveringModels = false }
+
+        let wv = sharedWebView(for: service, forInteractiveLogin: false)
+        let curURL = (wv.url?.absoluteString ?? "").lowercased()
+        if curURL.isEmpty || curURL == "about:blank" || service.authHostPatterns.contains(where: { curURL.contains($0) }) {
+            wv.load(URLRequest(url: service.chatURL))
+            try? await waitUntilLoaded(wv, maxSeconds: 12)
+        }
+
+        let jsBtnSels = Self.jsonLiteral(service.modelButtonSelectors)
+        let isGemini = service == .gemini
+
+        // Step 1: Click model switcher button
+        let openScript = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const sels = \(jsBtnSels);
+          let btn = null;
+          for (const s of sels) {
+            const nodes = deepQueryAll(document, s);
+            for (const n of nodes) {
+              const r = n.getBoundingClientRect();
+              if (r.width > 20 && r.height > 16 && r.top < 140) {
+                const t = (n.innerText || n.textContent || '').trim();
+                if (\(isGemini ? "true" : "false")) {
+                  if (/gemini|helium|neon|carbon|flash|pro|авто/i.test(t)) { btn = n; break; }
+                } else if (t.length > 0 && t.length < 40) {
+                  btn = n; break;
+                }
+              }
+            }
+            if (btn) break;
+          }
+          if (!btn && \(isGemini ? "true" : "false")) {
+            const allBtns = deepQueryAll(document, 'button, [role="button"]');
+            for (const b of allBtns) {
+              const r = b.getBoundingClientRect();
+              const t = (b.innerText || b.textContent || '').trim();
+              if (r.top < 120 && r.width > 40 && /gemini/i.test(t) && t.length < 40) {
+                btn = b; break;
+              }
+            }
+          }
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })();
+        """
+
+        guard ((try? await evalJS(wv, openScript)) as? Bool) == true else {
+            return
+        }
+
+        try? await Task.sleep(nanoseconds: 550_000_000)
+
+        // Step 2: Read unlocked model items from the opened popup menu & close menu
+        let readScript = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const candidates = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [data-test-id*="mode"] button, [role="menu"] button');
+          const out = [];
+          const seen = new Set();
+          for (const el of candidates) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 60 || r.height < 24) continue;
+            // Skip locked items (lock icon or disabled)
+            const htmlLow = (el.innerHTML || '').toLowerCase();
+            const isLocked = el.disabled || el.getAttribute('aria-disabled') === 'true' || htmlLow.includes('>lock<') || htmlLow.includes('lock_outline') || htmlLow.includes('data-mat-icon-name="lock"');
+            const lines = (el.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean);
+            if (lines.length === 0) continue;
+            const title = lines[0];
+            if (title.length < 2 || title.length > 48) continue;
+            if (/уровень рассуждений|upgrade|plus|pro plan|settings|настройки|выйти|log out|sign out|подписк/i.test(title)) continue;
+            let label = title;
+            if (lines.length >= 2 && lines[1].length >= 2 && lines[1].length <= 24 && !lines[1].includes('...')) {
+              label = title + ' · ' + lines[1];
+            }
+            if (isLocked) continue;
+            const key = label.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              out.push(label);
+            }
+          }
+          // Close the popup menu cleanly
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          const backdrop = document.querySelector('.cdk-overlay-backdrop');
+          if (backdrop) backdrop.click();
+          return JSON.stringify(out);
+        })();
+        """
+
+        if let jsonStr = (try? await evalJS(wv, readScript)) as? String,
+           let data = jsonStr.data(using: .utf8),
+           let list = try? JSONSerialization.jsonObject(with: data) as? [String],
+           !list.isEmpty {
+            discoveredModels[service] = list
+            saveCachedAccountModels()
+        }
     }
 
     func runChatTurn(
@@ -366,16 +536,19 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         isBusy = true
         defer { isBusy = false }
 
-        await refreshSignInStatuses()
+        if !isSignedIn(service) {
+            await refreshSignInStatuses()
+        }
         guard isSignedIn(service) else {
             throw AccountEngineError.notSignedIn(service)
         }
 
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayModel = (cleanModel.isEmpty || cleanModel.lowercased().hasPrefix("auto")) ? "Auto" : cleanModel
+        let isAuto = cleanModel.isEmpty || cleanModel.lowercased().hasPrefix("auto") || cleanModel.lowercased().hasPrefix("авто")
+        let displayModel = isAuto ? "Авто" : cleanModel
         onMeta(service.shortName, displayModel)
 
-        let wv = ensureRunnerWebView(for: service)
+        let wv = sharedWebView(for: service, forInteractiveLogin: false)
         let prevConv = lastConversationByService[service]
         let curURL = wv.url?.absoluteString ?? ""
         let needsReload = curURL.isEmpty
@@ -389,39 +562,35 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
         lastConversationByService[service] = conversationId
 
-        // Verify we did not land on a login screen
         let loadedURL = (wv.url?.absoluteString ?? "").lowercased()
         if service.authHostPatterns.contains(where: { loadedURL.contains($0) }) {
             await refreshSignInStatuses()
             throw AccountEngineError.notSignedIn(service)
         }
 
-        // Wait up to 8s for the chat input box to mount in the SPA
-        let ready = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 8)
+        // Wait up to 10s for the chat input box (with Shadow DOM + mobile tap-to-activate fallback!)
+        let ready = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 10)
         if !ready {
             throw AccountEngineError.inputNotFound(service)
         }
 
-        // Best-effort model switcher selection if user picked a specific subscription model
-        if !cleanModel.isEmpty && !cleanModel.lowercased().hasPrefix("auto") && !service.modelButtonSelectors.isEmpty {
-            _ = try? await switchWebModel(wv, selectors: service.modelButtonSelectors, targetModel: cleanModel)
-            try? await Task.sleep(nanoseconds: 350_000_000)
+        // Best-effort model switcher selection if user picked a specific model
+        if !isAuto && !service.modelButtonSelectors.isEmpty {
+            _ = try? await switchWebModel(wv, service: service, targetModel: cleanModel)
+            try? await Task.sleep(nanoseconds: 450_000_000)
         }
 
-        // Snapshot existing response count before sending
         let beforeCount = (try? await countResponses(wv, selectors: service.responseSelectors)) ?? 0
 
-        // Inject prompt and click Send
         let sent = try await injectAndSend(wv, prompt: prompt, inputSelectors: service.inputSelectors, sendSelectors: service.sendSelectors)
         if !sent {
             throw AccountEngineError.inputNotFound(service)
         }
 
-        // Poll for streaming answer deltas
         var lastText = ""
         var stableTicks = 0
         var emptyTicks = 0
-        let maxTicks = 280 // ~90s at 320ms
+        let maxTicks = 280
 
         for _ in 0..<maxTicks {
             try Task.checkCancellation()
@@ -436,7 +605,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
             if snap.text.isEmpty {
                 emptyTicks += 1
-                if emptyTicks > 50 && !snap.isGenerating {
+                if emptyTicks > 60 && !snap.isGenerating {
                     break
                 }
                 continue
@@ -450,7 +619,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 } else if lastText.isEmpty {
                     onToken(snap.text)
                 } else {
-                    // Replace/append diff gracefully
                     let common = snap.text.commonPrefix(with: lastText)
                     let delta = String(snap.text.dropFirst(common.count))
                     if !delta.isEmpty { onToken(delta) }
@@ -474,39 +642,54 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         return lastText
     }
 
-    // MARK: - Private WebView Helpers
+    // MARK: - Persistence for Discovered Account Models
 
-    private func ensureRunnerWebView(for service: MobileAccountService) -> WKWebView {
-        if let existing = runnerWebViews[service] {
-            attachToHostIfNeeded(existing)
-            return existing
-        }
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        cfg.allowsInlineMediaPlayback = true
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
-        wv.customUserAgent = Self.safariMobileUA
-        wv.navigationDelegate = self
-        wv.uiDelegate = self
-        wv.isOpaque = false
-        wv.alpha = 0.01
-        wv.isUserInteractionEnabled = false
-        attachToHostIfNeeded(wv)
-        runnerWebViews[service] = wv
-        return wv
+    private func cachedAccountModelsURL() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aether_account_models.json")
     }
+
+    private func loadCachedAccountModels() {
+        guard let data = try? Data(contentsOf: cachedAccountModelsURL()),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return
+        }
+        var mapped: [MobileAccountService: [String]] = [:]
+        for (k, v) in decoded {
+            if let svc = MobileAccountService(rawValue: k), !v.isEmpty {
+                mapped[svc] = v
+            }
+        }
+        discoveredModels = mapped
+    }
+
+    private func saveCachedAccountModels() {
+        var raw: [String: [String]] = [:]
+        for (svc, list) in discoveredModels where !list.isEmpty {
+            raw[svc.rawValue] = list
+        }
+        if let data = try? JSONEncoder().encode(raw) {
+            try? data.write(to: cachedAccountModelsURL(), options: .atomic)
+        }
+    }
+
+    // MARK: - Private WebView Helpers
 
     fileprivate func attachToHostIfNeeded(_ webView: WKWebView) {
         guard let host = hostContainerView else { return }
+        webView.alpha = 0.01
+        webView.isUserInteractionEnabled = false
+        webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         if webView.superview !== host {
-            webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
             host.addSubview(webView)
         }
     }
 
     fileprivate func reattachAllRunners() {
-        for wv in runnerWebViews.values {
-            attachToHostIfNeeded(wv)
+        for wv in sharedWebViews.values {
+            if wv.alpha < 0.5 {
+                attachToHostIfNeeded(wv)
+            }
         }
     }
 
@@ -524,58 +707,113 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         for _ in 0..<steps {
             try Task.checkCancellation()
             if !wv.isLoading {
-                try await Task.sleep(nanoseconds: 700_000_000)
+                try await Task.sleep(nanoseconds: 800_000_000)
                 return
             }
             try await Task.sleep(nanoseconds: 250_000_000)
         }
     }
 
+    private static let deepQueryHelperJS = """
+    function deepQueryAll(root, selector) {
+      const results = [];
+      try {
+        results.push(...root.querySelectorAll(selector));
+      } catch (_) {}
+      const stack = [root];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        if (!cur || !cur.querySelectorAll) continue;
+        const elems = cur.querySelectorAll('*');
+        for (const el of elems) {
+          if (el.shadowRoot) {
+            try { results.push(...el.shadowRoot.querySelectorAll(selector)); } catch (_) {}
+            stack.push(el.shadowRoot);
+          }
+        }
+      }
+      return results;
+    }
+    """
+
     private func waitForInputReady(_ wv: WKWebView, selectors: [String], maxSeconds: Double) async throws -> Bool {
         let jsSels = Self.jsonLiteral(selectors)
         let script = """
         (() => {
+          \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
           for (const s of sels) {
-            const el = document.querySelector(s);
-            if (el) return true;
+            const nodes = deepQueryAll(document, s);
+            for (const el of nodes) {
+              const r = el.getBoundingClientRect();
+              if (r.width > 20 && r.height > 12) return true;
+            }
+          }
+          // Mobile Gemini/SPA tap-to-activate placeholder bar
+          const placeholders = deepQueryAll(document, 'rich-textarea, [placeholder], [data-placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
+          for (const p of placeholders) {
+            const r = p.getBoundingClientRect();
+            if (r.width > 40 && r.height > 16) {
+              p.click();
+              return true;
+            }
           }
           return false;
         })();
         """
-        let steps = Int(maxSeconds / 0.35)
+        let steps = Int(maxSeconds / 0.4)
         for _ in 0..<steps {
             try Task.checkCancellation()
             if let ok = (try? await evalJS(wv, script)) as? Bool, ok {
                 return true
             }
-            try await Task.sleep(nanoseconds: 350_000_000)
+            try await Task.sleep(nanoseconds: 400_000_000)
         }
         return false
     }
 
-    private func switchWebModel(_ wv: WKWebView, selectors: [String], targetModel: String) async throws -> Bool {
-        let jsSels = Self.jsonLiteral(selectors)
-        let jsTarget = Self.jsonLiteral(targetModel.lowercased())
+    private func switchWebModel(_ wv: WKWebView, service: MobileAccountService, targetModel: String) async throws -> Bool {
+        let jsSels = Self.jsonLiteral(service.modelButtonSelectors)
+        let parts = targetModel.components(separatedBy: "·").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        let jsParts = Self.jsonLiteral(parts)
+        let isGemini = service == .gemini
+
         let script = """
         (() => {
+          \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
-          const target = \(jsTarget);
+          const parts = \(jsParts);
           let btn = null;
           for (const s of sels) {
-            const el = document.querySelector(s);
-            if (el) { btn = el; break; }
+            const nodes = deepQueryAll(document, s);
+            for (const n of nodes) {
+              const r = n.getBoundingClientRect();
+              const t = (n.innerText || n.textContent || '').trim();
+              if (r.width > 20 && r.height > 16 && r.top < 140) {
+                if (\(isGemini ? "true" : "false")) {
+                  if (/gemini|helium|neon|carbon|flash|pro|авто/i.test(t)) { btn = n; break; }
+                } else if (t.length > 0 && t.length < 40) {
+                  btn = n; break;
+                }
+              }
+            }
+            if (btn) break;
           }
           if (!btn) return false;
-          if ((btn.innerText || '').toLowerCase().includes(target)) return true;
+          const btnLow = (btn.innerText || '').toLowerCase();
+          if (parts.some(p => p.length > 2 && btnLow.includes(p))) return true;
           btn.click();
           setTimeout(() => {
-            const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button'));
+            const items = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [role="menu"] button');
             for (const it of items) {
               const txt = (it.innerText || '').trim().toLowerCase();
-              if (txt && txt.includes(target)) { it.click(); break; }
+              if (txt && parts.some(p => txt.includes(p))) {
+                it.click();
+                return;
+              }
             }
-          }, 260);
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          }, 320);
           return true;
         })();
         """
@@ -586,9 +824,10 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let jsSels = Self.jsonLiteral(selectors)
         let script = """
         (() => {
+          \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
           for (const s of sels) {
-            const nodes = document.querySelectorAll(s);
+            const nodes = deepQueryAll(document, s);
             if (nodes.length > 0) return nodes.length;
           }
           return 0;
@@ -606,16 +845,33 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let jsSends = Self.jsonLiteral(sendSelectors)
         let script = """
         (() => {
+          \(Self.deepQueryHelperJS)
           const prompt = \(jsPrompt);
           const inSels = \(jsInputs);
           const sendSels = \(jsSends);
-          let el = null;
-          for (const s of inSels) {
-            const cand = document.querySelector(s);
-            if (cand) { el = cand; break; }
+
+          function findEditor() {
+            for (const s of inSels) {
+              const nodes = deepQueryAll(document, s);
+              for (const cand of nodes) {
+                const r = cand.getBoundingClientRect();
+                if (r.width > 20 && r.height > 12) return cand;
+              }
+            }
+            // Fallback: any visible contenteditable or textarea
+            const all = deepQueryAll(document, '[contenteditable="true"], textarea, [role="textbox"]');
+            for (const cand of all) {
+              const r = cand.getBoundingClientRect();
+              if (r.width > 20 && r.height > 12) return cand;
+            }
+            return null;
           }
+
+          let el = findEditor();
           if (!el) return false;
+          el.click();
           el.focus();
+
           if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
             const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -630,20 +886,35 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
               el.innerText = prompt;
             }
             if (!(el.innerText || '').trim()) {
-              el.innerText = prompt;
+              el.textContent = prompt;
             }
             el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
           }
+
           setTimeout(() => {
             for (const s of sendSels) {
-              const b = document.querySelector(s);
-              if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+              const btns = deepQueryAll(document, s);
+              for (const b of btns) {
+                const r = b.getBoundingClientRect();
+                if (r.width > 12 && r.height > 12 && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                  b.click();
+                  return;
+                }
+              }
+            }
+            // Fallback: find send icon button near bottom right
+            const allBtns = deepQueryAll(document, 'button, [role="button"]');
+            for (const b of allBtns) {
+              const r = b.getBoundingClientRect();
+              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
+              if (r.top > 300 && r.width > 16 && !b.disabled && /send|отправ|submit|arrow_upward/i.test(label)) {
                 b.click();
                 return;
               }
             }
             el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-          }, 220);
+          }, 280);
           return true;
         })();
         """
@@ -660,16 +931,21 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let jsStops = Self.jsonLiteral(stopSelectors)
         let script = """
         (() => {
+          \(Self.deepQueryHelperJS)
           const rSels = \(jsResps);
           const sSels = \(jsStops);
           let isGen = false;
           for (const s of sSels) {
-            const b = document.querySelector(s);
-            if (b && b.offsetParent !== null) { isGen = true; break; }
+            const btns = deepQueryAll(document, s);
+            for (const b of btns) {
+              const r = b.getBoundingClientRect();
+              if (r.width > 8 && r.height > 8) { isGen = true; break; }
+            }
+            if (isGen) break;
           }
           let nodes = [];
           for (const s of rSels) {
-            const found = Array.from(document.querySelectorAll(s));
+            const found = deepQueryAll(document, s);
             if (found.length > 0) { nodes = found; break; }
           }
           let text = '';
@@ -719,7 +995,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         return "[]"
     }
 
-    // Handle OAuth popups (e.g. "Continue with Google") cleanly in the same WebView
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -733,15 +1008,14 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 }
 
-// MARK: - Invisible Host View keeping hidden background WKWebViews alive on iOS
+// MARK: - Full-Viewport Offscreen Host View keeping background WKWebViews alive & uncollapsed on iOS
 
 struct AccountWebHostView: UIViewRepresentable {
     @ObservedObject var engine: AccountWebEngine
 
     func makeUIView(context: Context) -> UIView {
-        let v = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let v = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         v.isUserInteractionEnabled = false
-        v.clipsToBounds = true
         v.alpha = 0.01
         engine.hostContainerView = v
         engine.reattachAllRunners()
@@ -754,7 +1028,7 @@ struct AccountWebHostView: UIViewRepresentable {
     }
 }
 
-// MARK: - Interactive Account Sign-In Sheet (Settings -> Accounts)
+// MARK: - Interactive Account Sign-In Sheet (Shares the exact same WKWebView!)
 
 struct AccountLoginSheet: View {
     @ObservedObject var engine: AccountWebEngine
@@ -797,10 +1071,7 @@ struct AccountLoginSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSigned ? "Готово ✓" : "Готово") {
-                        Task {
-                            await engine.refreshSignInStatuses()
-                            dismiss()
-                        }
+                        dismiss()
                     }
                     .fontWeight(.semibold)
                     .foregroundColor(isSigned ? .green : .white)
@@ -809,12 +1080,17 @@ struct AccountLoginSheet: View {
             .onAppear {
                 isSigned = engine.isSignedIn(service)
                 if webView == nil {
-                    webView = engine.makeInteractiveLoginWebView(for: service)
+                    webView = engine.sharedWebView(for: service, forInteractiveLogin: true)
                 }
             }
             .onDisappear {
+                // Reclaim the EXACT same already-loaded WebView into background host and scrape real account models!
+                engine.reclaimWebView(for: service)
                 Task {
                     await engine.refreshSignInStatuses()
+                    if engine.isSignedIn(service) {
+                        await engine.discoverModels(for: service)
+                    }
                 }
             }
         }
@@ -830,6 +1106,9 @@ private struct AccountLoginWebViewRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        webView.removeFromSuperview()
+        webView.alpha = 1.0
+        webView.isUserInteractionEnabled = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         return webView

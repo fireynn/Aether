@@ -116,6 +116,7 @@ final class MobileChatStore: ObservableObject {
 
     init() {
         loadPreferences()
+        loadCachedModels()
         loadConversations()
         if conversations.isEmpty {
             let first = makeConversation(provider: "auto", model: "")
@@ -162,6 +163,7 @@ final class MobileChatStore: ObservableObject {
             DispatchQueue.main.async {
                 if !res.models.isEmpty {
                     self?.liveModelsByProvider[provider] = res.models
+                    self?.saveCachedModels()
                 }
                 self?.isLoadingModels = false
             }
@@ -184,8 +186,19 @@ final class MobileChatStore: ObservableObject {
                 for (p, list) in updates {
                     self?.liveModelsByProvider[p] = list
                 }
+                if !updates.isEmpty {
+                    self?.saveCachedModels()
+                }
                 self?.isLoadingModels = false
             }
+        }
+    }
+
+    func cacheLiveModels(_ models: [AetherModelInfo], for provider: AetherProvider) {
+        guard !models.isEmpty else { return }
+        DispatchQueue.main.async {
+            self.liveModelsByProvider[provider] = models
+            self.saveCachedModels()
         }
     }
 
@@ -482,6 +495,14 @@ final class MobileChatStore: ObservableObject {
                         }
                     }
                 }
+            } catch is CancellationError {
+                DispatchQueue.main.async {
+                    if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                       let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),
+                       self.conversations[cIdx].messages[mIdx].content.isEmpty {
+                        self.conversations[cIdx].messages[mIdx].content = "Генерация остановлена."
+                    }
+                }
             } catch {
                 DispatchQueue.main.async {
                     if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
@@ -698,6 +719,35 @@ final class MobileChatStore: ObservableObject {
     private func prefsFileURL() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("aether_mobile_prefs.json")
+    }
+
+    private func cachedModelsFileURL() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aether_cached_models.json")
+    }
+
+    private func loadCachedModels() {
+        guard let data = try? Data(contentsOf: cachedModelsFileURL()),
+              let decoded = try? JSONDecoder().decode([String: [AetherModelInfo]].self, from: data) else {
+            return
+        }
+        var mapped: [AetherProvider: [AetherModelInfo]] = [:]
+        for (k, v) in decoded {
+            if let p = AetherProvider(rawValue: k), !v.isEmpty {
+                mapped[p] = v
+            }
+        }
+        liveModelsByProvider = mapped
+    }
+
+    private func saveCachedModels() {
+        var raw: [String: [AetherModelInfo]] = [:]
+        for (p, list) in liveModelsByProvider where !list.isEmpty {
+            raw[p.rawValue] = list
+        }
+        if let data = try? JSONEncoder().encode(raw) {
+            try? data.write(to: cachedModelsFileURL(), options: .atomic)
+        }
     }
 
     private func loadConversations() {

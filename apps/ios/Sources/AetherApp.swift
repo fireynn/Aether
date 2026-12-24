@@ -89,9 +89,10 @@ struct AetherRootView: View {
 
     var body: some View {
         ZStack {
-            // Invisible 1x1 host keeping hidden background WKWebViews alive for subscription accounts
+            // Full-viewport offscreen host keeping background WKWebViews alive & uncollapsed for Google/DeepSeek/etc.
             AccountWebHostView(engine: accountEngine)
-                .frame(width: 1, height: 1)
+                .frame(width: 390, height: 844)
+                .opacity(0.01)
                 .allowsHitTesting(false)
 
             TabView(selection: $selectedTab) {
@@ -136,7 +137,13 @@ struct AetherRootView: View {
             Task {
                 await accountEngine.refreshSignInStatuses()
                 chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
-                chatStore.refreshAllModels(router: gateway.router)
+                // Only auto-fetch providers that don't have a cached model list in DB yet
+                let missingCache = chatStore.readyProviders(using: gateway.router).filter {
+                    chatStore.liveModelsByProvider[$0] == nil
+                }
+                for p in missingCache {
+                    chatStore.refreshModels(for: p, router: gateway.router)
+                }
             }
         }
         .onDisappear {
@@ -285,11 +292,33 @@ struct MobileChatTabView: View {
                             }
                         }
                     }
+                    .onChange(of: conv?.messages.count ?? 0) { _ in
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("chat_bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: isComposerFocused) { focused in
+                        if focused {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                                withAnimation(.easeOut(duration: 0.22)) {
+                                    proxy.scrollTo("chat_bottom", anchor: .bottom)
+                                }
+                            }
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                proxy.scrollTo("chat_bottom", anchor: .bottom)
+                            }
+                        }
+                    }
                 }
 
                 composerDock(conv: conv, ready: ready)
             }
             .background(theme.root.ignoresSafeArea())
+            .toolbar(isComposerFocused ? .hidden : .visible, for: .tabBar)
             .gesture(
                 DragGesture(minimumDistance: 28, coordinateSpace: .local)
                     .onEnded { value in
@@ -777,8 +806,8 @@ struct MobileChatTabView: View {
         if ready.isEmpty && signedAccounts.isEmpty { return "Подключить" }
         guard let conv = conv else { return "Модель" }
         if let accSvc = MobileAccountService.fromProviderRaw(conv.provider) {
-            if conv.model.isEmpty || conv.model.lowercased().hasPrefix("auto") {
-                return "\(accSvc.shortName) · Auto"
+            if conv.model.isEmpty || conv.model.lowercased().hasPrefix("auto") || conv.model.lowercased().hasPrefix("авто") {
+                return "\(accSvc.shortName) · Авто"
             }
             let short = conv.model.count > 16 ? String(conv.model.prefix(16)) + "…" : conv.model
             return "\(accSvc.shortName) · \(short)"
@@ -1051,25 +1080,11 @@ private struct MobileMessageRow: View {
                         .font(AetherTheme.bodyFont(for: fontSizeKey))
                         .foregroundColor(theme.muted)
                 } else {
-                    let blocks = parseMobileContentBlocks(message.content)
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(blocks) { block in
-                            switch block {
-                            case .text(_, let text):
-                                renderedMarkdownText(text)
-                                    .font(AetherTheme.bodyFont(for: fontSizeKey))
-                                    .foregroundColor(.white.opacity(0.95))
-                                    .textSelection(.enabled)
-                            case .code(_, let lang, let code):
-                                MobileCodeBlockCard(
-                                    language: lang,
-                                    code: code,
-                                    theme: theme,
-                                    fontSizeKey: fontSizeKey
-                                )
-                            }
-                        }
-                    }
+                    MobileRichMarkdownView(
+                        rawText: message.content,
+                        fontSizeKey: fontSizeKey,
+                        oled: theme.oled
+                    )
                 }
 
                 if !isStreaming && !message.content.isEmpty {
@@ -1518,17 +1533,13 @@ struct MobileChatsSheet: View {
     }
 }
 
-// MARK: - All Models Catalog Sheet (Available-Only + Task Filters + Favorites)
+// MARK: - All Models Catalog Sheet (Top Source Row: Google / DeepSeek / CloudCompute + Clean Cards Below)
 
-private enum MobileModelFilter: String, CaseIterable, Identifiable {
-    case all = "Все"
-    case favorites = "⭐ Избранное"
-    case code = "Код"
-    case vision = "Фото"
-    case reasoning = "Думающие"
-    case fast = "Быстрые"
-
-    var id: String { rawValue }
+private enum MobileModelSourceTab: Hashable {
+    case all
+    case favorites
+    case account(MobileAccountService)
+    case api(AetherProvider)
 }
 
 struct MobileModelPickerSheet: View {
@@ -1540,45 +1551,21 @@ struct MobileModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var search = ""
-    @State private var activeFilter: MobileModelFilter = .all
+    @State private var selectedSource: MobileModelSourceTab = .all
     @State private var customProvider: AetherProvider = .gemini
     @State private var customModelId = ""
     @State private var loginServiceSheet: MobileAccountService?
 
-    private func matchesFilter(_ m: AetherModelInfo, provider: AetherProvider) -> Bool {
-        let low = "\(m.id) \(m.name)".lowercased()
-        switch activeFilter {
-        case .all:
-            return true
-        case .favorites:
-            return chatStore.isFavorite(provider: provider.rawValue, model: m.id)
-        case .code:
-            return low.contains("cod") || low.contains("sonnet") || low.contains("opus") || low.contains("gpt-4") || low.contains("gpt-5") || low.contains("qwen") || low.contains("deepseek") || low.contains("pro")
-        case .vision:
-            return m.supportsVision || low.contains("vision") || low.contains("vl") || low.contains("pixtral") || low.contains("4o") || low.contains("gemini") || low.contains("claude")
-        case .reasoning:
-            return low.contains("reason") || low.contains("r1") || low.contains("o1") || low.contains("o3") || low.contains("o4") || low.contains("think") || low.contains("magistral") || low.contains("ultra") || low.contains("opus")
-        case .fast:
-            return low.contains("flash") || low.contains("mini") || low.contains("haiku") || low.contains("instant") || low.contains("fast") || low.contains("lite") || low.contains("8b") || low.contains("small") || low.contains("lightning")
-        }
+    private func normalizedAccountModel(_ raw: String) -> String {
+        let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasPrefix("auto") || low.hasPrefix("авто") { return "" }
+        return raw
     }
 
-    private func matchesAccountFilter(service: MobileAccountService, modelName: String) -> Bool {
-        let normalized = modelName.lowercased().hasPrefix("auto") ? "" : modelName
-        let low = "\(service.displayName) \(modelName)".lowercased()
-        switch activeFilter {
-        case .all:
-            return true
-        case .favorites:
-            return chatStore.isFavorite(provider: service.providerKey, model: normalized)
-        case .code:
-            return low.contains("pro") || low.contains("sonnet") || low.contains("opus") || low.contains("gpt-4") || low.contains("o3") || low.contains("deepseek") || low.contains("auto")
-        case .vision:
-            return true
-        case .reasoning:
-            return low.contains("thinking") || low.contains("r1") || low.contains("o3") || low.contains("o4") || low.contains("opus") || low.contains("research") || low.contains("reason")
-        case .fast:
-            return low.contains("flash") || low.contains("mini") || low.contains("haiku") || low.contains("auto")
+    private var showsManualApiSection: Bool {
+        switch selectedSource {
+        case .all, .api: return true
+        case .favorites, .account: return false
         }
     }
 
@@ -1592,26 +1579,51 @@ struct MobileModelPickerSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if hasAny {
+                    // Single horizontal source bar at the very top: Все | ⭐ | Google | DeepSeek | CloudCompute | ...
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
-                            ForEach(MobileModelFilter.allCases) { f in
-                                let selected = activeFilter == f
-                                Button {
-                                    activeFilter = f
-                                } label: {
-                                    Text(f.rawValue)
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 6)
-                                        .background(selected ? Color.white : Color.white.opacity(0.08))
-                                        .foregroundColor(selected ? .black : .white)
-                                        .clipShape(Capsule())
-                                }
+                            sourceTabPill(title: "Все", dotGreen: false, tab: .all)
+                            sourceTabPill(title: "⭐", dotGreen: false, tab: .favorites)
+
+                            ForEach(signedAccounts) { svc in
+                                sourceTabPill(title: svc.shortName, dotGreen: true, tab: .account(svc))
+                            }
+
+                            ForEach(ready, id: \.rawValue) { p in
+                                sourceTabPill(title: p.displayName, dotGreen: true, tab: .api(p))
                             }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                        .padding(.top, 8)
+                        .padding(.bottom, 8)
                     }
+
+                    // Clean top search bar (never overlaps bottom table rows!)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        TextField("Поиск модели...", text: $search)
+                            .font(.subheadline)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                        if !search.isEmpty {
+                            Button {
+                                search = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+
                     Divider()
                 }
 
@@ -1621,7 +1633,7 @@ struct MobileModelPickerSheet: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Нет подключённых моделей")
                                     .font(.subheadline.weight(.semibold))
-                                Text("Войдите в Google / ChatGPT / Claude в Настройках → Аккаунты или добавьте API-ключ — в каталоге отображаются только ваши доступные модели.")
+                                Text("Войдите в Google / ChatGPT / Claude в Настройках → Аккаунты или добавьте API-ключ — все доступные модели появятся здесь.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                 HStack(spacing: 10) {
@@ -1635,25 +1647,37 @@ struct MobileModelPickerSheet: View {
                             .padding(.vertical, 6)
                         }
                     } else {
-                        // 1. Signed-in Subscription Accounts (Google, ChatGPT, Claude, DeepSeek, Perplexity)
-                        ForEach(signedAccounts) { service in
+                        // 1. Subscription Account Sections
+                        let visibleAccounts: [MobileAccountService] = {
+                            switch selectedSource {
+                            case .all, .favorites: return signedAccounts
+                            case .account(let svc): return signedAccounts.contains(svc) ? [svc] : []
+                            case .api: return []
+                            }
+                        }()
+
+                        ForEach(visibleAccounts) { service in
                             let subModels = accountEngine.models(for: service).filter { name in
-                                let matchesSearch = q.isEmpty
+                                let norm = normalizedAccountModel(name)
+                                if case .favorites = selectedSource {
+                                    if !chatStore.isFavorite(provider: service.providerKey, model: norm) { return false }
+                                }
+                                return q.isEmpty
                                     || name.lowercased().contains(q)
                                     || service.displayName.lowercased().contains(q)
                                     || service.shortName.lowercased().contains(q)
-                                return matchesSearch && matchesAccountFilter(service: service, modelName: name)
                             }
-                            if !subModels.isEmpty {
+
+                            if !subModels.isEmpty || selectedSource == .account(service) {
                                 Section {
                                     ForEach(subModels, id: \.self) { subName in
-                                        let normalized = subName.lowercased().hasPrefix("auto") ? "" : subName
-                                        let isSel = conv?.provider == service.providerKey && (conv?.model ?? "") == normalized
-                                        let isFav = chatStore.isFavorite(provider: service.providerKey, model: normalized)
+                                        let norm = normalizedAccountModel(subName)
+                                        let isSel = conv?.provider == service.providerKey && (conv?.model ?? "") == norm
+                                        let isFav = chatStore.isFavorite(provider: service.providerKey, model: norm)
 
                                         HStack(spacing: 10) {
                                             Button {
-                                                chatStore.toggleFavorite(provider: service.providerKey, model: normalized)
+                                                chatStore.toggleFavorite(provider: service.providerKey, model: norm)
                                             } label: {
                                                 Image(systemName: isFav ? "star.fill" : "star")
                                                     .font(.caption)
@@ -1662,13 +1686,13 @@ struct MobileModelPickerSheet: View {
                                             .buttonStyle(.plain)
 
                                             Button {
-                                                chatStore.updateActiveModel(provider: service.providerKey, model: normalized)
+                                                chatStore.updateActiveModel(provider: service.providerKey, model: norm)
                                                 dismiss()
                                             } label: {
                                                 HStack {
                                                     VStack(alignment: .leading, spacing: 2) {
                                                         Text(subName)
-                                                            .font(.subheadline)
+                                                            .font(.subheadline.weight(.medium))
                                                             .foregroundColor(.white)
                                                         Text(service.displayName)
                                                             .font(.system(.caption2, design: .monospaced))
@@ -1689,12 +1713,23 @@ struct MobileModelPickerSheet: View {
                                             }
                                             .buttonStyle(.plain)
                                         }
+                                        .padding(.vertical, 2)
                                     }
                                 } header: {
-                                    HStack {
+                                    HStack(spacing: 8) {
                                         Circle().fill(Color.green).frame(width: 6, height: 6)
-                                        Text("\(service.shortName) · Аккаунт")
+                                        Text("\(service.shortName) (\(subModels.count))")
                                         Spacer()
+                                        Button {
+                                            Task { await accountEngine.discoverModels(for: service) }
+                                        } label: {
+                                            if accountEngine.isDiscoveringModels {
+                                                ProgressView().scaleEffect(0.65)
+                                            } else {
+                                                Text("Обновить")
+                                                    .font(.caption2)
+                                            }
+                                        }
                                         Button("Открыть") {
                                             loginServiceSheet = service
                                         }
@@ -1704,8 +1739,9 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        if activeFilter == .all && ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
-                            Section("Умный режим") {
+                        // 2. Smart Auto API mode (only on Все tab when 2+ APIs)
+                        if selectedSource == .all && ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
+                            Section("Умный режим API") {
                                 Button {
                                     chatStore.updateActiveModel(provider: "auto", model: "")
                                     dismiss()
@@ -1714,7 +1750,7 @@ struct MobileModelPickerSheet: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("Авто-выбор среди ваших API")
                                                 .foregroundColor(.white)
-                                            Text("Автоматический переход при лимите 429 (\(ready.count) активных)")
+                                            Text("Автопереход при лимите 429 (\(ready.count) активных)")
                                                 .font(.caption2)
                                                 .foregroundColor(.secondary)
                                         }
@@ -1727,15 +1763,27 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        ForEach(ready, id: \.rawValue) { provider in
+                        // 3. Configured API Provider Sections
+                        let visibleAPIs: [AetherProvider] = {
+                            switch selectedSource {
+                            case .all, .favorites: return ready
+                            case .account: return []
+                            case .api(let p): return ready.contains(p) ? [p] : []
+                            }
+                        }()
+
+                        ForEach(visibleAPIs, id: \.rawValue) { provider in
                             let models = chatStore.models(for: provider, router: gateway.router).filter { m in
-                                let matchesSearch = q.isEmpty
+                                if case .favorites = selectedSource {
+                                    if !chatStore.isFavorite(provider: provider.rawValue, model: m.id) { return false }
+                                }
+                                return q.isEmpty
                                     || m.id.lowercased().contains(q)
                                     || m.name.lowercased().contains(q)
                                     || provider.displayName.lowercased().contains(q)
-                                return matchesSearch && matchesFilter(m, provider: provider)
                             }
-                            if !models.isEmpty {
+
+                            if !models.isEmpty || selectedSource == .api(provider) {
                                 Section {
                                     ForEach(models, id: \.id) { m in
                                         let isSel = conv?.provider == provider.rawValue && conv?.model == m.id
@@ -1754,16 +1802,18 @@ struct MobileModelPickerSheet: View {
                                                 chatStore.updateActiveModel(provider: provider.rawValue, model: m.id)
                                                 dismiss()
                                             } label: {
-                                                HStack {
+                                                HStack(spacing: 8) {
                                                     VStack(alignment: .leading, spacing: 2) {
                                                         Text(m.name)
-                                                            .font(.subheadline)
+                                                            .font(.subheadline.weight(.medium))
                                                             .foregroundColor(.white)
+                                                            .lineLimit(1)
                                                         Text(m.id)
                                                             .font(.system(.caption2, design: .monospaced))
                                                             .foregroundColor(.secondary)
+                                                            .lineLimit(1)
                                                     }
-                                                    Spacer()
+                                                    Spacer(minLength: 4)
                                                     let price = mobileModelPriceBadge(provider: provider.rawValue, modelId: m.id)
                                                     Text(price.badge)
                                                         .font(.system(.caption2, design: .monospaced))
@@ -1787,12 +1837,13 @@ struct MobileModelPickerSheet: View {
                                             }
                                             .buttonStyle(.plain)
                                         }
+                                        .padding(.vertical, 2)
                                     }
                                 } header: {
                                     HStack {
                                         Text("\(provider.displayName) (\(models.count))")
                                         Spacer()
-                                        Button("Обновить") {
+                                        Button("Обновить и сохранить") {
                                             chatStore.refreshModels(for: provider, router: gateway.router)
                                         }
                                         .font(.caption2)
@@ -1801,7 +1852,7 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        if !ready.isEmpty {
+                        if !ready.isEmpty && showsManualApiSection {
                             Section("Ввести модель вручную") {
                                 Picker("Провайдер", selection: $customProvider) {
                                     ForEach(ready, id: \.rawValue) { p in
@@ -1809,7 +1860,7 @@ struct MobileModelPickerSheet: View {
                                     }
                                 }
                                 HStack {
-                                    TextField("ID модели (напр. gpt-4o или harbon-4)", text: $customModelId)
+                                    TextField("ID модели (напр. gpt-4o)", text: $customModelId)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled(true)
                                         .font(.system(.caption, design: .monospaced))
@@ -1833,9 +1884,10 @@ struct MobileModelPickerSheet: View {
                         }
                     }
                 }
+                .listStyle(.insetGrouped)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .searchable(text: $search, prompt: "Найти доступную модель...")
-            .navigationTitle("Все модели")
+            .navigationTitle("Модели")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $loginServiceSheet) { svc in
                 AccountLoginSheet(engine: accountEngine, service: svc)
@@ -1853,11 +1905,16 @@ struct MobileModelPickerSheet: View {
                     Button("Закрыть") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if !ready.isEmpty {
+                    if hasAny {
                         Button {
                             chatStore.refreshAllModels(router: gateway.router)
+                            Task {
+                                for svc in signedAccounts {
+                                    await accountEngine.discoverModels(for: svc)
+                                }
+                            }
                         } label: {
-                            if chatStore.isLoadingModels {
+                            if chatStore.isLoadingModels || accountEngine.isDiscoveringModels {
                                 ProgressView().scaleEffect(0.75)
                             } else {
                                 Image(systemName: "arrow.clockwise")
@@ -1872,6 +1929,30 @@ struct MobileModelPickerSheet: View {
                 }
             }
         }
+    }
+
+    private func sourceTabPill(title: String, dotGreen: Bool, tab: MobileModelSourceTab) -> some View {
+        let selected = selectedSource == tab
+        return Button {
+            selectedSource = tab
+        } label: {
+            HStack(spacing: 5) {
+                if dotGreen {
+                    Circle()
+                        .fill(selected ? Color.green : Color.green.opacity(0.8))
+                        .frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(selected ? Color.white : Color.white.opacity(0.1))
+            .foregroundColor(selected ? .black : .white)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 

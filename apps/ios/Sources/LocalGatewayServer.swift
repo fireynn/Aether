@@ -549,6 +549,9 @@ final class LocalGatewayServer: ObservableObject {
             Task { [weak self] in
                 guard let self = self else { connection.cancel(); return }
                 let result = await self.router.fetchModels(for: provider)
+                if result.source == "live" && !result.models.isEmpty {
+                    self.chatStore?.cacheLiveModels(result.models, for: provider)
+                }
                 let body = (try? JSONEncoder().encode(result)) ?? Data("{}".utf8)
                 self.sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: body)
             }
@@ -590,7 +593,9 @@ final class LocalGatewayServer: ObservableObject {
                 if firstReady == nil { firstReady = p }
             }
             let keys = keyStore.effectiveKeys(for: p)
-            let modelsArr: [[String: Any]] = router.fallbackModels(for: p).map { m in
+            let cachedModels = chatStore?.liveModelsByProvider[p]
+            let sourceModels = (cachedModels?.isEmpty == false ? cachedModels! : router.fallbackModels(for: p))
+            let modelsArr: [[String: Any]] = sourceModels.map { m in
                 var dict: [String: Any] = [
                     "id": m.id,
                     "name": m.name,
