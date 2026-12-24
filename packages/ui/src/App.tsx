@@ -399,8 +399,8 @@ export const App: React.FC = () => {
     setOpenFileContent('');
     setOpenFileDirty(false);
     setAttachedFiles([]);
-    setSidebarMode('files');
-    setSidebarOpen(true);
+    setInspectorTab('code');
+    setInspectorOpen(true);
     if (activeConversationId) {
       void bridge.updateConversation(activeConversationId, { workspacePath: folder });
     }
