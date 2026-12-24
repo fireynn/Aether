@@ -1,15 +1,18 @@
 appId: com.local.aether.desktop
 productName: Aether
 copyright: Copyright © 2026 Aether
+electronVersion: "33.2.1"
+npmRebuild: false
 directories:
   output: release
 files:
   - dist-electron/**/*
   - renderer/**/*
   - package.json
+  - "!node_modules/**/*"
 asar: true
 asarUnpack:
-  - "**/sql-wasm.wasm"
+  - dist-electron/main/sql-wasm.wasm
 win:
   target:
     - target: nsis

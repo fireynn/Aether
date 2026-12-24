@@ -59,7 +59,7 @@ export class AetherDatabase {
   private dbPath = '';
 
   async init(): Promise<void> {
-    const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm').replace('app.asar', 'app.asar.unpacked');
+    const wasmPath = path.join(__dirname, 'sql-wasm.wasm').replace('app.asar', 'app.asar.unpacked');
     const SQL = await initSqlJs({
       locateFile: () => wasmPath,
     });
