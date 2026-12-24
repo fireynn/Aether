@@ -22,6 +22,7 @@ enum LocalNetStatus {
     case unknown
     case requesting
     case granted
+    case plainTCP
     case denied(String)
 
     var label: String {
@@ -29,15 +30,17 @@ enum LocalNetStatus {
         case .unknown: return "Проверка"
         case .requesting: return "Запрос..."
         case .granted: return "Разрешено"
+        case .plainTCP: return "Plain TCP"
         case .denied: return "Нет доступа"
         }
     }
 
     var detail: String {
         switch self {
-        case .unknown: return "Инициализация Bonjour (_aether._tcp)..."
+        case .unknown: return "Инициализация локального шлюза..."
         case .requesting: return "Нажмите «Разрешить» в системном окне iOS."
         case .granted: return "Bonjour активен — ПК может подключаться по :8080 и :8081."
+        case .plainTCP: return "Режим совместимости (LiveContainer): шлюз работает по прямому IP без Bonjour."
         case .denied(let msg): return "Нет доступа (\(msg)). Включите «Локальная сеть» в Настройках iOS → Aether."
         }
     }
@@ -53,9 +56,27 @@ final class LocalGatewayServer: ObservableObject {
     @Published var logs: [GatewayLogItem] = []
     @Published var localIPs: [String] = []
     @Published var localNetStatus: LocalNetStatus = .unknown
+    @Published var isLiveContainer: Bool = LocalGatewayServer.detectLiveContainer()
     @Published var keysRevision: Int = 0
     @Published var mobileMessages: [LocalMobileChatMessage] = []
     @Published var isMobileStreaming: Bool = false
+
+    static func detectLiveContainer() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["LC_HOME_PATH"] != nil || env["LIVECONTAINER_APP"] != nil {
+            return true
+        }
+        let bundleId = (Bundle.main.bundleIdentifier ?? "").lowercased()
+        let bundlePath = Bundle.main.bundlePath.lowercased()
+        if bundleId.contains("livecontainer") || bundlePath.contains("livecontainer") {
+            return true
+        }
+        let bonjour = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String] ?? []
+        if !bonjour.contains("_aether._tcp") {
+            return true
+        }
+        return false
+    }
 
     let port: UInt16 = 8080
     let proxyPort: UInt16 = 8081
@@ -128,6 +149,11 @@ final class LocalGatewayServer: ObservableObject {
     }
 
     func requestLocalNetworkAccess() {
+        if isLiveContainer {
+            DispatchQueue.main.async { self.localNetStatus = .plainTCP }
+            appendLog("LiveContainer обнаружен: Bonjour отключён, используется Plain TCP")
+            return
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
             self.browser?.cancel()
@@ -150,9 +176,21 @@ final class LocalGatewayServer: ObservableObject {
                         self.browser = nil
                     }
                 case .waiting(let err):
-                    DispatchQueue.main.async { self.localNetStatus = .denied(err.localizedDescription) }
+                    let desc = err.localizedDescription.lowercased()
+                    if desc.contains("policy") || desc.contains("65570") || desc.contains("dns") {
+                        DispatchQueue.main.async { self.localNetStatus = .plainTCP }
+                    } else {
+                        DispatchQueue.main.async { self.localNetStatus = .denied(err.localizedDescription) }
+                    }
+                    b.cancel()
+                    self.browser = nil
                 case .failed(let err):
-                    DispatchQueue.main.async { self.localNetStatus = .denied(err.localizedDescription) }
+                    let desc = err.localizedDescription.lowercased()
+                    if desc.contains("policy") || desc.contains("65570") || desc.contains("dns") {
+                        DispatchQueue.main.async { self.localNetStatus = .plainTCP }
+                    } else {
+                        DispatchQueue.main.async { self.localNetStatus = .denied(err.localizedDescription) }
+                    }
                     b.cancel()
                     self.browser = nil
                 default:
@@ -184,63 +222,97 @@ final class LocalGatewayServer: ObservableObject {
     func start() {
         refreshIPs()
         proxyServer.start()
-
+        let shouldUseBonjour = !isLiveContainer
         queue.async { [weak self] in
-            guard let self = self, self.listener == nil else { return }
-            guard let nwPort = NWEndpoint.Port(rawValue: self.port) else { return }
-            do {
-                let params = NWParameters.tcp
-                params.allowLocalEndpointReuse = true
-                params.includePeerToPeer = true
-                let newListener = try NWListener(using: params, on: nwPort)
-                newListener.service = NWListener.Service(name: "Aether", type: self.bonjourType)
-                self.listener = newListener
-                DispatchQueue.main.async { self.statusText = "Запуск шлюза..." }
+            self?.startListenerOnQueue(useBonjour: shouldUseBonjour)
+        }
+    }
 
+    private func startListenerOnQueue(useBonjour: Bool) {
+        guard listener == nil else { return }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            if useBonjour {
+                params.includePeerToPeer = true
+            }
+            let newListener = try NWListener(using: params, on: nwPort)
+            if useBonjour {
+                newListener.service = NWListener.Service(name: "Aether", type: bonjourType)
+            }
+            listener = newListener
+            DispatchQueue.main.async { self.statusText = "Запуск шлюза..." }
+
+            if useBonjour {
                 newListener.serviceRegistrationUpdateHandler = { [weak self] change in
                     if case .add = change {
                         DispatchQueue.main.async { self?.localNetStatus = .granted }
                         self?.appendLog("Bonjour \(self?.bonjourType ?? "") активен")
                     }
                 }
+            }
 
-                newListener.stateUpdateHandler = { [weak self] state in
-                    guard let self = self, self.listener === newListener else { return }
-                    switch state {
-                    case .ready:
-                        DispatchQueue.main.async {
-                            self.isRunning = true
-                            self.statusText = "Шлюз активен (:\(self.port))"
+            newListener.stateUpdateHandler = { [weak self] state in
+                guard let self = self, self.listener === newListener else { return }
+                switch state {
+                case .ready:
+                    DispatchQueue.main.async {
+                        self.isRunning = true
+                        self.statusText = useBonjour ? "Шлюз активен (:\(self.port))" : "Шлюз активен (:\(self.port) · Plain TCP)"
+                        if !useBonjour {
+                            self.localNetStatus = .plainTCP
                         }
-                        self.appendLog("Aether Gateway запущен (:\(self.port))")
-                    case .waiting(let err):
+                    }
+                    self.appendLog(useBonjour ? "Aether Gateway запущен (:\(self.port))" : "Aether Gateway запущен в режиме Plain TCP (:\(self.port))")
+                case .waiting(let err):
+                    if useBonjour {
+                        // In LiveContainer or when Bonjour is restricted, seamlessly fall back to Plain TCP
+                        newListener.cancel()
+                        self.listener = nil
+                        self.appendLog("Bonjour недоступен (\(err.localizedDescription)) → переход на Plain TCP")
+                        DispatchQueue.main.async { self.localNetStatus = .plainTCP }
+                        self.startListenerOnQueue(useBonjour: false)
+                    } else {
                         DispatchQueue.main.async {
                             self.isRunning = false
                             self.statusText = "Ожидание сети: \(err.localizedDescription)"
                         }
-                    case .failed(let err):
-                        newListener.cancel()
-                        self.listener = nil
+                    }
+                case .failed(let err):
+                    newListener.cancel()
+                    self.listener = nil
+                    if useBonjour {
+                        self.appendLog("Bonjour ошибка (\(err.localizedDescription)) → переход на Plain TCP")
+                        DispatchQueue.main.async { self.localNetStatus = .plainTCP }
+                        self.startListenerOnQueue(useBonjour: false)
+                    } else {
                         DispatchQueue.main.async {
                             self.isRunning = false
                             self.statusText = "Ошибка: \(err.localizedDescription)"
                         }
-                    case .cancelled:
-                        self.listener = nil
-                        DispatchQueue.main.async {
-                            self.isRunning = false
-                            self.statusText = "Остановлен"
-                        }
-                    default:
-                        break
                     }
+                case .cancelled:
+                    self.listener = nil
+                    DispatchQueue.main.async {
+                        self.isRunning = false
+                        self.statusText = "Остановлен"
+                    }
+                default:
+                    break
                 }
+            }
 
-                newListener.newConnectionHandler = { [weak self] conn in
-                    self?.handleConnection(conn)
-                }
-                newListener.start(queue: self.queue)
-            } catch {
+            newListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            newListener.start(queue: queue)
+        } catch {
+            if useBonjour {
+                listener = nil
+                appendLog("Bonjour init ошибка → переход на Plain TCP")
+                startListenerOnQueue(useBonjour: false)
+            } else {
                 DispatchQueue.main.async {
                     self.isRunning = false
                     self.statusText = "Ошибка запуска: \(error.localizedDescription)"

@@ -1603,10 +1603,22 @@ struct MobileSettingsAndGatewayTabView: View {
                     HStack {
                         Text("Статус сервера")
                         Spacer()
-                        Text(gateway.isRunning ? "Активен (:\(gateway.port))" : "Остановлен")
+                        Text(gateway.isRunning ? gateway.statusText : "Остановлен")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(gateway.isRunning ? .green : .orange)
                     }
+
+                    HStack {
+                        Text("Локальная сеть")
+                        Spacer()
+                        Text(gateway.localNetStatus.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                    }
+
+                    Text(gateway.localNetStatus.detail)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
 
                     HStack {
                         Text("Чатов готово к LAN Sync")
@@ -1645,10 +1657,12 @@ struct MobileSettingsAndGatewayTabView: View {
                         .foregroundColor(gateway.isRunning ? .red : .green)
                     }
 
-                    Button("Проверить доступ локальной сети (Bonjour)") {
-                        gateway.requestLocalNetworkAccess()
+                    if !gateway.isLiveContainer {
+                        Button("Проверить доступ локальной сети (Bonjour)") {
+                            gateway.requestLocalNetworkAccess()
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
                 }
 
                 Section("Данные") {

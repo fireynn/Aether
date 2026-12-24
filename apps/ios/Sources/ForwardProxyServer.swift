@@ -29,7 +29,6 @@ final class ForwardProxyServer {
             do {
                 let params = NWParameters.tcp
                 params.allowLocalEndpointReuse = true
-                params.includePeerToPeer = true
                 let newListener = try NWListener(using: params, on: nwPort)
                 self.listener = newListener
                 self.notifyState(false, "Запуск прокси...")
