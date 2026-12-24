@@ -127,24 +127,24 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .gemini:
             return [
-                "rich-textarea .ql-editor[contenteditable='true']",
-                "rich-textarea div[contenteditable='true']",
-                "div.ql-editor[contenteditable='true']",
-                "div[role='textbox'][contenteditable='true']",
+                "rich-textarea .ql-editor",
+                "rich-textarea [contenteditable]",
+                "div.ql-editor",
+                "[role='textbox']",
                 "[aria-label*='Спросить']",
                 "[aria-label*='Ask']",
                 "[aria-label*='Введите']",
-                "div[contenteditable='true']",
+                "[contenteditable]",
                 "textarea"
             ]
         case .chatgpt:
-            return ["#prompt-textarea", "div.ProseMirror[contenteditable='true']", "div[contenteditable='true']", "textarea"]
+            return ["#prompt-textarea", "div.ProseMirror", "[contenteditable]", "textarea"]
         case .claude:
-            return ["div.ProseMirror[contenteditable='true']", "div[contenteditable='true']", "textarea"]
+            return ["div.ProseMirror", "[contenteditable]", "textarea"]
         case .deepseek:
-            return ["textarea#chat-input", "textarea[placeholder]", "textarea", "div[contenteditable='true']"]
+            return ["textarea#chat-input", "textarea[placeholder]", "textarea", "[contenteditable]"]
         case .perplexity:
-            return ["textarea", "div[contenteditable='true']"]
+            return ["textarea", "[contenteditable]"]
         }
     }
 
@@ -228,6 +228,27 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    func isConcreteThreadURL(_ rawURL: String) -> Bool {
+        guard let u = URL(string: rawURL) else { return false }
+        let p = u.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        switch self {
+        case .gemini:
+            if p.hasPrefix("app/") {
+                let tail = String(p.dropFirst("app/".count))
+                return tail.count >= 4
+            }
+            return false
+        case .chatgpt:
+            return p.hasPrefix("c/") && p.count > 5
+        case .claude:
+            return p.hasPrefix("chat/") && p.count > 8
+        case .deepseek:
+            return p.hasPrefix("a/chat/s/") && p.count > 12
+        case .perplexity:
+            return p.hasPrefix("search/") && p.count > 9
+        }
+    }
+
     static func fromProviderRaw(_ raw: String) -> MobileAccountService? {
         guard raw.hasPrefix("account:") else { return nil }
         let suffix = String(raw.dropFirst("account:".count)).lowercased()
@@ -237,7 +258,7 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
 
 enum AccountEngineError: LocalizedError {
     case notSignedIn(MobileAccountService)
-    case inputNotFound(MobileAccountService)
+    case inputNotFound(MobileAccountService, String)
     case emptyResponse(MobileAccountService)
     case busy
 
@@ -245,8 +266,9 @@ enum AccountEngineError: LocalizedError {
         switch self {
         case .notSignedIn(let s):
             return "Нужно войти в аккаунт \(s.displayName) в Настройках → Аккаунты."
-        case .inputNotFound(let s):
-            return "Не найдено поле ввода на странице \(s.shortName). Откройте Настройки → Аккаунты → \(s.shortName) и дождитесь загрузки чата."
+        case .inputNotFound(let s, let detail):
+            let extra = detail.isEmpty ? "" : " (\(detail))"
+            return "Не найдено поле ввода на странице \(s.shortName)\(extra). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте, что чат открыт."
         case .emptyResponse(let s):
             return "\(s.shortName) не вернул ответ. Проверьте авторизацию или VPN."
         case .busy:
@@ -266,11 +288,12 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
     fileprivate weak var hostContainerView: UIView?
     private var sharedWebViews: [MobileAccountService: WKWebView] = [:]
-    private var lastConversationByService: [MobileAccountService: String] = [:]
+    private var remoteThreadURLs: [String: String] = [:]
 
     override init() {
         super.init()
         loadCachedAccountModels()
+        loadCachedThreadURLs()
         Task {
             await refreshSignInStatuses()
         }
@@ -317,7 +340,9 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         if let wv = sharedWebViews.removeValue(forKey: service) {
             wv.removeFromSuperview()
         }
-        lastConversationByService.removeValue(forKey: service)
+        let suffix = "::\(service.rawValue)"
+        remoteThreadURLs = remoteThreadURLs.filter { !$0.key.hasSuffix(suffix) }
+        saveCachedThreadURLs()
         discoveredModels.removeValue(forKey: service)
         saveCachedAccountModels()
 
@@ -370,7 +395,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
-    // Reuse the EXACT same WKWebView for interactive login AND background chat (never loses hydrated SPA state!)
     func sharedWebView(for service: MobileAccountService, forInteractiveLogin: Bool) -> WKWebView {
         if let existing = sharedWebViews[service] {
             if forInteractiveLogin {
@@ -416,7 +440,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         attachToHostIfNeeded(wv)
     }
 
-    // Actively scrape REAL models from the user's live logged-in page (e.g. Gemini Helium/Neon/Carbon) and persist to disk!
     func discoverModels(for service: MobileAccountService) async {
         guard !isDiscoveringModels else { return }
         await refreshSignInStatuses()
@@ -435,7 +458,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let jsBtnSels = Self.jsonLiteral(service.modelButtonSelectors)
         let isGemini = service == .gemini
 
-        // Step 1: Click model switcher button
         let openScript = """
         (() => {
           \(Self.deepQueryHelperJS)
@@ -478,7 +500,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
         try? await Task.sleep(nanoseconds: 550_000_000)
 
-        // Step 2: Read unlocked model items from the opened popup menu & close menu
         let readScript = """
         (() => {
           \(Self.deepQueryHelperJS)
@@ -488,7 +509,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           for (const el of candidates) {
             const r = el.getBoundingClientRect();
             if (r.width < 60 || r.height < 24) continue;
-            // Skip locked items (lock icon or disabled)
             const htmlLow = (el.innerHTML || '').toLowerCase();
             const isLocked = el.disabled || el.getAttribute('aria-disabled') === 'true' || htmlLow.includes('>lock<') || htmlLow.includes('lock_outline') || htmlLow.includes('data-mat-icon-name="lock"');
             const lines = (el.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean);
@@ -507,7 +527,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
               out.push(label);
             }
           }
-          // Close the popup menu cleanly
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
           const backdrop = document.querySelector('.cdk-overlay-backdrop');
           if (backdrop) backdrop.click();
@@ -549,18 +568,24 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         onMeta(service.shortName, displayModel)
 
         let wv = sharedWebView(for: service, forInteractiveLogin: false)
-        let prevConv = lastConversationByService[service]
+        let threadKey = "\(conversationId)::\(service.rawValue)"
+        let savedThreadURL = remoteThreadURLs[threadKey]
         let curURL = wv.url?.absoluteString ?? ""
-        let needsReload = curURL.isEmpty
-            || curURL == "about:blank"
-            || (prevConv != nil && prevConv != conversationId)
-            || service.authHostPatterns.contains(where: { curURL.lowercased().contains($0) })
 
-        if needsReload {
-            wv.load(URLRequest(url: service.chatURL))
-            try await waitUntilLoaded(wv, maxSeconds: 14)
+        // 1-to-1 Persistent Thread URL Mapping: ZERO duplicate chat spam!
+        if let saved = savedThreadURL, let target = URL(string: saved) {
+            if Self.normalizeURL(curURL) != Self.normalizeURL(saved) {
+                wv.load(URLRequest(url: target))
+                try await waitUntilLoaded(wv, maxSeconds: 14)
+            }
+        } else {
+            let onOldThread = service.isConcreteThreadURL(curURL)
+            let onAuth = service.authHostPatterns.contains(where: { curURL.lowercased().contains($0) })
+            if curURL.isEmpty || curURL == "about:blank" || onOldThread || onAuth {
+                wv.load(URLRequest(url: service.chatURL))
+                try await waitUntilLoaded(wv, maxSeconds: 14)
+            }
         }
-        lastConversationByService[service] = conversationId
 
         let loadedURL = (wv.url?.absoluteString ?? "").lowercased()
         if service.authHostPatterns.contains(where: { loadedURL.contains($0) }) {
@@ -568,13 +593,13 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             throw AccountEngineError.notSignedIn(service)
         }
 
-        // Wait up to 10s for the chat input box (with Shadow DOM + mobile tap-to-activate fallback!)
+        // Wait up to 10s for a REAL isContentEditable / textarea editor (clicking collapsed pill first if needed!)
         let ready = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 10)
         if !ready {
-            throw AccountEngineError.inputNotFound(service)
+            let diag = (try? await evalJS(wv, "location.pathname + ' · ' + document.title")) as? String ?? ""
+            throw AccountEngineError.inputNotFound(service, diag)
         }
 
-        // Best-effort model switcher selection if user picked a specific model
         if !isAuto && !service.modelButtonSelectors.isEmpty {
             _ = try? await switchWebModel(wv, service: service, targetModel: cleanModel)
             try? await Task.sleep(nanoseconds: 450_000_000)
@@ -584,17 +609,26 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
         let sent = try await injectAndSend(wv, prompt: prompt, inputSelectors: service.inputSelectors, sendSelectors: service.sendSelectors)
         if !sent {
-            throw AccountEngineError.inputNotFound(service)
+            let diag = (try? await evalJS(wv, "location.pathname")) as? String ?? ""
+            throw AccountEngineError.inputNotFound(service, diag)
         }
 
         var lastText = ""
         var stableTicks = 0
         var emptyTicks = 0
+        var threadSaved = savedThreadURL != nil
         let maxTicks = 280
 
         for _ in 0..<maxTicks {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 320_000_000)
+
+            // Persist newly created thread URL as soon as the SPA navigates to /app/<id>, /c/<id>, /a/chat/s/<id>
+            if !threadSaved, let liveURL = wv.url?.absoluteString, service.isConcreteThreadURL(liveURL) {
+                remoteThreadURLs[threadKey] = liveURL
+                saveCachedThreadURLs()
+                threadSaved = true
+            }
 
             let snap = try await readLatestResponse(
                 wv,
@@ -605,7 +639,8 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
             if snap.text.isEmpty {
                 emptyTicks += 1
-                if emptyTicks > 60 && !snap.isGenerating {
+                // Fail fast after ~22s if nothing started generating
+                if emptyTicks > 70 && !snap.isGenerating {
                     break
                 }
                 continue
@@ -636,17 +671,27 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             }
         }
 
+        if !threadSaved, let finalURL = wv.url?.absoluteString, service.isConcreteThreadURL(finalURL) {
+            remoteThreadURLs[threadKey] = finalURL
+            saveCachedThreadURLs()
+        }
+
         if lastText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AccountEngineError.emptyResponse(service)
         }
         return lastText
     }
 
-    // MARK: - Persistence for Discovered Account Models
+    // MARK: - Persistence for Discovered Account Models & 1-to-1 Thread URLs
 
     private func cachedAccountModelsURL() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("aether_account_models.json")
+    }
+
+    private func cachedThreadURLsFileURL() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aether_account_threads.json")
     }
 
     private func loadCachedAccountModels() {
@@ -671,6 +716,28 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         if let data = try? JSONEncoder().encode(raw) {
             try? data.write(to: cachedAccountModelsURL(), options: .atomic)
         }
+    }
+
+    private func loadCachedThreadURLs() {
+        guard let data = try? Data(contentsOf: cachedThreadURLsFileURL()),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return
+        }
+        remoteThreadURLs = decoded
+    }
+
+    private func saveCachedThreadURLs() {
+        if let data = try? JSONEncoder().encode(remoteThreadURLs) {
+            try? data.write(to: cachedThreadURLsFileURL(), options: .atomic)
+        }
+    }
+
+    private static func normalizeURL(_ raw: String) -> String {
+        guard let u = URL(string: raw), let scheme = u.scheme, let host = u.host else {
+            return raw.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        }
+        let path = u.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "\(scheme)://\(host)/\(path)"
     }
 
     // MARK: - Private WebView Helpers
@@ -734,6 +801,37 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       }
       return results;
     }
+    function findBestEditor(inputSels) {
+      for (const s of inputSels) {
+        const nodes = deepQueryAll(document, s);
+        for (const el of nodes) {
+          if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+            const r = el.getBoundingClientRect();
+            if (r.width > 10 && r.height > 8) return el;
+          }
+        }
+      }
+      // Catch contenteditable="plaintext-only", contenteditable="", or any textbox across Shadow DOM
+      const all = deepQueryAll(document, 'textarea, [contenteditable], [role="textbox"], input[type="text"], input:not([type])');
+      let best = null;
+      let bestScore = -1;
+      for (const el of all) {
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        const editable = el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.getAttribute('role') === 'textbox';
+        if (!editable) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 16 || r.height < 8) continue;
+        const score = r.top + r.width * 0.25;
+        if (score > bestScore) { bestScore = score; best = el; }
+      }
+      if (best) return best;
+      // Final fallback: even if height is momentarily collapsed, return first live isContentEditable / textarea
+      for (const el of all) {
+        if (!el.disabled && (el.isContentEditable || el.tagName === 'TEXTAREA')) return el;
+      }
+      return null;
+    }
     """
 
     private func waitForInputReady(_ wv: WKWebView, selectors: [String], maxSeconds: Double) async throws -> Bool {
@@ -742,32 +840,28 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         (() => {
           \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
-          for (const s of sels) {
-            const nodes = deepQueryAll(document, s);
-            for (const el of nodes) {
-              const r = el.getBoundingClientRect();
-              if (r.width > 20 && r.height > 12) return true;
-            }
-          }
-          // Mobile Gemini/SPA tap-to-activate placeholder bar
-          const placeholders = deepQueryAll(document, 'rich-textarea, [placeholder], [data-placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
-          for (const p of placeholders) {
+          const editor = findBestEditor(sels);
+          if (editor) return true;
+
+          // If mobile pill is collapsed ("Спросить Gemini" / "Введите @..."), tap it and let next poll verify editor mounted!
+          const pills = deepQueryAll(document, 'rich-textarea, input-area-v2, [data-placeholder], [placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
+          for (const p of pills) {
             const r = p.getBoundingClientRect();
             if (r.width > 40 && r.height > 16) {
               p.click();
-              return true;
+              break;
             }
           }
           return false;
         })();
         """
-        let steps = Int(maxSeconds / 0.4)
+        let steps = Int(maxSeconds / 0.45)
         for _ in 0..<steps {
             try Task.checkCancellation()
             if let ok = (try? await evalJS(wv, script)) as? Bool, ok {
                 return true
             }
-            try await Task.sleep(nanoseconds: 400_000_000)
+            try await Task.sleep(nanoseconds: 450_000_000)
         }
         return false
     }
@@ -850,24 +944,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const inSels = \(jsInputs);
           const sendSels = \(jsSends);
 
-          function findEditor() {
-            for (const s of inSels) {
-              const nodes = deepQueryAll(document, s);
-              for (const cand of nodes) {
-                const r = cand.getBoundingClientRect();
-                if (r.width > 20 && r.height > 12) return cand;
-              }
-            }
-            // Fallback: any visible contenteditable or textarea
-            const all = deepQueryAll(document, '[contenteditable="true"], textarea, [role="textbox"]');
-            for (const cand of all) {
-              const r = cand.getBoundingClientRect();
-              if (r.width > 20 && r.height > 12) return cand;
-            }
-            return null;
-          }
-
-          let el = findEditor();
+          const el = findBestEditor(inSels);
           if (!el) return false;
           el.click();
           el.focus();
@@ -879,42 +956,55 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
           } else {
-            el.innerHTML = '';
             try {
+              document.execCommand('selectAll', false);
               document.execCommand('insertText', false, prompt);
             } catch (_) {
               el.innerText = prompt;
             }
-            if (!(el.innerText || '').trim()) {
+            if (!(el.innerText || el.textContent || '').trim()) {
               el.textContent = prompt;
             }
             el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
           }
 
-          setTimeout(() => {
+          function clickSend() {
             for (const s of sendSels) {
               const btns = deepQueryAll(document, s);
               for (const b of btns) {
                 const r = b.getBoundingClientRect();
                 if (r.width > 12 && r.height > 12 && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
                   b.click();
-                  return;
+                  return true;
                 }
               }
             }
-            // Fallback: find send icon button near bottom right
             const allBtns = deepQueryAll(document, 'button, [role="button"]');
             for (const b of allBtns) {
               const r = b.getBoundingClientRect();
-              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
-              if (r.top > 300 && r.width > 16 && !b.disabled && /send|отправ|submit|arrow_upward/i.test(label)) {
+              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '') + ' ' + (b.innerText || '')).toLowerCase();
+              if (r.top > 250 && r.width > 16 && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && /send|отправ|submit|arrow_upward/i.test(label)) {
                 b.click();
-                return;
+                return true;
               }
             }
             el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-          }, 280);
+            return true;
+          }
+
+          setTimeout(() => {
+            clickSend();
+            setTimeout(() => {
+              const stillHas = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+                ? Boolean((el.value || '').trim())
+                : Boolean((el.innerText || el.textContent || '').trim());
+              if (stillHas) {
+                el.focus();
+                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+              }
+            }, 450);
+          }, 260);
           return true;
         })();
         """
@@ -1084,7 +1174,6 @@ struct AccountLoginSheet: View {
                 }
             }
             .onDisappear {
-                // Reclaim the EXACT same already-loaded WebView into background host and scrape real account models!
                 engine.reclaimWebView(for: service)
                 Task {
                     await engine.refreshSignInStatuses()

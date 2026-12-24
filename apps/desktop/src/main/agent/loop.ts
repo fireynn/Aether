@@ -481,7 +481,8 @@ export class AgentRunner {
         }
 
         const lastUser = ctx.history[ctx.history.length - 1];
-        const useAccountAgent = ctx.agentMode && ctx.prefs.accountAgentBridge && activeTools.length > 0;
+        const useAccountAgent =
+          ctx.agentMode && ctx.prefs.accountAgentBridge && Boolean(ctx.workspaceRoot) && activeTools.length > 0;
         const loopLimit = useAccountAgent ? maxSteps : 1;
 
         let currentPrompt = useAccountAgent
