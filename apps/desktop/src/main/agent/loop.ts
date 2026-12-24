@@ -9,6 +9,7 @@ import {
 import type { AetherDatabase } from '../db';
 import type { SecretVault } from '../secrets';
 import type { PhoneBridge } from '../phoneBridge';
+import type { AccountSessionManager } from '../accountRunner';
 import type { McpManager } from './mcpClient';
 import {
   buildDiffPreview,
@@ -46,6 +47,7 @@ export class AgentRunner {
     private readonly db: AetherDatabase,
     private readonly vault: SecretVault,
     private readonly phoneBridge: PhoneBridge,
+    private readonly accounts: AccountSessionManager,
     private readonly mcp: McpManager,
     private readonly emitStream: (ev: AgentStreamEvent) => void,
     private readonly emitApproval: (req: ApprovalPayload) => void
@@ -144,10 +146,51 @@ export class AgentRunner {
     const allToolCalls: ToolCallRecord[] = [];
 
     try {
-      const phoneStatus = this.phoneBridge.getStatus();
+      // Account / Subscription mode selected directly in the chat composer!
+      if (ctx.provider.startsWith('account:')) {
+        const accId = ctx.provider.slice('account:'.length);
+        const profile = this.db.listWebAccounts().find((a) => a.id === accId);
+        if (!profile) {
+          throw new Error('Выбранный аккаунт не найден. Добавьте его в Настройках → Аккаунты.');
+        }
+        const lastUser = ctx.history[ctx.history.length - 1];
+        const result = await this.accounts.runAccountTurn({
+          profile,
+          conversationId: ctx.conversationId,
+          history: ctx.history,
+          prompt: lastUser?.content || '',
+          images: lastUser?.images || [],
+          signal: ctx.signal,
+          callbacks: {
+            onMeta: (p, m) => {
+              usedProvider = p;
+              usedModel = m;
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'meta',
+                provider: p,
+                model: m,
+              });
+            },
+            onToken: (delta) => {
+              accContent += delta;
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'token',
+                delta,
+              });
+            },
+          },
+        });
+        usedProvider = result.provider;
+        usedModel = result.model;
+      } else {
+        const phoneStatus = this.phoneBridge.getStatus();
 
-      // If routing via iPhone Gateway and NOT using desktop local Agent tools, stream straight through iPhone :8080!
-      if (phoneStatus.enabled && !ctx.agentMode) {
+        // If routing via iPhone Gateway and NOT using desktop local Agent tools, stream straight through iPhone :8080!
+        if (phoneStatus.enabled && !ctx.agentMode) {
         await this.streamViaPhoneGateway(ctx, {
           onMeta: (p, m) => {
             usedProvider = p;
@@ -371,6 +414,7 @@ export class AgentRunner {
             });
           }
         }
+      }
       }
 
       this.db.updateMessage(ctx.assistantMessageId, {

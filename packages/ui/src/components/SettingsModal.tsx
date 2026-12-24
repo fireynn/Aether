@@ -1,31 +1,44 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
-import type { GatewayConfigPayload, ProviderId } from '@aether/ai-core';
+import { Globe, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import type { GatewayConfigPayload, ProviderId, WebAccountProfile } from '@aether/ai-core';
 import type { AetherBridge } from '../adapters/bridge.js';
 import type { McpServerStatus, PhoneGatewayStatus } from '../desktopTypes.js';
 
 interface SettingsModalProps {
   open: boolean;
-  initialTab: 'keys' | 'phone' | 'mcp';
+  initialTab: 'accounts' | 'keys' | 'mcp' | 'phone';
   bridge: AetherBridge;
   config: GatewayConfigPayload | null;
+  webAccounts: WebAccountProfile[];
   phoneStatus: PhoneGatewayStatus;
   onClose: () => void;
   onConfigUpdated: (cfg: GatewayConfigPayload) => void;
+  onAccountsUpdated: (list: WebAccountProfile[]) => void;
   onPhoneStatusUpdated: (st: PhoneGatewayStatus) => void;
 }
+
+const ACCOUNT_TEMPLATES: Array<{ service: WebAccountProfile['service']; name: string; url: string }> = [
+  { service: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com' },
+  { service: 'gemini', name: 'Gemini', url: 'https://gemini.google.com' },
+  { service: 'claude', name: 'Claude', url: 'https://claude.ai' },
+  { service: 'deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com' },
+  { service: 'mistral', name: 'Le Chat', url: 'https://chat.mistral.ai' },
+  { service: 'perplexity', name: 'Perplexity', url: 'https://www.perplexity.ai' },
+];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab,
   bridge,
   config,
+  webAccounts,
   phoneStatus,
   onClose,
   onConfigUpdated,
+  onAccountsUpdated,
   onPhoneStatusUpdated,
 }) => {
-  const [tab, setTab] = useState<'keys' | 'phone' | 'mcp'>(initialTab);
+  const [tab, setTab] = useState<'accounts' | 'keys' | 'mcp' | 'phone'>(initialTab);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [customBaseURL, setCustomBaseURL] = useState('');
   const [customDefaultModel, setCustomDefaultModel] = useState('');
@@ -43,8 +56,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab, open]);
+    setTab(bridge.isDesktop ? initialTab : 'keys');
+  }, [initialTab, open, bridge.isDesktop]);
 
   useEffect(() => {
     if (!open) return;
@@ -59,12 +72,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setPhonePin(phoneStatus.pin || '');
 
     if (bridge.isDesktop) {
+      void bridge.listWebAccounts().then(onAccountsUpdated).catch(() => {});
       void bridge.getMcpConfig().then((res) => {
         setMcpJson(res.rawJson);
         setMcpServers(res.servers);
       });
     }
-  }, [open, config, phoneStatus, bridge]);
+  }, [open, config, phoneStatus, bridge, onAccountsUpdated]);
 
   if (!open) return null;
 
@@ -81,6 +95,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     'nvidia',
     'custom',
   ];
+
+  const handleAddAccount = async (tpl: { service: WebAccountProfile['service']; name: string; url: string }) => {
+    const existingCount = webAccounts.filter((a) => a.service === tpl.service).length;
+    const suffix = existingCount > 0 ? ` #${existingCount + 1}` : '';
+    const id = `acc_${tpl.service}_${Date.now().toString(36)}`;
+    const profile: WebAccountProfile = {
+      id,
+      service: tpl.service,
+      label: `${tpl.name} (Аккаунт${suffix})`,
+      url: tpl.url,
+      partition: `persist:aether_${id}`,
+      usePhoneProxy: phoneStatus.enabled,
+      domBridgeEnabled: true,
+    };
+    const updated = await bridge.saveWebAccount(profile);
+    onAccountsUpdated(updated);
+    await bridge.openAccountWindow(id);
+    setNotice(`Открыто окно входа для ${profile.label}. После входа выберите его прямо в поле ввода чата.`);
+  };
 
   const handleSaveKeys = async () => {
     setBusy(true);
@@ -102,7 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       onConfigUpdated(updated);
       setKeyDrafts({});
-      setNotice('Ключи безопасно сохранены!');
+      setNotice('Ключи сохранены!');
     } catch (err) {
       setNotice(`Ошибка сохранения: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -122,7 +155,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         pin: phonePin.trim(),
       });
       onPhoneStatusUpdated(st);
-      setNotice(st.connected ? 'Телефон подключён!' : 'Настройки шлюза сохранены.');
+      setNotice(enabled ? (st.connected ? 'Шлюз телефона включён и подключён!' : 'Включён (ожидание телефона)') : 'Шлюз телефона отключён (прямое соединение ПК).');
     } catch (err) {
       setNotice(`Ошибка шлюза: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -170,34 +203,115 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-tabs">
+          {bridge.isDesktop && (
+            <button type="button" className={`modal-tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
+              Аккаунты (подписки)
+            </button>
+          )}
           <button type="button" className={`modal-tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-            Ключи API (11 провайдеров)
+            Ключи API
           </button>
           {bridge.isDesktop && (
             <>
-              <button type="button" className={`modal-tab ${tab === 'phone' ? 'active' : ''}`} onClick={() => setTab('phone')}>
-                iPhone VPN-шлюз и LAN Sync
-              </button>
               <button type="button" className={`modal-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
                 MCP-серверы
+              </button>
+              <button type="button" className={`modal-tab ${tab === 'phone' ? 'active' : ''}`} onClick={() => setTab('phone')}>
+                Телефон (доп.)
               </button>
             </>
           )}
         </div>
 
         <div className="modal-body">
+          {tab === 'accounts' && bridge.isDesktop && (
+            <>
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Войдите в свои аккаунты **ChatGPT**, **Gemini Pro**, **Claude** или **DeepSeek** один раз — после этого их можно выбирать прямо в списке моделей в поле ввода чата наравне с API. Можно добавить несколько аккаунтов одного сервиса.
+              </p>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {ACCOUNT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.service}
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void handleAddAccount(tpl)}
+                  >
+                    <Plus size={12} />
+                    {tpl.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="keys-grid">
+                {webAccounts.map((acc) => (
+                  <div key={acc.id} className="key-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 13 }}>{acc.label}</strong>
+                      <span className={`pill-badge ${acc.signedIn ? 'green' : ''}`} style={{ fontSize: 10.5, padding: '2px 7px' }}>
+                        {acc.signedIn ? 'Вошёл ✓' : 'Нужен вход'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{acc.url}</div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: '5px 10px', fontSize: 11.5 }}
+                        onClick={async () => {
+                          await bridge.openAccountWindow(acc.id);
+                          setNotice(`Открыто окно ${acc.label}. Войдите в аккаунт и закройте окно.`);
+                        }}
+                      >
+                        <Globe size={12} />
+                        {acc.signedIn ? 'Открыть окно' : 'Войти'}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{ padding: '5px 8px', fontSize: 11.5 }}
+                        onClick={async () => {
+                          const list = await bridge.clearAccountSession(acc.id);
+                          onAccountsUpdated(list);
+                          setNotice(`Сессия ${acc.label} очищена.`);
+                        }}
+                      >
+                        Выйти
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        style={{ width: 26, height: 26 }}
+                        title="Удалить аккаунт"
+                        onClick={async () => {
+                          const list = await bridge.deleteWebAccount(acc.id);
+                          onAccountsUpdated(list);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
           {tab === 'keys' && (
             <>
               <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Оставьте поле пустым, чтобы не менять сохранённый ключ. Можно вставить несколько ключей с новой строки для авторотации при лимите 429. Для удаления ключа введите <code>CLEAR</code>.
+                Оставьте поле пустым, чтобы не менять сохранённый ключ. Можно вставить несколько ключей с новой строки для авторотации при лимите 429. Для удаления введите <code>CLEAR</code>.
               </p>
 
               {!bridge.isDesktop && (
                 <div className="key-card">
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>PIN-код шлюза iPhone (если включён на телефоне)</div>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>PIN-код шлюза iPhone (если включён)</div>
                   <input
                     type="password"
-                    placeholder="Оставьте пустым, если PIN выключен"
+                    placeholder="Пусто, если без PIN"
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
                     style={{ padding: '6px 9px', fontSize: 12.5 }}
@@ -257,94 +371,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {tab === 'phone' && bridge.isDesktop && (
-            <>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>IP-адрес iPhone</div>
-                  <input value={phoneHost} onChange={(e) => setPhoneHost(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>API порт</div>
-                  <input value={phoneApiPort} onChange={(e) => setPhoneApiPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>Прокси порт</div>
-                  <input value={phoneProxyPort} onChange={(e) => setPhoneProxyPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
-                </div>
-              </div>
-
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>PIN-код iPhone (если включён в приложении на iOS)</div>
-                <input type="password" value={phonePin} onChange={(e) => setPhonePin(e.target.value)} placeholder="Пусто, если без PIN" style={{ width: '100%', padding: '7px 10px' }} />
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={async () => {
-                    const st = await bridge.scanPhoneDevices();
-                    onPhoneStatusUpdated(st);
-                    if (st.discoveredDevices[0]) {
-                      setPhoneHost(st.discoveredDevices[0].host);
-                    }
-                  }}
-                >
-                  <RefreshCw size={13} />
-                  Найти iPhone по Bonjour
-                </button>
-                <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSavePhone(true)}>
-                  Включить шлюз через iPhone
-                </button>
-                <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleSavePhone(false)}>
-                  Отключить шлюз
-                </button>
-              </div>
-
-              {phoneStatus.discoveredDevices.length > 0 && (
-                <div className="key-card">
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>Найденные устройства Aether в локальной сети:</div>
-                  {phoneStatus.discoveredDevices.map((d) => (
-                    <button
-                      key={`${d.host}:${d.port}`}
-                      type="button"
-                      className="btn-ghost"
-                      style={{ justifyContent: 'space-between' }}
-                      onClick={() => {
-                        setPhoneHost(d.host);
-                        setPhoneApiPort(String(d.port));
-                      }}
-                    >
-                      <span>{d.name}</span>
-                      <code>
-                        {d.host}:{d.port}
-                      </code>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="key-card">
-                <div style={{ fontSize: 13, fontWeight: 600 }}>LAN Sync (синхронизация ключей и чатов ПК ↔ iPhone)</div>
-                <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  В 1 клик синхронизирует сохранённые API-ключи и историю диалогов между Windows и iPhone напрямую по локальной сети без облачных серверов.
-                </p>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleLanSync('both')}>
-                    Синхронизировать оба ↔
-                  </button>
-                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('push')}>
-                    Отправить на iPhone →
-                  </button>
-                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('pull')}>
-                    Забрать с iPhone ←
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-
           {tab === 'mcp' && bridge.isDesktop && (
             <>
               <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
@@ -365,6 +391,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </div>
               )}
+            </>
+          )}
+
+          {tab === 'phone' && bridge.isDesktop && (
+            <>
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                <strong>Дополнительная функция (по умолчанию выключена):</strong> если на ПК нет VPN, вы можете пустить запросы и аккаунты Aether через ваш iPhone с установленным Aether iOS.
+              </p>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>IP-адрес iPhone</div>
+                  <input value={phoneHost} onChange={(e) => setPhoneHost(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>API порт</div>
+                  <input value={phoneApiPort} onChange={(e) => setPhoneApiPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>Прокси порт</div>
+                  <input value={phoneProxyPort} onChange={(e) => setPhoneProxyPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>PIN-код iPhone (если задан на телефоне)</div>
+                <input type="password" value={phonePin} onChange={(e) => setPhonePin(e.target.value)} placeholder="Пусто, если без PIN" style={{ width: '100%', padding: '7px 10px' }} />
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={async () => {
+                    const st = await bridge.scanPhoneDevices();
+                    onPhoneStatusUpdated(st);
+                    if (st.discoveredDevices[0]) {
+                      setPhoneHost(st.discoveredDevices[0].host);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  Найти iPhone по Bonjour
+                </button>
+                <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSavePhone(true)}>
+                  Включить шлюз iPhone
+                </button>
+                <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleSavePhone(false)}>
+                  Отключить (прямой интернет ПК)
+                </button>
+              </div>
+
+              <div className="key-card">
+                <div style={{ fontSize: 13, fontWeight: 600 }}>LAN Sync (синхронизация ключей и чатов ПК ↔ iPhone)</div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleLanSync('both')}>
+                    Синхронизировать ↔
+                  </button>
+                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('push')}>
+                    На iPhone →
+                  </button>
+                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('pull')}>
+                    С iPhone ←
+                  </button>
+                </div>
+              </div>
             </>
           )}
         </div>

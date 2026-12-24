@@ -20,6 +20,7 @@ import {
 import { AetherDatabase } from './db';
 import { SecretVault } from './secrets';
 import { PhoneBridge } from './phoneBridge';
+import { AccountSessionManager } from './accountRunner';
 import { buildDomCaptureScript, buildDomInjectScript } from './domBridge';
 import { McpManager } from './agent/mcpClient';
 import { AgentRunner } from './agent/loop';
@@ -28,6 +29,7 @@ let mainWindow: BrowserWindow | null = null;
 let db: AetherDatabase;
 let vault: SecretVault;
 let phoneBridge: PhoneBridge;
+let accountManager: AccountSessionManager;
 let mcpManager: McpManager;
 let agentRunner: AgentRunner;
 
@@ -196,13 +198,57 @@ function registerIpc(): void {
     phoneBridge.syncWithPhone(direction)
   );
 
-  ipcMain.handle('aether:listWebAccounts', () => db.listWebAccounts());
+  ipcMain.handle('aether:listWebAccounts', async () => {
+    const accounts = db.listWebAccounts();
+    return await Promise.all(
+      accounts.map(async (acc) => ({
+        ...acc,
+        signedIn: await accountManager.checkAccountSignedIn(acc),
+      }))
+    );
+  });
   ipcMain.handle('aether:saveWebAccount', async (_, profile: WebAccountProfile) => {
     const list = db.saveWebAccount(profile);
     await phoneBridge.applyPartitionProxy(profile.partition, profile.usePhoneProxy);
-    return list;
+    return await Promise.all(
+      list.map(async (acc) => ({
+        ...acc,
+        signedIn: await accountManager.checkAccountSignedIn(acc),
+      }))
+    );
   });
-  ipcMain.handle('aether:deleteWebAccount', (_, id: string) => db.deleteWebAccount(id));
+  ipcMain.handle('aether:deleteWebAccount', async (_, id: string) => {
+    const existing = db.listWebAccounts().find((a) => a.id === id);
+    if (existing) {
+      await accountManager.clearAccountSession(existing);
+    }
+    const list = db.deleteWebAccount(id);
+    return await Promise.all(
+      list.map(async (acc) => ({
+        ...acc,
+        signedIn: await accountManager.checkAccountSignedIn(acc),
+      }))
+    );
+  });
+  ipcMain.handle('aether:openAccountWindow', async (_, id: string) => {
+    const profile = db.listWebAccounts().find((a) => a.id === id);
+    if (profile) {
+      await accountManager.openAccountWindow(profile);
+    }
+  });
+  ipcMain.handle('aether:clearAccountSession', async (_, id: string) => {
+    const profile = db.listWebAccounts().find((a) => a.id === id);
+    if (profile) {
+      await accountManager.clearAccountSession(profile);
+    }
+    const list = db.listWebAccounts();
+    return await Promise.all(
+      list.map(async (acc) => ({
+        ...acc,
+        signedIn: await accountManager.checkAccountSignedIn(acc),
+      }))
+    );
+  });
   ipcMain.handle('aether:configureAccountProxy', (_, partition: string, usePhoneProxy: boolean) =>
     phoneBridge.applyPartitionProxy(partition, usePhoneProxy)
   );
@@ -230,6 +276,7 @@ app.whenReady().then(async () => {
 
   vault = new SecretVault(db);
   phoneBridge = new PhoneBridge(db, vault);
+  accountManager = new AccountSessionManager(phoneBridge);
   mcpManager = new McpManager();
 
   const savedMcp = db.getSetting('mcp.config');
@@ -241,6 +288,7 @@ app.whenReady().then(async () => {
     db,
     vault,
     phoneBridge,
+    accountManager,
     mcpManager,
     (ev) => mainWindow?.webContents.send('aether:stream', ev),
     (req) => mainWindow?.webContents.send('aether:toolApproval', req)
@@ -249,7 +297,9 @@ app.whenReady().then(async () => {
   phoneBridge.onChange((st) => {
     mainWindow?.webContents.send('aether:phoneStatus', st);
   });
-  phoneBridge.startDiscovery();
+  if (phoneBridge.getStatus().enabled) {
+    phoneBridge.startDiscovery();
+  }
 
   for (const acc of db.listWebAccounts()) {
     await phoneBridge.applyPartitionProxy(acc.partition, acc.usePhoneProxy);
@@ -264,6 +314,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  accountManager?.destroyAll();
   phoneBridge?.stop();
   mcpManager?.shutdownAll();
 });

@@ -456,6 +456,10 @@ export function createWebBridge(): AetherBridge {
     async deleteWebAccount() {
       return this.listWebAccounts();
     },
+    async openAccountWindow() {},
+    async clearAccountSession() {
+      return this.listWebAccounts();
+    },
     async configureAccountProxy() {},
     async getDomBridgeScript() {
       return '';

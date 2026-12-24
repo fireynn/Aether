@@ -11,7 +11,7 @@ export type ProviderId =
   | 'nvidia'
   | 'custom';
 
-export type SelectableProvider = 'auto' | ProviderId;
+export type SelectableProvider = 'auto' | ProviderId | `account:${string}`;
 
 export interface AIModelInfo {
   id: string;
@@ -107,6 +107,7 @@ export interface WebAccountProfile {
   partition: string;
   usePhoneProxy: boolean;
   domBridgeEnabled: boolean;
+  signedIn?: boolean;
 }
 
 export interface ToolDefinition {

@@ -297,7 +297,11 @@ export async function runChatCompletion(
     throw new Error(`Все настроенные провайдеры вернули ошибку:\n• ${errors.join('\n• ')}`);
   }
 
-  const pid = options.provider;
+  if (options.provider.startsWith('account:')) {
+    throw new Error('Аккаунтные подписки обрабатываются через встроенную сессию аккаунта в Aether Desktop.');
+  }
+
+  const pid = options.provider as ProviderId;
   const model = options.model.trim() || (pid === 'custom' ? creds.getCustomDefaultModel().trim() || PROVIDERS.custom.defaultModel : PROVIDERS[pid].defaultModel);
   return runSingleProviderCompletion(
     pid,

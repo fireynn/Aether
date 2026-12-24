@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot,
   Check,
-  Key,
+  Globe,
   Lock,
   PanelLeft,
+  Settings,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -24,7 +25,6 @@ import type { AgentApprovalRequest, PhoneGatewayStatus } from './desktopTypes.js
 import { Sidebar } from './components/Sidebar.js';
 import { MessageBubble } from './components/MessageBubble.js';
 import { Composer } from './components/Composer.js';
-import { AccountWebWorkspace } from './components/AccountWebWorkspace.js';
 import { SettingsModal } from './components/SettingsModal.js';
 
 export const App: React.FC = () => {
@@ -43,10 +43,7 @@ export const App: React.FC = () => {
 
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeView, setActiveView] = useState<{ kind: 'chat'; id: string | null } | { kind: 'account'; id: string }>({
-    kind: 'chat',
-    id: null,
-  });
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
 
@@ -56,6 +53,7 @@ export const App: React.FC = () => {
   const [workspacePath, setWorkspacePath] = useState('');
   const [approvalPolicy, setApprovalPolicy] = useState<'ask' | 'safe' | 'auto'>('safe');
   const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
+  const [accountAttention, setAccountAttention] = useState<{ accountId: string; message: string } | null>(null);
 
   const [webAccounts, setWebAccounts] = useState<WebAccountProfile[]>([]);
   const [phoneStatus, setPhoneStatus] = useState<PhoneGatewayStatus>({
@@ -68,10 +66,8 @@ export const App: React.FC = () => {
   });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'keys' | 'phone' | 'mcp'>('keys');
+  const [settingsTab, setSettingsTab] = useState<'accounts' | 'keys' | 'mcp' | 'phone'>('accounts');
   const chatEndRef = useRef<HTMLDivElement>(null);
-
-  const activeConversationId = activeView.kind === 'chat' ? activeView.id : null;
 
   const hydrateConfig = useCallback((cfg: GatewayConfigPayload) => {
     setConfig(cfg);
@@ -91,11 +87,7 @@ export const App: React.FC = () => {
       const cfg = await bridge.getConfig();
       setPinLocked(false);
       hydrateConfig(cfg);
-      setProvider(cfg.defaultProvider || 'auto');
-      if (cfg.defaultProvider !== 'auto') {
-        const defModel = cfg.providers[cfg.defaultProvider]?.defaultModel || '';
-        setModel(defModel);
-      }
+
       const [convs, accs, phone] = await Promise.all([
         bridge.listConversations(),
         bridge.listWebAccounts(),
@@ -104,12 +96,23 @@ export const App: React.FC = () => {
       setConversations(convs);
       setWebAccounts(accs);
       setPhoneStatus(phone);
+
+      const signedAccount = bridge.isDesktop ? accs.find((a) => a.signedIn) : undefined;
       if (convs[0]) {
-        setActiveView({ kind: 'chat', id: convs[0].id });
+        setActiveConversationId(convs[0].id);
         setProvider(convs[0].provider);
         setModel(convs[0].model);
         setAgentMode(Boolean(convs[0].agentMode));
         setWorkspacePath(convs[0].workspacePath || '');
+      } else if (signedAccount) {
+        setProvider(`account:${signedAccount.id}`);
+        setModel('');
+      } else {
+        setProvider(cfg.defaultProvider || 'auto');
+        if (cfg.defaultProvider !== 'auto' && !cfg.defaultProvider.startsWith('account:')) {
+          const defModel = cfg.providers[cfg.defaultProvider as ProviderId]?.defaultModel || '';
+          setModel(defModel);
+        }
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'PIN_REQUIRED') {
@@ -172,13 +175,19 @@ export const App: React.FC = () => {
         setStreamingMessageId(null);
         void bridge.listConversations(searchQuery).then(setConversations).catch(() => {});
         if (ev.type === 'error' && ev.error) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === ev.messageId && !m.content
-                ? { ...m, content: `Ошибка: ${ev.error}` }
-                : m
-            )
-          );
+          if (ev.error.startsWith('ACCOUNT_ATTENTION:')) {
+            const parts = ev.error.split(':');
+            const accountId = parts[1] || '';
+            const cleanMessage = parts.slice(2).join(':') || ev.error;
+            setAccountAttention({ accountId, message: cleanMessage });
+            setMessages((prev) =>
+              prev.map((m) => (m.id === ev.messageId && !m.content ? { ...m, content: cleanMessage } : m))
+            );
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === ev.messageId && !m.content ? { ...m, content: `Ошибка: ${ev.error}` } : m))
+            );
+          }
         }
       }
     });
@@ -220,17 +229,23 @@ export const App: React.FC = () => {
   );
 
   const handleProviderChange = (next: SelectableProvider) => {
+    setAccountAttention(null);
     setProvider(next);
-    if (next !== 'auto') {
-      const list = modelsByProvider[next] ?? config?.providers[next]?.models ?? [];
-      const nextModel = list[0]?.id || config?.providers[next]?.defaultModel || '';
-      setModel(nextModel);
-      void refreshModelsFor(next);
+    if (next === 'auto' || next.startsWith('account:')) {
+      setModel('');
       if (activeConversationId) {
-        void bridge.updateConversation(activeConversationId, { provider: next, model: nextModel });
+        void bridge.updateConversation(activeConversationId, { provider: next, model: '' });
       }
-    } else if (activeConversationId) {
-      void bridge.updateConversation(activeConversationId, { provider: 'auto', model: '' });
+      return;
+    }
+
+    const pid = next as ProviderId;
+    const list = modelsByProvider[pid] ?? config?.providers[pid]?.models ?? [];
+    const nextModel = list[0]?.id || config?.providers[pid]?.defaultModel || '';
+    setModel(nextModel);
+    void refreshModelsFor(pid);
+    if (activeConversationId) {
+      void bridge.updateConversation(activeConversationId, { provider: pid, model: nextModel });
     }
   };
 
@@ -250,14 +265,16 @@ export const App: React.FC = () => {
       workspacePath,
     });
     setConversations((prev) => [conv, ...prev]);
-    setActiveView({ kind: 'chat', id: conv.id });
+    setActiveConversationId(conv.id);
     setMessages([]);
+    setAccountAttention(null);
     setSidebarOpen(false);
   };
 
   const handleSelectChat = (id: string) => {
     const conv = conversations.find((c) => c.id === id);
-    setActiveView({ kind: 'chat', id });
+    setActiveConversationId(id);
+    setAccountAttention(null);
     if (conv) {
       setProvider(conv.provider);
       setModel(conv.model);
@@ -272,11 +289,12 @@ export const App: React.FC = () => {
     const next = conversations.filter((c) => c.id !== id);
     setConversations(next);
     if (activeConversationId === id) {
-      setActiveView({ kind: 'chat', id: next[0]?.id ?? null });
+      setActiveConversationId(next[0]?.id ?? null);
     }
   };
 
   const handleSend = async (text: string, images: ImageAttachment[]) => {
+    setAccountAttention(null);
     let convId: string;
     if (activeConversationId) {
       convId = activeConversationId;
@@ -290,7 +308,7 @@ export const App: React.FC = () => {
       });
       convId = conv.id;
       setConversations((prev) => [conv, ...prev]);
-      setActiveView({ kind: 'chat', id: conv.id });
+      setActiveConversationId(conv.id);
     }
 
     const res = await bridge.sendMessage({
@@ -299,7 +317,7 @@ export const App: React.FC = () => {
       images,
       provider,
       model,
-      agentMode,
+      agentMode: provider.startsWith('account:') ? false : agentMode,
       approvalPolicy,
     });
 
@@ -308,31 +326,10 @@ export const App: React.FC = () => {
     setMessages(freshMessages);
   };
 
-  const handleAddWebAccount = async () => {
-    const presets: Array<{ service: WebAccountProfile['service']; name: string; url: string }> = [
-      { service: 'gemini', name: 'Gemini Pro', url: 'https://gemini.google.com' },
-      { service: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com' },
-      { service: 'claude', name: 'Claude', url: 'https://claude.ai' },
-      { service: 'deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com' },
-    ];
-    const nextIndex = webAccounts.length + 1;
-    const base = presets[webAccounts.length % presets.length];
-    const profile: WebAccountProfile = {
-      id: `acc_${Date.now().toString(36)}`,
-      service: base.service,
-      label: `${base.name} #${nextIndex}`,
-      url: base.url,
-      partition: `persist:aether_${base.service}_${nextIndex}`,
-      usePhoneProxy: phoneStatus.enabled,
-      domBridgeEnabled: true,
-    };
-    const updated = await bridge.saveWebAccount(profile);
-    setWebAccounts(updated);
-    setActiveView({ kind: 'account', id: profile.id });
-  };
-
-  const currentModels = provider === 'auto' ? [] : modelsByProvider[provider] ?? config?.providers[provider]?.models ?? [];
-  const activeAccount = activeView.kind === 'account' ? webAccounts.find((a) => a.id === activeView.id) ?? null : null;
+  const currentModels =
+    provider === 'auto' || provider.startsWith('account:')
+      ? []
+      : modelsByProvider[provider] ?? config?.providers[provider as ProviderId]?.models ?? [];
 
   if (pinLocked) {
     return (
@@ -340,14 +337,14 @@ export const App: React.FC = () => {
         <div className="modal-card" style={{ maxWidth: 380, padding: 20, gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Lock size={18} color="var(--accent)" />
-            <strong>Вход в Aether (iPhone PIN)</strong>
+            <strong>Вход в Aether</strong>
           </div>
           <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-            На iPhone включена защита локального сервера PIN-кодом.
+            Введите PIN-код для доступа к серверу.
           </p>
           <input
             type="password"
-            placeholder="Введите PIN-код..."
+            placeholder="PIN-код..."
             value={pinAttempt}
             onChange={(e) => setPinAttempt(e.target.value)}
             onKeyDown={(e) => {
@@ -379,24 +376,14 @@ export const App: React.FC = () => {
         open={sidebarOpen}
         isDesktop={bridge.isDesktop}
         conversations={conversations}
-        activeView={activeView}
+        activeConversationId={activeConversationId}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onNewChat={() => void handleNewChat()}
         onSelectChat={handleSelectChat}
         onDeleteChat={(id) => void handleDeleteChat(id)}
-        webAccounts={webAccounts}
-        onSelectAccount={(id) => {
-          setActiveView({ kind: 'account', id });
-          setSidebarOpen(false);
-        }}
-        onAddAccount={() => void handleAddWebAccount()}
         phoneStatus={phoneStatus}
-        onTogglePhoneGateway={async () => {
-          const st = await bridge.setPhoneGateway({ enabled: !phoneStatus.enabled });
-          setPhoneStatus(st);
-        }}
-        onOpenSettings={(tab = 'keys') => {
+        onOpenSettings={(tab = 'accounts') => {
           setSettingsTab(tab);
           setSettingsOpen(true);
         }}
@@ -409,211 +396,204 @@ export const App: React.FC = () => {
               <PanelLeft size={16} />
             </button>
             <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {activeAccount
-                ? activeAccount.label
-                : conversations.find((c) => c.id === activeConversationId)?.title || 'Aether Workspace'}
+              {conversations.find((c) => c.id === activeConversationId)?.title || 'Новый чат'}
             </strong>
-            {activeView.kind === 'chat' && agentMode && (
+            {agentMode && !provider.startsWith('account:') && (
               <span className="pill-badge accent">
                 <Bot size={12} />
-                Agent Mode
+                Agent
               </span>
             )}
           </div>
 
           <div className="topbar-right">
-            {phoneStatus.enabled && phoneStatus.connected && (
-              <span className="pill-badge green">📱 iPhone VPN :8081</span>
-            )}
             <button
               type="button"
               className="btn-ghost"
               onClick={() => {
-                setSettingsTab('keys');
+                setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
                 setSettingsOpen(true);
               }}
             >
-              <Key size={13} />
-              Ключи API
+              <Settings size={13} />
+              Настройки
             </button>
           </div>
         </header>
 
-        {activeAccount ? (
-          <AccountWebWorkspace
-            bridge={bridge}
-            account={activeAccount}
-            phoneConnected={phoneStatus.connected && phoneStatus.enabled}
-            onUpdateAccount={async (prof) => {
-              const list = await bridge.saveWebAccount(prof);
-              setWebAccounts(list);
-            }}
-            onDeleteAccount={async (id) => {
-              const list = await bridge.deleteWebAccount(id);
-              setWebAccounts(list);
-              setActiveView({ kind: 'chat', id: conversations[0]?.id ?? null });
-            }}
-            onGetActiveChatTranscript={() =>
-              messages
-                .slice(-10)
-                .map((m) => `${m.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${m.content}`)
-                .join('\n\n')
-            }
-            onImportAnswerToChat={async (sourceLabel, text) => {
-              let convId = activeConversationId ?? conversations[0]?.id ?? null;
-              if (!convId) {
-                const created = await bridge.createConversation({
-                  title: `Из ${sourceLabel}`,
-                  provider,
-                  model,
-                });
-                convId = created.id;
-                setConversations((prev) => [created, ...prev]);
-              }
-              await bridge.addManualMessage({
-                conversationId: convId,
-                role: 'assistant',
-                content: text,
-                provider: sourceLabel,
-                model: 'Web Subscription',
-              });
-              if (convId === activeConversationId) {
-                setMessages(await bridge.listMessages(convId));
-              }
-            }}
-          />
-        ) : (
-          <>
-            <div className="chat-scroll">
-              <div className="chat-container">
-                {messages.length === 0 ? (
-                  <div className="empty-state">
-                    <div className="empty-orb">
-                      <Sparkles size={26} />
-                    </div>
-                    <h1>Aether</h1>
-                    <p>
-                      Единое рабочее пространство: 11+ AI API с бесшовным переключением моделей посреди чата, веб-подписки Gemini Pro / ChatGPT / Claude, Agent Mode + MCP и VPN-шлюз через iPhone.
-                    </p>
-                    <div className="quick-cards">
-                      <button
-                        type="button"
-                        className="quick-card"
-                        onClick={() => {
-                          setSettingsTab('keys');
-                          setSettingsOpen(true);
-                        }}
-                      >
-                        <strong>🔑 Добавить бесплатные ключи</strong>
-                        <span>OpenRouter, Groq, Mistral, CloudCompute, GitHub Models и др.</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="quick-card"
-                        onClick={() => {
-                          if (webAccounts[0]) setActiveView({ kind: 'account', id: webAccounts[0].id });
-                        }}
-                      >
-                        <strong>🌐 Открыть подписку (Gemini Pro / ChatGPT)</strong>
-                        <span>Работает с вашим аккаунтом + прокси через iPhone (:8081)</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  messages.map((m) => (
-                    <MessageBubble key={m.id} message={m} isStreaming={m.id === streamingMessageId} />
-                  ))
-                )}
-                <div ref={chatEndRef} />
-              </div>
-            </div>
-
-            {pendingApproval && (
-              <div style={{ padding: '0 18px' }}>
-                <div className="approval-banner">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                    <strong style={{ fontSize: 13, color: 'var(--amber)' }}>
-                      Требуется подтверждение агента: {pendingApproval.toolName}
-                    </strong>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        style={{ padding: '5px 12px', fontSize: 12 }}
-                        onClick={() => {
-                          const req = pendingApproval;
-                          setPendingApproval(null);
-                          void bridge.resolveToolApproval(req.requestId, true);
-                        }}
-                      >
-                        <Check size={13} />
-                        Разрешить
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        style={{ padding: '5px 12px', fontSize: 12, color: 'var(--red)', borderColor: 'var(--red)' }}
-                        onClick={() => {
-                          const req = pendingApproval;
-                          setPendingApproval(null);
-                          void bridge.resolveToolApproval(req.requestId, false);
-                        }}
-                      >
-                        <X size={13} />
-                        Отклонить
-                      </button>
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{pendingApproval.summary}</div>
-                  {pendingApproval.previewDiff && (
-                    <pre className="tool-card-body" style={{ borderRadius: 8, background: '#090d13' }}>
-                      {pendingApproval.previewDiff}
-                    </pre>
+        <div className="chat-scroll">
+          <div className="chat-container">
+            {messages.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-orb">
+                  <Sparkles size={26} />
+                </div>
+                <h1>Чем помочь?</h1>
+                <p>
+                  Выбирайте любую модель прямо в поле ввода ниже — ваши подключённые аккаунты ChatGPT / Gemini / Claude или API-провайдеры.
+                </p>
+                <div className="quick-cards">
+                  {bridge.isDesktop && (
+                    <button
+                      type="button"
+                      className="quick-card"
+                      onClick={() => {
+                        setSettingsTab('accounts');
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <strong>✦ Подключить аккаунт (ChatGPT / Gemini)</strong>
+                      <span>Войдите в свой аккаунт один раз и выбирайте его прямо в чате</span>
+                    </button>
                   )}
+                  <button
+                    type="button"
+                    className="quick-card"
+                    onClick={() => {
+                      setSettingsTab('keys');
+                      setSettingsOpen(true);
+                    }}
+                  >
+                    <strong>🔑 Добавить API-ключи</strong>
+                    <span>OpenRouter, Groq, Mistral, CloudCompute, GitHub Models, Gemini API и др.</span>
+                  </button>
                 </div>
               </div>
+            ) : (
+              messages.map((m) => (
+                <MessageBubble key={m.id} message={m} isStreaming={m.id === streamingMessageId} />
+              ))
             )}
+            <div ref={chatEndRef} />
+          </div>
+        </div>
 
-            <Composer
-              isDesktop={bridge.isDesktop}
-              config={config}
-              provider={provider}
-              model={model}
-              models={currentModels}
-              loadingModels={loadingModels}
-              isStreaming={Boolean(streamingMessageId)}
-              agentMode={agentMode}
-              workspacePath={workspacePath}
-              approvalPolicy={approvalPolicy}
-              onProviderChange={handleProviderChange}
-              onModelChange={handleModelChange}
-              onRefreshModels={() => {
-                if (provider !== 'auto') void refreshModelsFor(provider);
-              }}
-              onToggleAgentMode={() => {
-                const next = !agentMode;
-                setAgentMode(next);
-                if (activeConversationId) {
-                  void bridge.updateConversation(activeConversationId, { agentMode: next });
-                }
-              }}
-              onPickWorkspace={async () => {
-                const folder = await bridge.pickWorkspaceFolder();
-                if (folder) {
-                  setWorkspacePath(folder);
-                  if (activeConversationId) {
-                    void bridge.updateConversation(activeConversationId, { workspacePath: folder });
-                  }
-                }
-              }}
-              onApprovalPolicyChange={setApprovalPolicy}
-              onSend={(t, imgs) => void handleSend(t, imgs)}
-              onAbort={() => {
-                if (activeConversationId) void bridge.abortGeneration(activeConversationId);
-              }}
-            />
-          </>
+        {accountAttention && (
+          <div style={{ padding: '0 18px' }}>
+            <div className="approval-banner">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, color: 'var(--amber)' }}>{accountAttention.message}</span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ padding: '5px 12px', fontSize: 12 }}
+                    onClick={async () => {
+                      await bridge.openAccountWindow(accountAttention.accountId);
+                      setAccountAttention(null);
+                      const refreshed = await bridge.listWebAccounts();
+                      setWebAccounts(refreshed);
+                    }}
+                  >
+                    <Globe size={12} />
+                    Открыть окно аккаунта
+                  </button>
+                  <button type="button" className="btn-icon" onClick={() => setAccountAttention(null)}>
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
+
+        {pendingApproval && (
+          <div style={{ padding: '0 18px' }}>
+            <div className="approval-banner">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <strong style={{ fontSize: 13, color: 'var(--amber)' }}>
+                  Подтверждение агента: {pendingApproval.toolName}
+                </strong>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ padding: '5px 12px', fontSize: 12 }}
+                    onClick={() => {
+                      const req = pendingApproval;
+                      setPendingApproval(null);
+                      void bridge.resolveToolApproval(req.requestId, true);
+                    }}
+                  >
+                    <Check size={13} />
+                    Разрешить
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ padding: '5px 12px', fontSize: 12, color: 'var(--red)', borderColor: 'var(--red)' }}
+                    onClick={() => {
+                      const req = pendingApproval;
+                      setPendingApproval(null);
+                      void bridge.resolveToolApproval(req.requestId, false);
+                    }}
+                  >
+                    <X size={13} />
+                    Отклонить
+                  </button>
+                </div>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{pendingApproval.summary}</div>
+              {pendingApproval.previewDiff && (
+                <pre className="tool-card-body" style={{ borderRadius: 8, background: '#090d13' }}>
+                  {pendingApproval.previewDiff}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+
+        <Composer
+          isDesktop={bridge.isDesktop}
+          config={config}
+          webAccounts={webAccounts}
+          provider={provider}
+          model={model}
+          models={currentModels}
+          loadingModels={loadingModels}
+          isStreaming={Boolean(streamingMessageId)}
+          agentMode={agentMode}
+          workspacePath={workspacePath}
+          approvalPolicy={approvalPolicy}
+          onProviderChange={handleProviderChange}
+          onModelChange={handleModelChange}
+          onRefreshModels={() => {
+            if (provider !== 'auto' && !provider.startsWith('account:')) {
+              void refreshModelsFor(provider as ProviderId);
+            }
+          }}
+          onOpenAccountWindow={(id) => {
+            void bridge.openAccountWindow(id).then(async () => {
+              const refreshed = await bridge.listWebAccounts();
+              setWebAccounts(refreshed);
+            });
+          }}
+          onOpenAccountsSettings={() => {
+            setSettingsTab('accounts');
+            setSettingsOpen(true);
+          }}
+          onToggleAgentMode={() => {
+            const next = !agentMode;
+            setAgentMode(next);
+            if (activeConversationId) {
+              void bridge.updateConversation(activeConversationId, { agentMode: next });
+            }
+          }}
+          onPickWorkspace={async () => {
+            const folder = await bridge.pickWorkspaceFolder();
+            if (folder) {
+              setWorkspacePath(folder);
+              if (activeConversationId) {
+                void bridge.updateConversation(activeConversationId, { workspacePath: folder });
+              }
+            }
+          }}
+          onApprovalPolicyChange={setApprovalPolicy}
+          onSend={(t, imgs) => void handleSend(t, imgs)}
+          onAbort={() => {
+            if (activeConversationId) void bridge.abortGeneration(activeConversationId);
+          }}
+        />
       </main>
 
       <SettingsModal
@@ -621,9 +601,11 @@ export const App: React.FC = () => {
         initialTab={settingsTab}
         bridge={bridge}
         config={config}
+        webAccounts={webAccounts}
         phoneStatus={phoneStatus}
         onClose={() => setSettingsOpen(false)}
         onConfigUpdated={hydrateConfig}
+        onAccountsUpdated={setWebAccounts}
         onPhoneStatusUpdated={setPhoneStatus}
       />
     </div>

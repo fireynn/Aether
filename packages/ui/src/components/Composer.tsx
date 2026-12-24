@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Bot,
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   RefreshCw,
   Send,
@@ -14,11 +15,13 @@ import type {
   ImageAttachment,
   ProviderId,
   SelectableProvider,
+  WebAccountProfile,
 } from '@aether/ai-core';
 
 interface ComposerProps {
   isDesktop: boolean;
   config: GatewayConfigPayload | null;
+  webAccounts: WebAccountProfile[];
   provider: SelectableProvider;
   model: string;
   models: AIModelInfo[];
@@ -30,6 +33,8 @@ interface ComposerProps {
   onProviderChange: (p: SelectableProvider) => void;
   onModelChange: (m: string) => void;
   onRefreshModels: () => void;
+  onOpenAccountWindow: (accountId: string) => void;
+  onOpenAccountsSettings: () => void;
   onToggleAgentMode: () => void;
   onPickWorkspace: () => void;
   onApprovalPolicyChange: (p: 'ask' | 'safe' | 'auto') => void;
@@ -40,6 +45,7 @@ interface ComposerProps {
 export const Composer: React.FC<ComposerProps> = ({
   isDesktop,
   config,
+  webAccounts,
   provider,
   model,
   models,
@@ -51,6 +57,8 @@ export const Composer: React.FC<ComposerProps> = ({
   onProviderChange,
   onModelChange,
   onRefreshModels,
+  onOpenAccountWindow,
+  onOpenAccountsSettings,
   onToggleAgentMode,
   onPickWorkspace,
   onApprovalPolicyChange,
@@ -61,6 +69,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [manualModel, setManualModel] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isAccountMode = provider.startsWith('account:');
+  const activeAccountId = isAccountMode ? provider.slice('account:'.length) : null;
+  const activeAccount = activeAccountId ? webAccounts.find((a) => a.id === activeAccountId) ?? null : null;
 
   const attachFile = (file: File) => {
     if (!file.type.startsWith('image/')) return;
@@ -103,9 +115,8 @@ export const Composer: React.FC<ComposerProps> = ({
     if (isStreaming) return;
     const trimmed = text.trim();
     if (!trimmed && images.length === 0) return;
-    const chosenModel = manualModel.trim() || model;
-    if (manualModel.trim()) {
-      onModelChange(chosenModel);
+    if (!isAccountMode && manualModel.trim()) {
+      onModelChange(manualModel.trim());
     }
     onSend(trimmed, images);
     setText('');
@@ -134,37 +145,68 @@ export const Composer: React.FC<ComposerProps> = ({
             className="composer-select"
             value={provider}
             onChange={(e) => {
+              const val = e.target.value;
+              if (val === '__add_account__') {
+                onOpenAccountsSettings();
+                return;
+              }
               setManualModel('');
-              onProviderChange(e.target.value as SelectableProvider);
+              onProviderChange(val as SelectableProvider);
             }}
-            title="Переключить провайдера прямо посреди чата"
+            title="Выберите аккаунт (подписку) или API-провайдера прямо в чате"
           >
-            <option value="auto">⚡ Авто (первый рабочий)</option>
-            {providerOrder.map((pid) => {
-              const info = config?.providers?.[pid];
-              const mark = info?.configured ? '● ' : '○ ';
-              const keysTag = info && info.keyCount > 1 ? ` (${info.keyCount})` : '';
-              return (
-                <option key={pid} value={pid}>
-                  {mark}
-                  {info?.name ?? pid}
-                  {keysTag}
-                </option>
-              );
-            })}
+            <option value="auto">⚡ Авто (лучший доступный API)</option>
+
+            {isDesktop && (
+              <optgroup label="Аккаунты (подписки)">
+                {webAccounts.map((acc) => (
+                  <option key={acc.id} value={`account:${acc.id}`}>
+                    {acc.signedIn ? '✦ ' : '○ '}
+                    {acc.label}
+                    {acc.signedIn ? '' : ' (нужен вход)'}
+                  </option>
+                ))}
+                <option value="__add_account__">+ Добавить ChatGPT / Gemini аккаунт...</option>
+              </optgroup>
+            )}
+
+            <optgroup label="API-провайдеры">
+              {providerOrder.map((pid) => {
+                const info = config?.providers?.[pid];
+                const mark = info?.configured ? '● ' : '○ ';
+                const keysTag = info && info.keyCount > 1 ? ` (${info.keyCount})` : '';
+                return (
+                  <option key={pid} value={pid}>
+                    {mark}
+                    {info?.name ?? pid}
+                    {keysTag}
+                  </option>
+                );
+              })}
+            </optgroup>
           </select>
 
-          {provider !== 'auto' && (
+          {isAccountMode && activeAccount ? (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => onOpenAccountWindow(activeAccount.id)}
+              title="Открыть окно аккаунта для входа или просмотра"
+            >
+              <Globe size={13} />
+              {activeAccount.signedIn ? 'Открыть окно аккаунта' : 'Войти в аккаунт'}
+            </button>
+          ) : provider !== 'auto' ? (
             <>
               <select
                 className="composer-select"
-                style={{ maxWidth: 320 }}
+                style={{ maxWidth: 310 }}
                 value={model}
                 onChange={(e) => {
                   setManualModel('');
                   onModelChange(e.target.value);
                 }}
-                title="Переключить модель прямо посреди чата"
+                title="Выберите модель"
               >
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -177,7 +219,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 className="btn-icon"
-                title="Обновить список моделей с API"
+                title="Обновить список моделей"
                 disabled={loadingModels}
                 onClick={onRefreshModels}
               >
@@ -189,12 +231,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 placeholder="ID модели вручную..."
                 value={manualModel}
                 onChange={(e) => setManualModel(e.target.value)}
-                style={{ padding: '4px 8px', fontSize: 11.5, width: 155 }}
+                style={{ padding: '4px 8px', fontSize: 11.5, width: 145 }}
               />
             </>
-          )}
+          ) : null}
 
-          {isDesktop && (
+          {isDesktop && !isAccountMode && (
             <>
               <button
                 type="button"
@@ -252,7 +294,11 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <textarea
           className="composer-textarea"
-          placeholder="Спросите что угодно, вставьте скриншот через Ctrl+V или переключите модель сверху..."
+          placeholder={
+            isAccountMode && activeAccount
+              ? `Написать в ${activeAccount.label} (Ctrl+V для скриншота)...`
+              : 'Спросите что угодно, вставьте скриншот через Ctrl+V или смените модель выше...'
+          }
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={handlePaste}

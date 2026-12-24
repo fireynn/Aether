@@ -82,9 +82,12 @@ export interface AetherDesktopAPI {
   scanPhoneDevices(): Promise<PhoneGatewayStatus>;
   syncWithPhone(direction: 'push' | 'pull' | 'both'): Promise<{ ok: boolean; message: string }>;
 
+  // Web Subscription Accounts
   listWebAccounts(): Promise<WebAccountProfile[]>;
   saveWebAccount(profile: WebAccountProfile): Promise<WebAccountProfile[]>;
   deleteWebAccount(id: string): Promise<WebAccountProfile[]>;
+  openAccountWindow(id: string): Promise<void>;
+  clearAccountSession(id: string): Promise<WebAccountProfile[]>;
   configureAccountProxy(partition: string, usePhoneProxy: boolean): Promise<void>;
   getDomBridgeScript(service: WebAccountProfile['service'], text: string): Promise<string>;
   getDomCaptureScript(service: WebAccountProfile['service']): Promise<string>;

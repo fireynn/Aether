@@ -29,6 +29,8 @@ export function createDesktopBridge(api: AetherDesktopAPI): AetherBridge {
     listWebAccounts: () => api.listWebAccounts(),
     saveWebAccount: (profile) => api.saveWebAccount(profile),
     deleteWebAccount: (id) => api.deleteWebAccount(id),
+    openAccountWindow: (id) => api.openAccountWindow(id),
+    clearAccountSession: (id) => api.clearAccountSession(id),
     configureAccountProxy: (partition, useProxy) => api.configureAccountProxy(partition, useProxy),
     getDomBridgeScript: (service, text) => api.getDomBridgeScript(service, text),
     getDomCaptureScript: (service) => api.getDomCaptureScript(service),

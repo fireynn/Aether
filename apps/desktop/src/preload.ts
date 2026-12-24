@@ -25,6 +25,8 @@ const api = {
   listWebAccounts: () => ipcRenderer.invoke('aether:listWebAccounts'),
   saveWebAccount: (profile: unknown) => ipcRenderer.invoke('aether:saveWebAccount', profile),
   deleteWebAccount: (id: string) => ipcRenderer.invoke('aether:deleteWebAccount', id),
+  openAccountWindow: (id: string) => ipcRenderer.invoke('aether:openAccountWindow', id),
+  clearAccountSession: (id: string) => ipcRenderer.invoke('aether:clearAccountSession', id),
   configureAccountProxy: (partition: string, usePhoneProxy: boolean) =>
     ipcRenderer.invoke('aether:configureAccountProxy', partition, usePhoneProxy),
   getDomBridgeScript: (service: string, text: string) =>
