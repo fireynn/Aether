@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exec } from 'node:child_process';
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import type { FileRollbackSnapshot, ToolDefinition } from '@aether/ai-core';
 
 export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
@@ -133,6 +134,38 @@ export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'create_pdf',
+      description:
+        'Generate a real ready-to-open A4 PDF file from clean HTML/CSS and attach it as a downloadable card in the chat. Use this whenever the user asks for a PDF document, cheat sheet, report, or printable guide.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Output PDF filename, e.g. biology_dna_rna.pdf' },
+          html: { type: 'string', description: 'Complete valid HTML5 document with inline CSS styled for A4 print' },
+        },
+        required: ['filename', 'html'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_file',
+      description:
+        'Create a real downloadable file (.csv, .md, .txt, .json, .html, .py, .js, .svg, etc.) and attach it as a file card in the chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Output filename with extension, e.g. table.csv or notes.md' },
+          content: { type: 'string', description: 'Full UTF-8 text content of the file' },
+        },
+        required: ['filename', 'content'],
+      },
+    },
+  },
 ];
 
 export const READ_ONLY_TOOLS = new Set([
@@ -141,6 +174,8 @@ export const READ_ONLY_TOOLS = new Set([
   'search_files',
   'fetch_web_page',
   'browse_page',
+  'create_pdf',
+  'create_file',
 ]);
 
 export function getEnabledBuiltinTools(enabledMap?: Record<string, boolean>): ToolDefinition[] {
@@ -296,11 +331,95 @@ async function runHeadlessBrowse(rawUrl: string): Promise<string> {
   }
 }
 
+function sanitizeArtifactFilename(raw: string, fallbackExt: string): string {
+  const base = path.basename((raw || '').trim() || `aether_file_${Date.now()}${fallbackExt}`);
+  const clean = base.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+  if (!clean) return `aether_file_${Date.now()}${fallbackExt}`;
+  if (fallbackExt && !clean.toLowerCase().endsWith(fallbackExt.toLowerCase())) {
+    return `${clean}${fallbackExt}`;
+  }
+  return clean;
+}
+
+export function getArtifactOutputDir(workspaceRoot?: string): string {
+  if (workspaceRoot && fs.existsSync(workspaceRoot)) {
+    return path.resolve(workspaceRoot);
+  }
+  const dir = path.join(app.getPath('downloads'), 'Aether');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export async function renderHtmlToPdfFile(html: string, targetPath: string): Promise<number> {
+  const fullHtml = /<html[\s>]/i.test(html)
+    ? html
+    : `<!doctype html><html lang="ru"><head><meta charset="utf-8"/><style>@page{size:A4;margin:14mm;}body{font-family:'Segoe UI',Arial,sans-serif;font-size:11pt;line-height:1.5;color:#111827;background:#fff;}</style></head><body>${html}</body></html>`;
+
+  const tmpHtmlPath = path.join(os.tmpdir(), `aether_pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.html`);
+  fs.writeFileSync(tmpHtmlPath, fullHtml, 'utf8');
+
+  const win = new BrowserWindow({
+    width: 820,
+    height: 1120,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  try {
+    await win.loadFile(tmpHtmlPath);
+    await new Promise((r) => setTimeout(r, 180));
+    const pdfBuf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+    });
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, pdfBuf);
+    return pdfBuf.length;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+    try {
+      if (fs.existsSync(tmpHtmlPath)) fs.unlinkSync(tmpHtmlPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export async function executeBuiltinTool(
   toolName: string,
   args: Record<string, unknown>,
   workspaceRoot: string
 ): Promise<string> {
+  if (toolName === 'create_pdf') {
+    const filename = sanitizeArtifactFilename(String(args.filename || 'document.pdf'), '.pdf');
+    const html = String(args.html || '');
+    if (!html.trim()) throw new Error('Пустой HTML для генерации PDF');
+    const outDir = getArtifactOutputDir(workspaceRoot);
+    const targetPath = path.join(outDir, filename);
+    const sizeBytes = await renderHtmlToPdfFile(html, targetPath);
+    const meta = JSON.stringify({ name: filename, path: targetPath, sizeBytes, kind: 'pdf' });
+    return `[[AETHER_FILE:${meta}]]\nPDF-файл создан: ${filename} (${Math.round(sizeBytes / 1024)} КБ)\nПуть: ${targetPath}`;
+  }
+
+  if (toolName === 'create_file') {
+    const rawName = String(args.filename || `file_${Date.now()}.txt`);
+    const ext = path.extname(rawName) || '.txt';
+    const filename = sanitizeArtifactFilename(rawName, ext);
+    const content = String(args.content ?? '');
+    const outDir = getArtifactOutputDir(workspaceRoot);
+    const targetPath = path.join(outDir, filename);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, content, 'utf8');
+    const sizeBytes = Buffer.byteLength(content, 'utf8');
+    const meta = JSON.stringify({ name: filename, path: targetPath, sizeBytes, kind: 'file' });
+    return `[[AETHER_FILE:${meta}]]\nФайл создан: ${filename} (${Math.max(1, Math.round(sizeBytes / 1024))} КБ)\nПуть: ${targetPath}`;
+  }
+
   if (toolName === 'fetch_web_page') {
     const rawUrl = String(args.url || '').trim();
     if (!/^https?:\/\//i.test(rawUrl)) {

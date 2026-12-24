@@ -6,6 +6,7 @@ import {
   Copy,
   Edit2,
   FileCode,
+  FolderOpen,
   RotateCcw,
   Sparkles,
   Terminal,
@@ -26,6 +27,34 @@ import {
 } from '@aether/ai-core';
 import { hydrateMermaidBlocks, renderMarkdownHtml } from '../utils/markdown.js';
 
+interface FileArtifactMeta {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  kind: 'pdf' | 'file';
+}
+
+function extractFileArtifacts(toolCalls?: ToolCallRecord[]): FileArtifactMeta[] {
+  if (!toolCalls || toolCalls.length === 0) return [];
+  const out: FileArtifactMeta[] = [];
+  const regex = /\[\[AETHER_FILE:(\{[\s\S]*?\})\]\]/g;
+  for (const tc of toolCalls) {
+    if (!tc.result) continue;
+    let m: RegExpExecArray | null = regex.exec(tc.result);
+    while (m) {
+      try {
+        const parsed = JSON.parse(m[1]) as FileArtifactMeta;
+        if (parsed && parsed.name && parsed.path) out.push(parsed);
+      } catch {
+        // ignore
+      }
+      m = regex.exec(tc.result);
+    }
+    regex.lastIndex = 0;
+  }
+  return out;
+}
+
 interface MessageBubbleProps {
   message: ChatMessageRecord;
   promptTokensEstimate?: number;
@@ -37,6 +66,10 @@ interface MessageBubbleProps {
   onRegenerate?: () => void;
   onEditUserMessage?: (message: ChatMessageRecord, newText: string) => void;
   onRollbackTool?: (snapshot: FileRollbackSnapshot) => Promise<{ ok: boolean; message: string }>;
+  onOpenLocalFile?: (filePath: string) => void;
+  onRevealLocalFile?: (filePath: string) => void;
+  onSaveLocalFileAs?: (sourcePath: string, defaultName: string) => void;
+  onExportHtmlToPdf?: (html: string) => Promise<void>;
 }
 
 const FILE_CTX_MARKER = '\n\n---\n[Контекст файла: ';
@@ -94,6 +127,8 @@ const AgentStepBox: React.FC<{
           : tc.status === 'rejected'
             ? 'Rejected'
             : 'Pending approval';
+
+  const fileArtifacts = useMemo(() => extractFileArtifacts(message.toolCalls), [message.toolCalls]);
 
   return (
     <div className="agent-step-box">
@@ -177,6 +212,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onRegenerate,
   onEditUserMessage,
   onRollbackTool,
+  onOpenLocalFile,
+  onRevealLocalFile,
+  onSaveLocalFileAs,
+  onExportHtmlToPdf,
 }) => {
   const [thinkingOpen, setThinkingOpen] = useState(thinkingDefaultOpen);
   const [copied, setCopied] = useState(false);
@@ -207,6 +246,21 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
+    const pdfBtn = target?.closest<HTMLButtonElement>('.aether-code-pdf');
+    if (pdfBtn && onExportHtmlToPdf) {
+      const rawHtml = decodeURIComponent(pdfBtn.dataset.pdf || '');
+      if (!rawHtml) return;
+      const oldText = pdfBtn.textContent;
+      pdfBtn.textContent = 'Создаю PDF...';
+      void onExportHtmlToPdf(rawHtml).finally(() => {
+        pdfBtn.textContent = 'PDF готов!';
+        setTimeout(() => {
+          pdfBtn.textContent = oldText || 'Скачать PDF';
+        }, 1600);
+      });
+      return;
+    }
+
     const copyBtn = target?.closest<HTMLButtonElement>('.aether-code-copy');
     if (!copyBtn) return;
     const raw = decodeURIComponent(copyBtn.dataset.copy || '');
@@ -243,7 +297,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   };
 
   if (message.role === 'user') {
-    return (
+    const fileArtifacts = useMemo(() => extractFileArtifacts(message.toolCalls), [message.toolCalls]);
+
+  return (
       <div className="msg-row user">
         <div className="msg-bubble user-bubble">
           {userParsed.files.length > 0 && (
@@ -343,6 +399,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const pricing = getModelPricing(message.provider || '', message.model || '', currency);
   const msgCost = estimateCostUsd(message.provider || '', message.model || '', promptTokensEstimate, outTokens);
 
+  const fileArtifacts = useMemo(() => extractFileArtifacts(message.toolCalls), [message.toolCalls]);
+
   return (
     <div className="msg-row assistant">
       <div className="assistant-avatar" aria-hidden="true">
@@ -424,6 +482,56 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 : ''),
           }}
         />
+
+        {fileArtifacts.length > 0 && (
+          <div className="file-artifacts-stack">
+            {fileArtifacts.map((art, idx) => (
+              <div key={`${art.path}_${idx}`} className="file-artifact-card">
+                <div className="file-artifact-left">
+                  <span className={`file-artifact-badge ${art.kind === 'pdf' ? 'pdf' : ''}`}>
+                    {art.kind === 'pdf' ? 'PDF' : 'FILE'}
+                  </span>
+                  <div className="file-artifact-info">
+                    <strong className="file-artifact-name" title={art.path}>{art.name}</strong>
+                    <span className="file-artifact-meta mono">
+                      {Math.max(1, Math.round((art.sizeBytes || 0) / 1024))} КБ · Готовый файл
+                    </span>
+                  </div>
+                </div>
+                <div className="file-artifact-actions">
+                  {onOpenLocalFile && (
+                    <button
+                      type="button"
+                      className="btn-primary btn-xs"
+                      onClick={() => onOpenLocalFile(art.path)}
+                    >
+                      Открыть
+                    </button>
+                  )}
+                  {onRevealLocalFile && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      title="Показать в Проводнике"
+                      onClick={() => onRevealLocalFile(art.path)}
+                    >
+                      <FolderOpen size={11} /> В папке
+                    </button>
+                  )}
+                  {onSaveLocalFileAs && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      onClick={() => onSaveLocalFileAs(art.path, art.name)}
+                    >
+                      Сохранить как…
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {!isStreaming && cleanAssistantContent && (
           <div className="msg-actions-bar">

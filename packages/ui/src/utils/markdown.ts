@@ -96,11 +96,15 @@ renderer.code = (code: string, infostring?: string) => {
 
   const label = lang || 'code';
   const copyPayload = encodeURIComponent(code);
+  const pdfBtn =
+    lang === 'html'
+      ? `<button type="button" class="aether-code-pdf" data-pdf="${copyPayload}">Скачать PDF</button>`
+      : '';
   return `
     <div class="aether-code-block">
       <div class="aether-code-header">
         <span class="aether-code-lang">${escapeHtml(label)}</span>
-        <button type="button" class="aether-code-copy" data-copy="${copyPayload}">Копировать</button>
+        <div class="aether-code-actions">${pdfBtn}<button type="button" class="aether-code-copy" data-copy="${copyPayload}">Копировать</button></div>
       </div>
       <pre><code class="hljs">${highlighted}</code></pre>
     </div>

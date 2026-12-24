@@ -633,5 +633,24 @@ export function createWebBridge(): AetherBridge {
     onSkydiveEvent() {
       return () => {};
     },
+    async openLocalFile() {
+      return { ok: false, error: 'Доступно в Desktop-версии' };
+    },
+    async revealLocalFile() {
+      return { ok: false };
+    },
+    async saveLocalFileAs() {
+      return { ok: false };
+    },
+    async exportHtmlToPdf(html: string, suggestedName?: string) {
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.open();
+        w.document.write(html);
+        w.document.close();
+        setTimeout(() => w.print(), 300);
+      }
+      return { ok: true, name: suggestedName || 'document.pdf', path: '', sizeBytes: html.length };
+    },
   };
 }

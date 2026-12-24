@@ -1089,6 +1089,12 @@ export const App: React.FC = () => {
                       onRegenerate={() => void handleRegenerate()}
                       onEditUserMessage={(orig, next) => void handleEditUserMessage(orig, next)}
                       onRollbackTool={bridge.isDesktop ? handleRollbackTool : undefined}
+                      onOpenLocalFile={bridge.isDesktop ? (p) => void bridge.openLocalFile(p) : undefined}
+                      onRevealLocalFile={bridge.isDesktop ? (p) => void bridge.revealLocalFile(p) : undefined}
+                      onSaveLocalFileAs={bridge.isDesktop ? (p, n) => void bridge.saveLocalFileAs(p, n) : undefined}
+                      onExportHtmlToPdf={async (html) => {
+                        await bridge.exportHtmlToPdf(html);
+                      }}
                     />
                   );
                 })

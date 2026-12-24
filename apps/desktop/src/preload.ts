@@ -90,6 +90,12 @@ const api = {
   skydiveCloseWidget: () => ipcRenderer.invoke('aether:skydiveCloseWidget'),
   skydiveTranscribe: (audioBase64: string, mimeType: string) =>
     ipcRenderer.invoke('aether:skydiveTranscribe', audioBase64, mimeType),
+  openLocalFile: (filePath: string) => ipcRenderer.invoke('aether:openLocalFile', filePath),
+  revealLocalFile: (filePath: string) => ipcRenderer.invoke('aether:revealLocalFile', filePath),
+  saveLocalFileAs: (sourcePath: string, defaultName: string) =>
+    ipcRenderer.invoke('aether:saveLocalFileAs', sourcePath, defaultName),
+  exportHtmlToPdf: (html: string, suggestedName?: string) =>
+    ipcRenderer.invoke('aether:exportHtmlToPdf', html, suggestedName),
   skydiveStart: (params: unknown) => ipcRenderer.invoke('aether:skydiveStart', params),
   skydiveStop: () => ipcRenderer.invoke('aether:skydiveStop'),
   onSkydiveEvent: (handler: (ev: unknown) => void) => {

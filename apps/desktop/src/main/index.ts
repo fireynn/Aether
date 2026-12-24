@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { exec, spawn, type ChildProcess } from 'node:child_process';
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import {
   DEFAULT_APP_PREFERENCES,
   fetchProviderModels,
@@ -30,7 +30,7 @@ import { AccountSessionManager } from './accountRunner';
 import { buildDomCaptureScript, buildDomInjectScript } from './domBridge';
 import { McpManager } from './agent/mcpClient';
 import { AgentRunner } from './agent/loop';
-import { applyRollbackSnapshot } from './agent/tools';
+import { applyRollbackSnapshot, getArtifactOutputDir, renderHtmlToPdfFile } from './agent/tools';
 import { SkydiveEngine, type SkydiveStartParams } from './skydive/skydiveEngine';
 import { SkydiveWidgetWindow } from './skydive/skydiveWidget';
 import { transcribeSkydiveAudio } from './skydive/voiceTranscriber';
@@ -103,11 +103,17 @@ function createWindow(): void {
     savedBounds = {};
   }
 
+  const validPos =
+    typeof savedBounds.x === 'number' &&
+    typeof savedBounds.y === 'number' &&
+    savedBounds.x > -10000 &&
+    savedBounds.y > -10000;
+
   mainWindow = new BrowserWindow({
     width: savedBounds.width && savedBounds.width >= 960 ? savedBounds.width : 1380,
     height: savedBounds.height && savedBounds.height >= 620 ? savedBounds.height : 860,
-    x: typeof savedBounds.x === 'number' ? savedBounds.x : undefined,
-    y: typeof savedBounds.y === 'number' ? savedBounds.y : undefined,
+    x: validPos ? savedBounds.x : undefined,
+    y: validPos ? savedBounds.y : undefined,
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#09090b',
@@ -134,8 +140,10 @@ function createWindow(): void {
 
   const persistBounds = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) return;
     const isMax = mainWindow.isMaximized();
     const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    if (b.x < -10000 || b.y < -10000 || b.width < 600 || b.height < 400) return;
     db.setSetting(
       'window.bounds',
       JSON.stringify({ width: b.width, height: b.height, x: b.x, y: b.y, maximized: isMax })
@@ -150,6 +158,13 @@ function createWindow(): void {
   mainWindow.on('resize', scheduleSave);
   mainWindow.on('move', scheduleSave);
   mainWindow.on('close', persistBounds);
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    accountManager?.destroyAll();
+    skydiveWidget?.close();
+    skydive?.dispose();
+    app.quit();
+  });
 
   const rendererPath = path.join(__dirname, '..', '..', 'renderer', 'index.html');
   void mainWindow.loadFile(rendererPath);
@@ -490,6 +505,35 @@ function registerIpc(): void {
   ipcMain.handle('aether:skydiveTranscribe', async (_, audioBase64: string, mimeType: string) => {
     return await transcribeSkydiveAudio(audioBase64, mimeType, vault);
   });
+  ipcMain.handle('aether:openLocalFile', async (_, filePath: string) => {
+    if (!filePath || !fs.existsSync(filePath)) return { ok: false, error: 'Файл не найден' };
+    const err = await shell.openPath(filePath);
+    return { ok: !err, error: err || undefined };
+  });
+  ipcMain.handle('aether:revealLocalFile', (_, filePath: string) => {
+    if (filePath && fs.existsSync(filePath)) {
+      shell.showItemInFolder(filePath);
+    }
+    return { ok: true };
+  });
+  ipcMain.handle('aether:saveLocalFileAs', async (_, sourcePath: string, defaultName: string) => {
+    if (!sourcePath || !fs.existsSync(sourcePath)) return { ok: false };
+    const res = await dialog.showSaveDialog({
+      defaultPath: defaultName || path.basename(sourcePath),
+    });
+    if (res.canceled || !res.filePath) return { ok: false };
+    fs.copyFileSync(sourcePath, res.filePath);
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('aether:exportHtmlToPdf', async (_, html: string, suggestedName?: string) => {
+    const cleanName = (suggestedName || `aether_doc_${Date.now()}.pdf`).replace(/[<>:"/\\|?*]/g, '_');
+    const finalName = cleanName.toLowerCase().endsWith('.pdf') ? cleanName : `${cleanName}.pdf`;
+    const outDir = getArtifactOutputDir();
+    const targetPath = path.join(outDir, finalName);
+    const sizeBytes = await renderHtmlToPdfFile(html, targetPath);
+    await shell.openPath(targetPath);
+    return { ok: true, name: finalName, path: targetPath, sizeBytes };
+  });
   ipcMain.handle('aether:skydiveStart', async (_, params: SkydiveStartParams) => {
     if (!skydive) return { ok: false, message: 'Skydive не инициализирован' };
     void skydive.start(params);
@@ -631,7 +675,21 @@ function registerIpc(): void {
   });
 }
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   // Allow microphone access for Skydive real-time VAD voice capture
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     if (permission === 'media' || permission === 'notifications') {

@@ -387,7 +387,7 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplateItem[] = [
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   maxAgentSteps: 20,
   temperature: 0.4,
-  maxTokens: 4096,
+  maxTokens: 8192,
   historyLimit: 0,
   systemPromptPreset: 'hardcore_agent',
   customSystemPrompt: '',
@@ -402,6 +402,8 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
     run_command: true,
     fetch_web_page: true,
     browse_page: true,
+    create_pdf: true,
+    create_file: true,
   },
   accountAgentBridge: true,
   accountNewChatMode: false,
@@ -454,15 +456,15 @@ export const SYSTEM_PROMPT_PRESETS: Record<
 > = {
   hardcore_agent: {
     name: 'Hardcore Agent',
-    description: 'Автономный инженер: строит план, правит файлы, сам запускает сборки/тесты и доводит до идеала.',
+    description: 'Автономный инженер: строит план, правит файлы, создаёт PDF/документы, запускает сборки и тесты.',
     prompt:
-      'Ты — Aether Autonomous Agent. Действуй точно, системно и без воды. В сложных задачах сначала кратко сформулируй план шагов (Task Plan), изучи нужные файлы, внеси точные правки, обязательно проверь результат командой сборки/тестов (если есть ошибки — исправь их и перепроверь до успеха) и дай сжатый структурированный отчёт.',
+      'Ты — Aether Autonomous Agent. Действуй точно, системно и без воды. Если пользователь просит PDF-файл, конспект в PDF, таблицу или любой файл — ВСЕГДА вызывай встроенный инструмент `create_pdf` (передавая красивый HTML/CSS формата A4) или `create_file` (для CSV/MD/TXT/JSON/кода), чтобы пользователь сразу получил готовый файл в чате. В задачах по коду изучи файлы, внеси точные правки, проверь сборку/тесты и дай краткий отчёт.',
   },
   chatbot: {
     name: 'Универсальный чат',
-    description: 'Сбалансированный быстрый ассистент для любых вопросов, текстов и задач.',
+    description: 'Сбалансированный быстрый ассистент для любых вопросов, текстов, PDF-документов и задач.',
     prompt:
-      'Ты — Aether, умный универсальный ассистент. Отвечай ясно, структурированно и по делу на языке пользователя.',
+      'Ты — Aether, умный универсальный ассистент. Отвечай ясно, структурированно и по делу на языке пользователя. Если пользователь просит скинуть PDF или файл — используй инструмент `create_pdf` или `create_file`, чтобы создать настоящий готовый файл.',
   },
   senior_dev: {
     name: 'Senior Developer',
