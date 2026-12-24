@@ -274,9 +274,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
           <div style={{ flex: 1, minHeight: 0, background: '#09090b' }}>
             {React.createElement('webview', {
-              ref: (el: HTMLElement | null) => {
-                webviewRef.current = el;
-              },
+              ref: webviewRef,
               src: browserCurrentUrl,
               partition: 'persist:aether_mini_browser',
               style: { width: '100%', height: '100%', border: 'none' },
