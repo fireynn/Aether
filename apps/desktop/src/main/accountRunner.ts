@@ -20,7 +20,9 @@ const SERVICE_META: Record<
     responseSelectors: string[];
     stopSelectors: string[];
     modelButtonSelectors: string[];
+    newChatUrl?: string;
     authHostPatterns: string[];
+    authCookieNames: string[];
   }
 > = {
   gemini: {
@@ -29,7 +31,9 @@ const SERVICE_META: Record<
     responseSelectors: ['model-response .markdown', 'message-content .markdown', 'model-response'],
     stopSelectors: ['button[aria-label*="Stop"]', 'button[aria-label*="Остановить"]', 'button.stop-button'],
     modelButtonSelectors: ['button[data-test-id="bard-mode-menu-button"]', 'button.gds-mode-switch-button', 'bard-mode-switcher button'],
+    newChatUrl: 'https://gemini.google.com/app',
     authHostPatterns: ['accounts.google.com'],
+    authCookieNames: ['SID', '__Secure-1PSID', '__Secure-3PSID', 'SAPISID', 'SSID'],
   },
   chatgpt: {
     inputSelectors: ['#prompt-textarea', 'div.ProseMirror[contenteditable="true"]', 'textarea'],
@@ -37,7 +41,9 @@ const SERVICE_META: Record<
     responseSelectors: ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'],
     stopSelectors: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop"]'],
     modelButtonSelectors: ['button[data-testid="model-switcher-dropdown-button"]', 'button[aria-label*="Model"]'],
+    newChatUrl: 'https://chatgpt.com/',
     authHostPatterns: ['auth.openai.com', 'auth0.openai.com', '/auth/login'],
+    authCookieNames: ['__Secure-next-auth.session-token', '__Secure-next-auth.session-token.0', '_puid'],
   },
   claude: {
     inputSelectors: ['div.ProseMirror[contenteditable="true"]', 'div[contenteditable="true"]'],
@@ -45,7 +51,9 @@ const SERVICE_META: Record<
     responseSelectors: ['.font-claude-message', '[data-testid="chat-message-content"]'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: ['button[data-testid="model-selector-dropdown"]', 'button[aria-haspopup="menu"]'],
+    newChatUrl: 'https://claude.ai/new',
     authHostPatterns: ['/login', 'accounts.google.com'],
+    authCookieNames: ['sessionKey', 'lastActiveOrg'],
   },
   deepseek: {
     inputSelectors: ['textarea#chat-input', 'textarea'],
@@ -53,7 +61,9 @@ const SERVICE_META: Record<
     responseSelectors: ['.ds-markdown', '.markdown-body'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: ['div[role="button"]'],
+    newChatUrl: 'https://chat.deepseek.com/',
     authHostPatterns: ['/sign_in', '/login'],
+    authCookieNames: ['ds_session_id', 'userToken', 'HWSID'],
   },
   mistral: {
     inputSelectors: ['textarea', 'div[contenteditable="true"]'],
@@ -62,6 +72,7 @@ const SERVICE_META: Record<
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
     authHostPatterns: ['auth.mistral.ai', '/login'],
+    authCookieNames: ['ory_kratos_session', 'session'],
   },
   qwen: {
     inputSelectors: ['textarea', 'div[contenteditable="true"]'],
@@ -70,6 +81,7 @@ const SERVICE_META: Record<
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
     authHostPatterns: ['/login'],
+    authCookieNames: ['token', 'ssxmod_itna'],
   },
   perplexity: {
     inputSelectors: ['textarea', 'div[contenteditable="true"]'],
@@ -78,6 +90,7 @@ const SERVICE_META: Record<
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
     authHostPatterns: ['/login'],
+    authCookieNames: ['__Secure-next-auth.session-token', 'pplx.session-id'],
   },
   custom: {
     inputSelectors: ['textarea', 'div[contenteditable="true"]'],
@@ -86,6 +99,7 @@ const SERVICE_META: Record<
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
     authHostPatterns: ['/login'],
+    authCookieNames: [],
   },
 };
 
@@ -101,8 +115,13 @@ export class AccountSessionManager {
   private windows = new Map<string, BrowserWindow>();
   private lastConversationByAccount = new Map<string, string>();
   private discoveredModelsCache = new Map<string, string[]>();
+  private onAccountsChanged?: () => void;
 
   constructor(private readonly phoneBridge: PhoneBridge) {}
+
+  setOnAccountsChanged(cb: () => void): void {
+    this.onAccountsChanged = cb;
+  }
 
   async openAccountWindow(profile: WebAccountProfile): Promise<void> {
     const win = await this.ensureWindow(profile, true);
@@ -111,11 +130,23 @@ export class AccountSessionManager {
     win.focus();
   }
 
+  // Honest service-specific auth cookie check (avoids false positives from Cloudflare / consent cookies)
   async checkAccountSignedIn(profile: WebAccountProfile): Promise<boolean> {
     try {
       const ses = session.fromPartition(profile.partition);
       const cookies = await ses.cookies.get({});
-      return cookies.length > 2;
+      if (cookies.length === 0) return false;
+
+      const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
+      if (meta.authCookieNames.length > 0) {
+        const cookieNames = new Set(cookies.map((c) => c.name));
+        return meta.authCookieNames.some((expected) =>
+          cookieNames.has(expected) || Array.from(cookieNames).some((n) => n.startsWith(expected))
+        );
+      }
+
+      // Fallback for custom services: require at least one non-CF session/auth-like cookie
+      return cookies.some((c) => /sess|token|auth|sid|uid|login/i.test(c.name));
     } catch {
       return false;
     }
@@ -133,6 +164,60 @@ export class AccountSessionManager {
     return merged;
   }
 
+  // Actively probe the loaded account page's model switcher to discover live models (e.g. Gemini 2.5, o3, Harbon, etc.)
+  async discoverAccountModels(profile: WebAccountProfile): Promise<string[]> {
+    const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
+    if (meta.modelButtonSelectors.length === 0) {
+      return this.getAccountModels(profile);
+    }
+
+    try {
+      const signed = await this.checkAccountSignedIn(profile);
+      if (!signed) return this.getAccountModels(profile);
+
+      const win = await this.ensureWindow(profile, false);
+      const wc = win.webContents;
+      for (let i = 0; i < 20; i++) {
+        if (!wc.isLoading()) break;
+        await sleep(250);
+      }
+
+      const found = (await wc.executeJavaScript(`(async () => {
+        const btnSels = ${JSON.stringify(meta.modelButtonSelectors)};
+        let trigger = null;
+        for (const s of btnSels) {
+          const el = document.querySelector(s);
+          if (el && el.offsetParent !== null) { trigger = el; break; }
+        }
+        if (!trigger) return [];
+        const names = [];
+        const curLabel = (trigger.innerText || '').split('\\n')[0].trim();
+        if (curLabel && curLabel.length >= 2 && curLabel.length <= 42) names.push(curLabel);
+
+        trigger.click();
+        await new Promise(r => setTimeout(r, 320));
+        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"]'));
+        for (const item of items) {
+          if (item.offsetParent === null) continue;
+          const firstLine = (item.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean)[0] || '';
+          if (firstLine.length >= 2 && firstLine.length <= 42 && !/upgrade|plus|pro plan|settings|log out|выйти/i.test(firstLine)) {
+            names.push(firstLine);
+          }
+        }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return Array.from(new Set(names)).slice(0, 14);
+      })()`)) as string[];
+
+      if (Array.isArray(found) && found.length > 0) {
+        this.discoveredModelsCache.set(profile.id, found);
+        this.onAccountsChanged?.();
+      }
+    } catch {
+      // Non-fatal
+    }
+    return this.getAccountModels(profile);
+  }
+
   async clearAccountSession(profile: WebAccountProfile): Promise<void> {
     const existing = this.windows.get(profile.id);
     if (existing && !existing.isDestroyed()) {
@@ -144,6 +229,7 @@ export class AccountSessionManager {
 
     const ses = session.fromPartition(profile.partition);
     await ses.clearStorageData();
+    this.onAccountsChanged?.();
   }
 
   destroyAll(): void {
@@ -182,17 +268,41 @@ export class AccountSessionManager {
 
     win.webContents.setUserAgent(cleanUserAgent(win.webContents.getUserAgent()));
 
-    // Keep warm in background if user closes visible window
+    // Refresh sign-in status live whenever navigation finishes or user closes the login window
+    win.webContents.on('did-finish-load', () => {
+      this.onAccountsChanged?.();
+    });
+
     win.on('close', (e) => {
       if (!win?.isDestroyed() && this.windows.has(profile.id)) {
         e.preventDefault();
         win.hide();
+        this.onAccountsChanged?.();
+        void this.discoverAccountModels(profile);
       }
     });
 
     this.windows.set(profile.id, win);
     await win.loadURL(profile.url);
     return win;
+  }
+
+  private async clickStopOnPage(
+    wc: Electron.WebContents,
+    meta: (typeof SERVICE_META)[WebAccountProfile['service']]
+  ): Promise<void> {
+    try {
+      await wc.executeJavaScript(`(() => {
+        const stopSels = ${JSON.stringify(meta.stopSelectors)};
+        for (const s of stopSels) {
+          const btn = document.querySelector(s);
+          if (btn && btn.offsetParent !== null) { btn.click(); return true; }
+        }
+        return false;
+      })()`);
+    } catch {
+      // ignore
+    }
   }
 
   private async trySelectAccountModel(
@@ -218,7 +328,7 @@ export class AccountSessionManager {
         if (curText.includes(target)) return true;
         trigger.click();
         await new Promise(r => setTimeout(r, 260));
-        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, li'));
+        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li'));
         const match = items.find(el => {
           if (el === trigger || el.offsetParent === null) return false;
           const t = (el.innerText || '').trim().toLowerCase();
@@ -233,7 +343,7 @@ export class AccountSessionManager {
         return false;
       })()`);
     } catch {
-      // Non-fatal: continue with active model in the account session
+      // Non-fatal
     }
   }
 
@@ -245,6 +355,7 @@ export class AccountSessionManager {
     prompt: string;
     images: ImageAttachment[];
     skipContextHandoff?: boolean;
+    startFreshChat?: boolean;
     signal: AbortSignal;
     callbacks: AccountTurnCallbacks;
   }): Promise<{ content: string; provider: string; model: string }> {
@@ -256,6 +367,7 @@ export class AccountSessionManager {
       prompt,
       images,
       skipContextHandoff,
+      startFreshChat,
       signal,
       callbacks,
     } = params;
@@ -270,14 +382,24 @@ export class AccountSessionManager {
     const win = await this.ensureWindow(profile, false);
     const wc = win.webContents;
 
-    // Wait briefly if page is still navigating
+    // Optional fresh web thread when switching to a brand-new conversation
+    const prevConv = this.lastConversationByAccount.get(profile.id);
+    if (startFreshChat && !skipContextHandoff && prevConv !== conversationId && meta.newChatUrl) {
+      try {
+        await win.loadURL(meta.newChatUrl);
+        await sleep(500);
+      } catch {
+        // continue on existing page
+      }
+    }
+
     for (let i = 0; i < 30; i++) {
       if (signal.aborted) throw new Error('Генерация остановлена.');
       if (!wc.isLoading()) break;
       await sleep(250);
     }
 
-    // Check for login or human verification (NEVER attempt to bypass CAPTCHA/login!)
+    // Check for login or human verification (NEVER bypass CAPTCHA/login!)
     const checkResult = (await wc.executeJavaScript(`(() => {
       const href = location.href.toLowerCase();
       const authPatterns = ${JSON.stringify(meta.authHostPatterns)};
@@ -307,11 +429,8 @@ export class AccountSessionManager {
       );
     }
 
-    // Attempt to switch to the user's chosen sub-model inside their account
     await this.trySelectAccountModel(wc, meta, selectedModel);
 
-    // Build prompt with context handoff if switching from another model/conversation
-    const prevConv = this.lastConversationByAccount.get(profile.id);
     const prevMessages = history.slice(0, -1);
     const lastAssistant = [...prevMessages].reverse().find((m) => m.role === 'assistant');
     const switchedMidChat =
@@ -328,7 +447,6 @@ export class AccountSessionManager {
       effectivePrompt = `Контекст предыдущих сообщений нашего диалога:\n${snippet}\n\nНовый запрос:\n${effectivePrompt || 'Посмотри изображение и помоги решить задачу.'}`;
     }
 
-    // Count existing responses BEFORE sending
     const beforeState = (await wc.executeJavaScript(`(() => {
       const sels = ${JSON.stringify(meta.responseSelectors)};
       for (const s of sels) {
@@ -341,7 +459,6 @@ export class AccountSessionManager {
       return { count: 0, lastText: '' };
     })()`)) as { count: number; lastText: string };
 
-    // Focus composer
     await wc.executeJavaScript(`(() => {
       const sels = ${JSON.stringify(meta.inputSelectors)};
       for (const s of sels) {
@@ -351,7 +468,6 @@ export class AccountSessionManager {
       return false;
     })()`);
 
-    // Paste image via Electron clipboard if attached
     if (images.length > 0 && images[0].base64) {
       const raw = images[0].base64.includes('base64,')
         ? images[0].base64.slice(images[0].base64.indexOf('base64,') + 7)
@@ -364,7 +480,6 @@ export class AccountSessionManager {
       }
     }
 
-    // Inject text and click send
     const sent = (await wc.executeJavaScript(`(() => {
       const text = ${JSON.stringify(effectivePrompt || 'Реши задачу на изображении.')};
       const inputSels = ${JSON.stringify(meta.inputSelectors)};
@@ -406,14 +521,16 @@ export class AccountSessionManager {
 
     this.lastConversationByAccount.set(profile.id, conversationId);
 
-    // Stream deltas as the assistant block grows
     let emitted = '';
     let stableTicks = 0;
     const startedAt = Date.now();
     const maxWaitMs = 150_000;
 
     while (Date.now() - startedAt < maxWaitMs) {
-      if (signal.aborted) throw new Error('Генерация остановлена.');
+      if (signal.aborted) {
+        await this.clickStopOnPage(wc, meta);
+        throw new Error('Генерация остановлена.');
+      }
       await sleep(300);
 
       const snap = (await wc.executeJavaScript(`(() => {

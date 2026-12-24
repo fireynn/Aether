@@ -11,11 +11,15 @@ const api = {
   deleteConversation: (id: string) => ipcRenderer.invoke('aether:deleteConversation', id),
   listMessages: (conversationId: string) => ipcRenderer.invoke('aether:listMessages', conversationId),
   deleteMessage: (id: string) => ipcRenderer.invoke('aether:deleteMessage', id),
+  deleteMessagesFrom: (conversationId: string, createdAt: number) =>
+    ipcRenderer.invoke('aether:deleteMessagesFrom', conversationId, createdAt),
   addManualMessage: (msg: unknown) => ipcRenderer.invoke('aether:addManualMessage', msg),
   sendMessage: (params: unknown) => ipcRenderer.invoke('aether:sendMessage', params),
   abortGeneration: (conversationId: string) => ipcRenderer.invoke('aether:abortGeneration', conversationId),
   resolveToolApproval: (requestId: string, approved: boolean) =>
     ipcRenderer.invoke('aether:resolveToolApproval', requestId, approved),
+  rollbackFile: (workspaceRoot: string, snapshot: unknown) =>
+    ipcRenderer.invoke('aether:rollbackFile', workspaceRoot, snapshot),
   pickWorkspaceFolder: () => ipcRenderer.invoke('aether:pickWorkspaceFolder'),
   readWorkspaceTree: (rootPath: string) => ipcRenderer.invoke('aether:readWorkspaceTree', rootPath),
   readWorkspaceFile: (rootPath: string, relativePath: string) =>
@@ -24,6 +28,12 @@ const api = {
     ipcRenderer.invoke('aether:writeWorkspaceFile', rootPath, relativePath, content),
   runTerminalCommand: (cwd: string, command: string) =>
     ipcRenderer.invoke('aether:runTerminalCommand', cwd, command),
+  spawnTerminalCommand: (runId: string, cwd: string, command: string) =>
+    ipcRenderer.invoke('aether:spawnTerminalCommand', runId, cwd, command),
+  killTerminalCommand: (runId: string) =>
+    ipcRenderer.invoke('aether:killTerminalCommand', runId),
+  runArenaCompare: (prompt: string, targets: unknown) =>
+    ipcRenderer.invoke('aether:runArenaCompare', prompt, targets),
 
   getPhoneStatus: () => ipcRenderer.invoke('aether:getPhoneStatus'),
   setPhoneGateway: (config: unknown) => ipcRenderer.invoke('aether:setPhoneGateway', config),
@@ -34,6 +44,7 @@ const api = {
   saveWebAccount: (profile: unknown) => ipcRenderer.invoke('aether:saveWebAccount', profile),
   deleteWebAccount: (id: string) => ipcRenderer.invoke('aether:deleteWebAccount', id),
   openAccountWindow: (id: string) => ipcRenderer.invoke('aether:openAccountWindow', id),
+  refreshAccountModels: (id: string) => ipcRenderer.invoke('aether:refreshAccountModels', id),
   clearAccountSession: (id: string) => ipcRenderer.invoke('aether:clearAccountSession', id),
   configureAccountProxy: (partition: string, usePhoneProxy: boolean) =>
     ipcRenderer.invoke('aether:configureAccountProxy', partition, usePhoneProxy),
@@ -64,6 +75,16 @@ const api = {
     const listener = (_: Electron.IpcRendererEvent, st: unknown) => handler(st);
     ipcRenderer.on('aether:phoneStatus', listener);
     return () => ipcRenderer.removeListener('aether:phoneStatus', listener);
+  },
+  onTerminalChunk: (handler: (chunk: unknown) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, chunk: unknown) => handler(chunk);
+    ipcRenderer.on('aether:terminalChunk', listener);
+    return () => ipcRenderer.removeListener('aether:terminalChunk', listener);
+  },
+  onAccountsChanged: (handler: (accounts: unknown) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, accounts: unknown) => handler(accounts);
+    ipcRenderer.on('aether:accountsChanged', listener);
+    return () => ipcRenderer.removeListener('aether:accountsChanged', listener);
   },
 };
 

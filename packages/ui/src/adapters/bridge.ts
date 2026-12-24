@@ -3,6 +3,7 @@ import type {
   AppPreferences,
   ChatMessageRecord,
   ConversationRecord,
+  FileRollbackSnapshot,
   GatewayConfigPayload,
   ImageAttachment,
   ProviderId,
@@ -11,9 +12,12 @@ import type {
 } from '@aether/ai-core';
 import type {
   AgentApprovalRequest,
+  ArenaCompareResult,
+  ArenaTarget,
   McpServerStatus,
   PhoneGatewayStatus,
   StreamEvent,
+  TerminalChunkEvent,
   TerminalCommandResult,
   WorkspaceTreeNode,
 } from '../desktopTypes.js';
@@ -36,6 +40,7 @@ export interface AetherBridge {
   deleteConversation(id: string): Promise<void>;
   listMessages(conversationId: string): Promise<ChatMessageRecord[]>;
   deleteMessage(id: string): Promise<void>;
+  deleteMessagesFrom(conversationId: string, createdAt: number): Promise<void>;
   addManualMessage(message: Omit<ChatMessageRecord, 'id' | 'createdAt'>): Promise<ChatMessageRecord>;
   sendMessage(params: {
     conversationId: string;
@@ -48,41 +53,43 @@ export interface AetherBridge {
   }): Promise<{ userMessageId: string; assistantMessageId: string }>;
   abortGeneration(conversationId: string): Promise<void>;
   resolveToolApproval(requestId: string, approved: boolean): Promise<void>;
+  rollbackFile(workspaceRoot: string, snapshot: FileRollbackSnapshot): Promise<{ ok: boolean; message: string }>;
   pickWorkspaceFolder(): Promise<string | null>;
   readWorkspaceTree(rootPath: string): Promise<WorkspaceTreeNode[]>;
   readWorkspaceFile(rootPath: string, relativePath: string): Promise<string>;
   writeWorkspaceFile(rootPath: string, relativePath: string, content: string): Promise<{ ok: boolean }>;
   runTerminalCommand(cwd: string, command: string): Promise<TerminalCommandResult>;
+  spawnTerminalCommand(runId: string, cwd: string, command: string): Promise<{ started: boolean }>;
+  killTerminalCommand(runId: string): Promise<void>;
+  runArenaCompare(prompt: string, targets: ArenaTarget[]): Promise<ArenaCompareResult[]>;
 
-  // Phone VPN Gateway & LAN Sync
   getPhoneStatus(): Promise<PhoneGatewayStatus>;
   setPhoneGateway(config: { enabled: boolean; host?: string; apiPort?: number; proxyPort?: number; pin?: string }): Promise<PhoneGatewayStatus>;
   scanPhoneDevices(): Promise<PhoneGatewayStatus>;
   syncWithPhone(direction: 'push' | 'pull' | 'both'): Promise<{ ok: boolean; message: string }>;
 
-  // Web Subscription Accounts
   listWebAccounts(): Promise<WebAccountProfile[]>;
   saveWebAccount(profile: WebAccountProfile): Promise<WebAccountProfile[]>;
   deleteWebAccount(id: string): Promise<WebAccountProfile[]>;
   openAccountWindow(id: string): Promise<void>;
+  refreshAccountModels(id: string): Promise<WebAccountProfile[]>;
   clearAccountSession(id: string): Promise<WebAccountProfile[]>;
   configureAccountProxy(partition: string, usePhoneProxy: boolean): Promise<void>;
   getDomBridgeScript(service: WebAccountProfile['service'], text: string): Promise<string>;
   getDomCaptureScript(service: WebAccountProfile['service']): Promise<string>;
 
-  // MCP
   getMcpConfig(): Promise<{ rawJson: string; servers: McpServerStatus[] }>;
   saveMcpConfig(rawJson: string): Promise<{ ok: boolean; servers: McpServerStatus[]; error?: string }>;
 
-  // Preferences & Utilities
   getPreferences(): Promise<AppPreferences>;
   savePreferences(prefs: AppPreferences): Promise<AppPreferences>;
   testProviderConnection(provider: ProviderId): Promise<{ ok: boolean; latencyMs: number; message: string }>;
   exportAllData(): Promise<string>;
   clearAllConversations(): Promise<void>;
 
-  // Subscriptions
   onStreamEvent(handler: (event: StreamEvent) => void): () => void;
   onToolApprovalRequest(handler: (req: AgentApprovalRequest) => void): () => void;
   onPhoneStatusChange(handler: (status: PhoneGatewayStatus) => void): () => void;
+  onTerminalChunk(handler: (chunk: TerminalChunkEvent) => void): () => void;
+  onAccountsChanged(handler: (accounts: WebAccountProfile[]) => void): () => void;
 }

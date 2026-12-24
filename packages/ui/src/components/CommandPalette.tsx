@@ -3,6 +3,7 @@ import {
   Bot,
   FolderOpen,
   Globe,
+  Layers,
   Plus,
   Search,
   Settings,
@@ -33,6 +34,8 @@ interface CommandPaletteProps {
   onPickWorkspace: () => void;
   onToggleAgentMode: () => void;
   onToggleInspector: () => void;
+  onOpenCatalog: () => void;
+  onOpenArena: () => void;
   onOpenSettings: (tab: SettingsTabId) => void;
 }
 
@@ -48,6 +51,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onPickWorkspace,
   onToggleAgentMode,
   onToggleInspector,
+  onOpenCatalog,
+  onOpenArena,
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
@@ -71,25 +76,40 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: onNewChat,
       },
       {
+        id: 'open_catalog',
+        group: 'Модели',
+        label: 'Все модели (Каталог с фильтрами и Избранным ⭐)',
+        hint: 'Ctrl+M',
+        icon: <Sparkles size={14} />,
+        run: onOpenCatalog,
+      },
+      {
+        id: 'open_arena',
+        group: 'Модели',
+        label: 'Arena Mode — Сравнить 2–3 модели одновременно',
+        icon: <Layers size={14} />,
+        run: onOpenArena,
+      },
+      {
         id: 'open_settings_keys',
         group: 'Настройки',
-        label: 'Подключить API-провайдер / Ollama',
+        label: 'Подключить API-провайдер / Local Ollama',
         icon: <Settings size={14} />,
         run: () => onOpenSettings('keys'),
       },
       {
         id: 'open_settings_agent',
         group: 'Настройки',
-        label: 'Параметры Агента, инструментов и промпта',
+        label: 'Агент, инструменты, Память и .aetherrules',
         icon: <Bot size={14} />,
         run: () => onOpenSettings('agent'),
       },
       {
-        id: 'open_settings_model',
+        id: 'open_settings_prompts',
         group: 'Настройки',
-        label: 'Параметры модели (Temperature / Max Tokens)',
+        label: 'Библиотека шаблонов промптов (/)',
         icon: <Sparkles size={14} />,
-        run: () => onOpenSettings('model'),
+        run: () => onOpenSettings('prompts'),
       },
     ];
 
@@ -175,6 +195,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onPickWorkspace,
     onToggleAgentMode,
     onToggleInspector,
+    onOpenCatalog,
+    onOpenArena,
     onOpenSettings,
   ]);
 
@@ -187,7 +209,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <Search size={15} color="var(--text-muted)" />
           <input
             autoFocus
-            placeholder="Выполнить команду, найти чат или переключить модель..."
+            placeholder="Выполнить команду, найти чат или модель..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

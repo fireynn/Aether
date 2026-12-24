@@ -12,11 +12,11 @@ export function ensureMermaidInit(): void {
     mermaid.initialize({
       startOnLoad: false,
       theme: 'dark',
-      securityLevel: 'loose',
+      securityLevel: 'strict',
       fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
     });
   } catch {
-    // ignore initialization error in restricted environments
+    // ignore
   }
 }
 
@@ -26,6 +26,17 @@ function escapeHtml(raw: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// Sanitize raw HTML tags/handlers from model output while keeping safe KaTeX/hljs/marked markup
+function sanitizeHtmlOutput(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '$1="#"');
 }
 
 function renderLatexExpressions(source: string): string {
@@ -46,16 +57,23 @@ function renderLatexExpressions(source: string): string {
     }
   });
 
-  // Inline math: $...$ or \(...\)
-  text = text.replace(/\\\((.+?)\\\)|(?<!\$)\$([^$\n]+?)\$(?!\$)/g, (_, a: string, b: string) => {
-    const expr = (a ?? b ?? '').trim();
-    if (!expr) return '';
-    try {
-      return katex.renderToString(expr, { displayMode: false, throwOnError: false });
-    } catch {
-      return `<code>${escapeHtml(expr)}</code>`;
+  // Inline math: \(...\) or $...$ (tightened so currency like "$100 and $200" is NOT turned into math!)
+  text = text.replace(
+    /\\\((.+?)\\\)|(?<![\\\w$])\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$))([^$\n]+?)(?<!\s)\$(?!\d)/g,
+    (_, a: string, b: string) => {
+      const expr = (a ?? b ?? '').trim();
+      if (!expr) return '';
+      // Require at least one math symbol/letter if matched via $...$ to avoid accidental currency spans
+      if (b && !/[\\^_={}()+\-*/<>a-zA-Z]/.test(expr)) {
+        return `$${b}$`;
+      }
+      try {
+        return katex.renderToString(expr, { displayMode: false, throwOnError: false });
+      } catch {
+        return `<code>${escapeHtml(expr)}</code>`;
+      }
     }
-  });
+  );
 
   return text.replace(/@@CODE_BLOCK_(\d+)@@/g, (_, idxStr: string) => codeBlocks[Number(idxStr)] ?? '');
 }
@@ -98,7 +116,8 @@ marked.setOptions({
 export function renderMarkdownHtml(markdown: string): string {
   if (!markdown) return '';
   const withMath = renderLatexExpressions(markdown);
-  return marked.parse(withMath, { async: false }) as string;
+  const rawHtml = marked.parse(withMath, { async: false }) as string;
+  return sanitizeHtmlOutput(rawHtml);
 }
 
 export async function hydrateMermaidBlocks(container: HTMLElement): Promise<void> {

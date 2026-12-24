@@ -20,6 +20,9 @@ targets:
       properties:
         CFBundleDisplayName: Aether
         NSLocalNetworkUsageDescription: "Aether использует локальную сеть для работы встроенного AI-шлюза (:8080), прокси (:8081) и синхронизации с вашим ПК."
+        NSCameraUsageDescription: "Aether использует камеру, чтобы фотографировать задачи и документы прямо в AI-чат."
+        NSMicrophoneUsageDescription: "Aether использует микрофон для голосового ввода промптов."
+        NSSpeechRecognitionUsageDescription: "Aether использует распознавание речи для диктовки сообщений в чат."
         NSBonjourServices:
           - _aether._tcp
           - _solver._tcp
@@ -46,6 +49,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.aether
         PRODUCT_NAME: Aether
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2"
         TARGETED_DEVICE_FAMILY: "1,2"

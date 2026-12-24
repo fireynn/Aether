@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { exec } from 'node:child_process';
-import type { ToolDefinition } from '@aether/ai-core';
+import { BrowserWindow } from 'electron';
+import type { FileRollbackSnapshot, ToolDefinition } from '@aether/ai-core';
 
 export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
   {
@@ -118,22 +119,81 @@ export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'browse_page',
+      description: 'Open a public URL in an embedded headless browser to read JS-rendered page content, title, and links.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Full http:// or https:// URL to render and inspect' },
+        },
+        required: ['url'],
+      },
+    },
+  },
 ];
 
-export const READ_ONLY_TOOLS = new Set(['list_files', 'read_file', 'search_files', 'fetch_web_page']);
+export const READ_ONLY_TOOLS = new Set([
+  'list_files',
+  'read_file',
+  'search_files',
+  'fetch_web_page',
+  'browse_page',
+]);
 
 export function getEnabledBuiltinTools(enabledMap?: Record<string, boolean>): ToolDefinition[] {
   if (!enabledMap) return BUILTIN_AGENT_TOOLS;
   return BUILTIN_AGENT_TOOLS.filter((t) => enabledMap[t.function.name] !== false);
 }
 
-function resolveSafePath(workspaceRoot: string, rel: string): string {
+export function resolveSafePath(workspaceRoot: string, rel: string): string {
   const root = path.resolve(workspaceRoot);
   const full = path.resolve(root, rel || '.');
   if (full !== root && !full.startsWith(root + path.sep)) {
     throw new Error(`Доступ за пределы workspace запрещён: ${rel}`);
   }
   return full;
+}
+
+export function captureRollbackSnapshot(
+  toolName: string,
+  args: Record<string, unknown>,
+  workspaceRoot: string
+): FileRollbackSnapshot | undefined {
+  if (!workspaceRoot || !['write_file', 'edit_file', 'delete_file'].includes(toolName)) {
+    return undefined;
+  }
+  const rel = String(args.relativePath || '').trim();
+  if (!rel) return undefined;
+  try {
+    const full = resolveSafePath(workspaceRoot, rel);
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      const prev = fs.readFileSync(full, 'utf8');
+      if (prev.length <= 250_000) {
+        return { relativePath: rel, existed: true, previousContent: prev };
+      }
+      return undefined;
+    }
+    return { relativePath: rel, existed: false, previousContent: '' };
+  } catch {
+    return undefined;
+  }
+}
+
+export function applyRollbackSnapshot(workspaceRoot: string, snap: FileRollbackSnapshot): string {
+  if (!workspaceRoot) throw new Error('Не выбрана рабочая папка');
+  const full = resolveSafePath(workspaceRoot, snap.relativePath);
+  if (snap.existed) {
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, snap.previousContent, 'utf8');
+    return `Восстановлен файл: ${snap.relativePath}`;
+  }
+  if (fs.existsSync(full)) {
+    fs.unlinkSync(full);
+  }
+  return `Удалён созданный файл: ${snap.relativePath}`;
 }
 
 export function buildDiffPreview(toolName: string, args: Record<string, unknown>, workspaceRoot: string): string | undefined {
@@ -160,8 +220,8 @@ export function buildDiffPreview(toolName: string, args: Record<string, unknown>
     if (toolName === 'run_command') {
       return `$ ${String(args.command || '')}\n(cwd: ${workspaceRoot || 'home'})`;
     }
-    if (toolName === 'fetch_web_page') {
-      return `GET ${String(args.url || '')}`;
+    if (toolName === 'fetch_web_page' || toolName === 'browse_page') {
+      return `OPEN ${String(args.url || '')}`;
     }
   } catch {
     return undefined;
@@ -182,6 +242,60 @@ function htmlToPlainText(html: string): string {
     .trim();
 }
 
+async function runHeadlessBrowse(rawUrl: string): Promise<string> {
+  if (!/^https?:\/\//i.test(rawUrl)) {
+    throw new Error('URL должен начинаться с http:// или https://');
+  }
+
+  const win = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  try {
+    await Promise.race([
+      win.loadURL(rawUrl),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout loading page (20s)')), 20_000)),
+    ]);
+    await new Promise((r) => setTimeout(r, 900));
+
+    const result = (await win.webContents.executeJavaScript(`(() => {
+      const title = document.title || '';
+      const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+      const lower = text.toLowerCase();
+      const hasCaptcha = Boolean(
+        document.querySelector('iframe[src*="turnstile"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"]') ||
+        lower.includes('verify you are human')
+      );
+      if (hasCaptcha) return { blocked: true, title, text: '', links: [] };
+      const links = Array.from(document.querySelectorAll('a[href]'))
+        .slice(0, 15)
+        .map(a => ({ text: (a.innerText || '').trim().slice(0, 60), href: a.href }))
+        .filter(x => x.text && x.href.startsWith('http'));
+      return { blocked: false, title, text: text.slice(0, 20000), links };
+    })()`)) as {
+      blocked: boolean;
+      title: string;
+      text: string;
+      links: Array<{ text: string; href: string }>;
+    };
+
+    if (result.blocked) {
+      return `Страница защищена антибот-проверкой (CAPTCHA): ${rawUrl}. Агент не обходит проверки безопасности.`;
+    }
+
+    const linkLines = result.links.map((l) => `- ${l.text}: ${l.href}`).join('\n');
+    return `Title: ${result.title}\nURL: ${rawUrl}\n\n${result.text}${linkLines ? `\n\nLinks:\n${linkLines}` : ''}`;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
 export async function executeBuiltinTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -197,7 +311,7 @@ export async function executeBuiltinTool(
     try {
       const res = await fetch(rawUrl, {
         signal: ctrl.signal,
-        headers: { 'User-Agent': 'Aether-Agent/1.4' },
+        headers: { 'User-Agent': 'Aether-Agent/2.0' },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const ctype = res.headers.get('content-type') || '';
@@ -207,6 +321,10 @@ export async function executeBuiltinTool(
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  if (toolName === 'browse_page') {
+    return await runHeadlessBrowse(String(args.url || '').trim());
   }
 
   if (!workspaceRoot) {

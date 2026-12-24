@@ -1,5 +1,6 @@
 import {
   DEFAULT_APP_PREFERENCES,
+  SYSTEM_PROMPT_PRESETS,
   type AIModelInfo,
   type AppPreferences,
   type ChatMessageRecord,
@@ -192,6 +193,14 @@ export function createWebBridge(): AetherBridge {
       }
     },
 
+    async deleteMessagesFrom(conversationId: string, createdAt: number): Promise<void> {
+      const msgs = loadMessages(conversationId);
+      saveMessages(
+        conversationId,
+        msgs.filter((m) => m.createdAt < createdAt)
+      );
+    },
+
     async addManualMessage(message): Promise<ChatMessageRecord> {
       const record: ChatMessageRecord = {
         ...message,
@@ -260,6 +269,15 @@ export function createWebBridge(): AetherBridge {
       }));
 
       const conv = convIdx !== -1 ? allConvs[convIdx] : undefined;
+      const prefs = await this.getPreferences();
+      const baseSys = conv?.systemPrompt?.trim()
+        ? conv.systemPrompt.trim()
+        : prefs.systemPromptPreset === 'custom'
+          ? prefs.customSystemPrompt.trim()
+          : SYSTEM_PROMPT_PRESETS[prefs.systemPromptPreset]?.prompt || '';
+      const resolvedSystemPrompt = [baseSys, prefs.userMemory?.trim() ? `[Память]\n${prefs.userMemory.trim()}` : '']
+        .filter(Boolean)
+        .join('\n\n');
 
       void (async () => {
         let accContent = '';
@@ -274,7 +292,9 @@ export function createWebBridge(): AetherBridge {
             body: JSON.stringify({
               provider: params.provider,
               model: params.model,
-              systemPrompt: conv?.systemPrompt || '',
+              systemPrompt: resolvedSystemPrompt,
+              temperature: prefs.temperature,
+              maxTokens: prefs.maxTokens,
               messages: wireMessages,
               text: params.content,
               image: params.images[0]?.base64,
@@ -425,6 +445,9 @@ export function createWebBridge(): AetherBridge {
     },
 
     async resolveToolApproval(): Promise<void> {},
+    async rollbackFile() {
+      return { ok: false, message: 'Откат доступен в десктоп-версии Aether.' };
+    },
     async pickWorkspaceFolder(): Promise<null> {
       return null;
     },
@@ -439,6 +462,42 @@ export function createWebBridge(): AetherBridge {
     },
     async runTerminalCommand() {
       return { exitCode: 1, stdout: '', stderr: 'Терминал доступен в десктоп-версии Aether.', durationMs: 0 };
+    },
+    async spawnTerminalCommand() {
+      return { started: false };
+    },
+    async killTerminalCommand() {},
+    async runArenaCompare(prompt, targets) {
+      return await Promise.all(
+        targets.map(async (t) => {
+          const t0 = Date.now();
+          try {
+            const res = await fetch('/solve', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders() },
+              body: JSON.stringify({ provider: t.provider, model: t.model, text: prompt }),
+            });
+            const txt = await res.text();
+            return {
+              label: t.label,
+              provider: t.provider,
+              model: t.model,
+              content: res.ok ? txt : '',
+              durationMs: Date.now() - t0,
+              error: res.ok ? undefined : txt,
+            };
+          } catch (err) {
+            return {
+              label: t.label,
+              provider: t.provider,
+              model: t.model,
+              content: '',
+              durationMs: Date.now() - t0,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })
+      );
     },
 
     async getPhoneStatus() {
@@ -480,6 +539,9 @@ export function createWebBridge(): AetherBridge {
       return this.listWebAccounts();
     },
     async openAccountWindow() {},
+    async refreshAccountModels() {
+      return this.listWebAccounts();
+    },
     async clearAccountSession() {
       return this.listWebAccounts();
     },
@@ -548,6 +610,12 @@ export function createWebBridge(): AetherBridge {
       return () => {};
     },
     onPhoneStatusChange() {
+      return () => {};
+    },
+    onTerminalChunk() {
+      return () => {};
+    },
+    onAccountsChanged() {
       return () => {};
     },
   };

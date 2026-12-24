@@ -45,6 +45,37 @@ struct MobileChatPreferences: Codable {
     var customSystemPrompt: String = ""
     var hapticsEnabled: Bool = true
     var autoScroll: Bool = true
+    var favoriteModels: [String] = []
+    var oledTheme: Bool = false
+    var fontSize: String = "md"
+    var autoSpeak: Bool = false
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case temperature
+        case defaultPersonaId
+        case customSystemPrompt
+        case hapticsEnabled
+        case autoScroll
+        case favoriteModels
+        case oledTheme
+        case fontSize
+        case autoSpeak
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0.4
+        defaultPersonaId = try c.decodeIfPresent(String.self, forKey: .defaultPersonaId) ?? "universal"
+        customSystemPrompt = try c.decodeIfPresent(String.self, forKey: .customSystemPrompt) ?? ""
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
+        autoScroll = try c.decodeIfPresent(Bool.self, forKey: .autoScroll) ?? true
+        favoriteModels = try c.decodeIfPresent([String].self, forKey: .favoriteModels) ?? []
+        oledTheme = try c.decodeIfPresent(Bool.self, forKey: .oledTheme) ?? false
+        fontSize = try c.decodeIfPresent(String.self, forKey: .fontSize) ?? "md"
+        autoSpeak = try c.decodeIfPresent(Bool.self, forKey: .autoSpeak) ?? false
+    }
 }
 
 struct MobileChatMessage: Codable, Identifiable {
@@ -78,6 +109,8 @@ final class MobileChatStore: ObservableObject {
     @Published var preferences: MobileChatPreferences = MobileChatPreferences()
     @Published var liveModelsByProvider: [AetherProvider: [AetherModelInfo]] = [:]
     @Published var isLoadingModels: Bool = false
+
+    var onAssistantCompleted: ((String, String) -> Void)?
 
     private var streamTask: Task<Void, Never>?
 
@@ -133,6 +166,46 @@ final class MobileChatStore: ObservableObject {
                 self?.isLoadingModels = false
             }
         }
+    }
+
+    func refreshAllModels(router: ProviderRouter) {
+        let ready = readyProviders(using: router)
+        guard !ready.isEmpty else { return }
+        isLoadingModels = true
+        Task { [weak self] in
+            var updates: [AetherProvider: [AetherModelInfo]] = [:]
+            for provider in ready {
+                let res = await router.fetchModels(for: provider)
+                if !res.models.isEmpty {
+                    updates[provider] = res.models
+                }
+            }
+            DispatchQueue.main.async {
+                for (p, list) in updates {
+                    self?.liveModelsByProvider[p] = list
+                }
+                self?.isLoadingModels = false
+            }
+        }
+    }
+
+    func favoriteKey(provider: String, model: String) -> String {
+        "\(provider)::\(model)"
+    }
+
+    func isFavorite(provider: String, model: String) -> Bool {
+        preferences.favoriteModels.contains(favoriteKey(provider: provider, model: model))
+    }
+
+    func toggleFavorite(provider: String, model: String) {
+        let key = favoriteKey(provider: provider, model: model)
+        if let idx = preferences.favoriteModels.firstIndex(of: key) {
+            preferences.favoriteModels.remove(at: idx)
+        } else {
+            preferences.favoriteModels.insert(key, at: 0)
+        }
+        savePreferences()
+        haptic(.light)
     }
 
     func syncDefaultSelection(router: ProviderRouter) {
@@ -310,6 +383,7 @@ final class MobileChatStore: ObservableObject {
         let temp = preferences.temperature
         streamTask = Task { [weak self] in
             guard let self = self else { return }
+            var finalText = ""
             do {
                 _ = try await router.streamCompletion(
                     providerRaw: providerRaw,
@@ -342,9 +416,16 @@ final class MobileChatStore: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
+                if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                   let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
+                    finalText = self.conversations[cIdx].messages[mIdx].content
+                }
                 self.isStreaming = false
                 self.saveConversations()
                 self.haptic(.soft)
+                if self.preferences.autoSpeak && !finalText.isEmpty && !finalText.hasPrefix("Ошибка:") {
+                    self.onAssistantCompleted?(assistantId, finalText)
+                }
             }
         }
     }
@@ -380,6 +461,125 @@ final class MobileChatStore: ObservableObject {
             lines.append("\(author)\n\n\(m.content)\n\n---\n")
         }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: - True 2-Way LAN Sync (PC <-> iPhone)
+
+    func exportForLanSync() -> (conversations: [[String: Any]], messages: [[String: Any]]) {
+        var convOut: [[String: Any]] = []
+        var msgOut: [[String: Any]] = []
+
+        for conv in conversations {
+            convOut.append([
+                "id": conv.id,
+                "title": conv.title,
+                "pinned": conv.pinned,
+                "provider": conv.provider,
+                "model": conv.model,
+                "createdAt": conv.createdAt,
+                "updatedAt": conv.updatedAt
+            ])
+            for m in conv.messages {
+                var dict: [String: Any] = [
+                    "id": m.id,
+                    "conversationId": conv.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "createdAt": m.createdAt
+                ]
+                if let r = m.reasoning, !r.isEmpty { dict["reasoning"] = r }
+                if let p = m.provider, !p.isEmpty { dict["provider"] = p }
+                if let model = m.model, !model.isEmpty { dict["model"] = model }
+                msgOut.append(dict)
+            }
+        }
+        return (convOut, msgOut)
+    }
+
+    func importFromLanSync(conversations rawConvs: [[String: Any]], messages rawMsgs: [[String: Any]]) {
+        var msgsByConv: [String: [MobileChatMessage]] = [:]
+        for item in rawMsgs {
+            guard let id = item["id"] as? String,
+                  let convId = item["conversationId"] as? String,
+                  let role = item["role"] as? String else { continue }
+            let content = (item["content"] as? String) ?? ""
+            let createdAt = Self.parseInt64(item["createdAt"]) ?? nowMs()
+            let msg = MobileChatMessage(
+                id: id,
+                role: role,
+                content: content,
+                reasoning: item["reasoning"] as? String,
+                provider: item["provider"] as? String,
+                model: item["model"] as? String,
+                imageBase64: nil,
+                imageMimeType: nil,
+                createdAt: createdAt
+            )
+            msgsByConv[convId, default: []].append(msg)
+        }
+
+        var changed = false
+        for item in rawConvs {
+            guard let id = item["id"] as? String, !id.isEmpty else { continue }
+            let title = (item["title"] as? String) ?? "Чат с ПК"
+            let pinned = (item["pinned"] as? Bool) ?? false
+            let rawProvider = (item["provider"] as? String) ?? "auto"
+            let provider = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
+            let model = rawProvider.hasPrefix("account:") ? "" : ((item["model"] as? String) ?? "")
+            let createdAt = Self.parseInt64(item["createdAt"]) ?? nowMs()
+            let updatedAt = Self.parseInt64(item["updatedAt"]) ?? createdAt
+            let incomingMsgs = (msgsByConv[id] ?? []).sorted { $0.createdAt < $1.createdAt }
+
+            if let idx = conversations.firstIndex(where: { $0.id == id }) {
+                let existingIds = Set(conversations[idx].messages.map(\.id))
+                var added = false
+                for m in incomingMsgs where !existingIds.contains(m.id) {
+                    conversations[idx].messages.append(m)
+                    added = true
+                }
+                if added {
+                    conversations[idx].messages.sort { $0.createdAt < $1.createdAt }
+                    changed = true
+                }
+                if updatedAt > conversations[idx].updatedAt {
+                    conversations[idx].updatedAt = updatedAt
+                    if !title.isEmpty && title != "Новый чат" {
+                        conversations[idx].title = title
+                    }
+                    changed = true
+                }
+            } else {
+                let newConv = MobileConversation(
+                    id: id,
+                    title: title,
+                    pinned: pinned,
+                    provider: provider,
+                    model: model,
+                    personaId: preferences.defaultPersonaId,
+                    messages: incomingMsgs,
+                    createdAt: createdAt,
+                    updatedAt: updatedAt
+                )
+                conversations.append(newConv)
+                changed = true
+            }
+        }
+
+        if changed {
+            conversations.sort { $0.updatedAt > $1.updatedAt }
+            if activeConversationId == nil {
+                activeConversationId = sortedConversations.first?.id
+            }
+            saveConversations()
+        }
+    }
+
+    private static func parseInt64(_ val: Any?) -> Int64? {
+        if let n = val as? Int64 { return n }
+        if let n = val as? Int { return Int64(n) }
+        if let n = val as? Double { return Int64(n) }
+        if let n = val as? NSNumber { return n.int64Value }
+        return nil
     }
 
     func savePreferences() {

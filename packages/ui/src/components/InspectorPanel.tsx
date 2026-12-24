@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -6,7 +6,9 @@ import {
   Play,
   Plus,
   Sparkles,
+  Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { AppPreferences, ToolCallRecord } from '@aether/ai-core';
@@ -16,9 +18,10 @@ import type { McpServerStatus } from '../desktopTypes.js';
 interface TerminalEntry {
   id: string;
   command: string;
-  exitCode: number;
+  running: boolean;
+  exitCode?: number;
   output: string;
-  durationMs: number;
+  durationMs?: number;
 }
 
 const TOOL_ITEMS: Array<{ id: string; label: string }> = [
@@ -30,6 +33,7 @@ const TOOL_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'delete_file', label: 'delete_file' },
   { id: 'run_command', label: 'run_command' },
   { id: 'fetch_web_page', label: 'fetch_web_page' },
+  { id: 'browse_page', label: 'browse_page' },
 ];
 
 interface InspectorPanelProps {
@@ -82,34 +86,76 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClose,
 }) => {
   const [cmdInput, setCmdInput] = useState('');
-  const [runningCmd, setRunningCmd] = useState(false);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [termLogs, setTermLogs] = useState<TerminalEntry[]>([]);
+  const [cmdHistory, setCmdHistory] = useState<string[]>([]);
+  const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [savedFlag, setSavedFlag] = useState(false);
+  const termEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const off = bridge.onTerminalChunk((chunk) => {
+      setTermLogs((prev) =>
+        prev.map((entry) => {
+          if (entry.id !== chunk.runId) return entry;
+          if (chunk.stream === 'done') {
+            return {
+              ...entry,
+              running: false,
+              exitCode: chunk.exitCode ?? 0,
+              durationMs: chunk.durationMs ?? 0,
+              output: entry.output || '(вывод пуст)',
+            };
+          }
+          return { ...entry, output: entry.output + (chunk.data || '') };
+        })
+      );
+      if (chunk.stream === 'done') {
+        setActiveRunId((cur) => (cur === chunk.runId ? null : cur));
+      }
+    });
+    return off;
+  }, [bridge]);
+
+  useEffect(() => {
+    termEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [termLogs]);
 
   const runCmd = async () => {
     const clean = cmdInput.trim();
-    if (!clean || runningCmd) return;
-    setRunningCmd(true);
+    if (!clean || activeRunId) return;
+    const runId = `term_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setCmdHistory((prev) => [clean, ...prev.filter((c) => c !== clean)].slice(0, 50));
+    setHistoryIdx(-1);
     setCmdInput('');
-    try {
-      const res = await bridge.runTerminalCommand(workspacePath, clean);
-      const output = [res.stdout, res.stderr].filter(Boolean).join('\n').trim() || '(вывод пуст)';
-      setTermLogs((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          command: clean,
-          exitCode: res.exitCode,
-          output,
-          durationMs: res.durationMs,
-        },
-      ]);
-    } finally {
-      setRunningCmd(false);
+    setActiveRunId(runId);
+
+    setTermLogs((prev) => [
+      ...prev,
+      { id: runId, command: clean, running: true, output: '' },
+    ]);
+
+    const res = await bridge.spawnTerminalCommand(runId, workspacePath, clean);
+    if (!res.started) {
+      // Fallback if running in non-streaming mode
+      const fallback = await bridge.runTerminalCommand(workspacePath, clean);
+      setTermLogs((prev) =>
+        prev.map((e) =>
+          e.id === runId
+            ? {
+                ...e,
+                running: false,
+                exitCode: fallback.exitCode,
+                durationMs: fallback.durationMs,
+                output: [fallback.stdout, fallback.stderr].filter(Boolean).join('\n').trim() || '(вывод пуст)',
+              }
+            : e
+        )
+      );
+      setActiveRunId(null);
     }
   };
 
-  // Build crisp monochrome sparkline polyline points from tool latencies
   const sparkPoints = useMemo(() => {
     const slots = 28;
     const values = new Array<number>(slots).fill(2);
@@ -140,27 +186,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     <aside className="inspector-panel">
       <div className="inspector-header">
         <div className="inspector-tabs">
-          <button
-            type="button"
-            className={activeTab === 'inspector' ? 'active' : ''}
-            onClick={() => onTabChange('inspector')}
-          >
+          <button type="button" className={activeTab === 'inspector' ? 'active' : ''} onClick={() => onTabChange('inspector')}>
             <Bot size={12} />
             Инспектор
           </button>
-          <button
-            type="button"
-            className={activeTab === 'code' ? 'active' : ''}
-            onClick={() => onTabChange('code')}
-          >
+          <button type="button" className={activeTab === 'code' ? 'active' : ''} onClick={() => onTabChange('code')}>
             <FileCode size={12} />
             Код
           </button>
-          <button
-            type="button"
-            className={activeTab === 'terminal' ? 'active' : ''}
-            onClick={() => onTabChange('terminal')}
-          >
+          <button type="button" className={activeTab === 'terminal' ? 'active' : ''} onClick={() => onTabChange('terminal')}>
             <Terminal size={12} />
             Терминал
           </button>
@@ -229,12 +263,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="sparkline-box">
               <svg viewBox="0 0 260 38" preserveAspectRatio="none" className="sparkline-svg">
                 <line x1="0" y1="34" x2="260" y2="34" stroke="rgba(255,255,255,0.1)" strokeWidth="1" />
-                <polyline
-                  fill="none"
-                  stroke="#d4d4d8"
-                  strokeWidth="1.5"
-                  points={sparkPoints}
-                />
+                <polyline fill="none" stroke="#d4d4d8" strokeWidth="1.5" points={sparkPoints} />
               </svg>
             </div>
           </div>
@@ -317,25 +346,42 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       {activeTab === 'terminal' && (
         <div className="inspector-body">
+          <div className="editor-bar">
+            <span className="editor-path" title={workspacePath || 'Home'}>
+              CWD: {workspacePath || 'Домашняя папка'}
+            </span>
+            {termLogs.length > 0 && (
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Очистить терминал"
+                onClick={() => setTermLogs([])}
+              >
+                <Trash2 size={12} />
+              </button>
+            )}
+          </div>
+
           <div className="term-output">
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
-              CWD: <code>{workspacePath || 'Домашняя папка'}</code>
-            </div>
             {termLogs.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Запустите команду (например: <code>git status</code>, <code>npm run build</code>).
+                Живой терминал с потоковым выводом и историей по стрелкам ↑/↓.
               </div>
             ) : (
               termLogs.map((entry) => (
                 <div key={entry.id} className="term-block">
                   <div className="term-cmd-line">
                     <span>$ {entry.command}</span>
-                    <span className={`mini-chip ${entry.exitCode === 0 ? 'green' : 'red'}`}>
-                      exit {entry.exitCode} · {entry.durationMs}ms
-                    </span>
+                    {entry.running ? (
+                      <span className="mini-chip">Выполняется...</span>
+                    ) : (
+                      <span className={`mini-chip ${entry.exitCode === 0 ? 'green' : 'red'}`}>
+                        exit {entry.exitCode ?? 0} · {entry.durationMs ?? 0}ms
+                      </span>
+                    )}
                   </div>
-                  <pre className="term-pre">{entry.output}</pre>
-                  {entry.exitCode !== 0 && (
+                  <pre className="term-pre">{entry.output || (entry.running ? '...' : '(пусто)')}</pre>
+                  {!entry.running && entry.exitCode !== 0 && (
                     <button
                       type="button"
                       className="btn-ghost"
@@ -349,30 +395,61 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
               ))
             )}
+            <div ref={termEndRef} />
           </div>
+
           <div className="term-input-row">
             <span className="mono" style={{ color: 'var(--text-secondary)' }}>$</span>
             <input
-              placeholder="Команда + Enter..."
+              placeholder="Команда (↑/↓ история)..."
               value={cmdInput}
-              disabled={runningCmd}
+              disabled={Boolean(activeRunId)}
               onChange={(e) => setCmdInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   void runCmd();
+                } else if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
+                  e.preventDefault();
+                  const next = Math.min(cmdHistory.length - 1, historyIdx + 1);
+                  setHistoryIdx(next);
+                  setCmdInput(cmdHistory[next]);
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  const next = historyIdx - 1;
+                  if (next < 0) {
+                    setHistoryIdx(-1);
+                    setCmdInput('');
+                  } else {
+                    setHistoryIdx(next);
+                    setCmdInput(cmdHistory[next]);
+                  }
                 }
               }}
             />
-            <button
-              type="button"
-              className="btn-primary"
-              style={{ padding: '5px 9px', fontSize: 11 }}
-              disabled={runningCmd}
-              onClick={() => void runCmd()}
-            >
-              <Play size={11} />
-            </button>
+            {activeRunId ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ padding: '5px 8px', color: 'var(--red)', borderColor: 'rgba(239,68,68,0.4)' }}
+                title="Остановить процесс"
+                onClick={() => {
+                  void bridge.killTerminalCommand(activeRunId);
+                  setActiveRunId(null);
+                }}
+              >
+                <Square size={11} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ padding: '5px 9px', fontSize: 11 }}
+                onClick={() => void runCmd()}
+              >
+                <Play size={11} />
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DEFAULT_APP_PREFERENCES,
   runChatCompletion,
@@ -17,6 +19,7 @@ import type { AccountSessionManager } from '../accountRunner';
 import type { McpManager } from './mcpClient';
 import {
   buildDiffPreview,
+  captureRollbackSnapshot,
   executeBuiltinTool,
   getEnabledBuiltinTools,
   READ_ONLY_TOOLS,
@@ -73,6 +76,24 @@ function parseAccountToolCalls(text: string): ParsedAccountToolCall[] {
   return out;
 }
 
+function readWorkspaceRules(workspaceRoot: string): string {
+  if (!workspaceRoot) return '';
+  for (const name of ['.aetherrules', 'AGENTS.md', '.cursorrules']) {
+    try {
+      const p = path.join(workspaceRoot, name);
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        const raw = fs.readFileSync(p, 'utf8').trim();
+        if (raw) {
+          return `[Правила проекта из ${name}]\n${raw.slice(0, 8000)}`;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
 function buildAccountAgentPreamble(tools: ToolDefinition[], workspaceRoot: string, baseSystem: string): string {
   const toolSpec = tools
     .map((t) => `- ${t.function.name}: ${t.function.description} | params: ${JSON.stringify(t.function.parameters)}`)
@@ -81,11 +102,11 @@ function buildAccountAgentPreamble(tools: ToolDefinition[], workspaceRoot: strin
   return [
     baseSystem,
     `[AETHER AUTONOMOUS AGENT MODE]`,
-    `Рабочая папка: ${workspaceRoot || '(не выбрана — используй fetch_web_page или MCP)'}`,
+    `Рабочая папка: ${workspaceRoot || '(не выбрана — доступны browse_page, fetch_web_page и MCP)'}`,
     `Доступные инструменты:\n${toolSpec}`,
     `Если нужно вызвать инструмент, верни блок строго в формате:`,
     '```aether_tool\n{"name":"read_file","arguments":{"relativePath":"package.json"}}\n```',
-    `Можно вызвать несколько блоков подряд. После получения результата [TOOL_RESULT] продолжи задачу. Когда задача полностью выполнена, дай финальный чистый ответ БЕЗ блоков aether_tool.`,
+    `Можно вызвать несколько блоков подряд. После получения результата [TOOL_RESULT] продолжи задачу и проверь результат. Когда задача полностью выполнена, дай финальный чистый ответ БЕЗ блоков aether_tool.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -107,7 +128,14 @@ export class AgentRunner {
 
   getPreferences(): AppPreferences {
     const raw = this.db.getSetting('app.preferences');
-    if (!raw) return { ...DEFAULT_APP_PREFERENCES, enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools } };
+    if (!raw) {
+      return {
+        ...DEFAULT_APP_PREFERENCES,
+        enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools },
+        favoriteModels: [...DEFAULT_APP_PREFERENCES.favoriteModels],
+        promptTemplates: [...DEFAULT_APP_PREFERENCES.promptTemplates],
+      };
+    }
     try {
       const parsed = JSON.parse(raw) as Partial<AppPreferences>;
       return {
@@ -117,18 +145,35 @@ export class AgentRunner {
           ...DEFAULT_APP_PREFERENCES.enabledTools,
           ...(parsed.enabledTools || {}),
         },
+        favoriteModels: Array.isArray(parsed.favoriteModels) ? parsed.favoriteModels : [],
+        promptTemplates: Array.isArray(parsed.promptTemplates)
+          ? parsed.promptTemplates
+          : [...DEFAULT_APP_PREFERENCES.promptTemplates],
       };
     } catch {
-      return { ...DEFAULT_APP_PREFERENCES, enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools } };
+      return {
+        ...DEFAULT_APP_PREFERENCES,
+        enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools },
+      };
     }
   }
 
-  private resolveSystemPrompt(convPrompt: string, prefs: AppPreferences): string {
-    if (convPrompt.trim()) return convPrompt.trim();
-    if (prefs.systemPromptPreset === 'custom') {
-      return prefs.customSystemPrompt.trim();
+  private resolveSystemPrompt(convPrompt: string, prefs: AppPreferences, workspaceRoot: string): string {
+    const base = convPrompt.trim()
+      ? convPrompt.trim()
+      : prefs.systemPromptPreset === 'custom'
+        ? prefs.customSystemPrompt.trim()
+        : SYSTEM_PROMPT_PRESETS[prefs.systemPromptPreset]?.prompt || '';
+
+    const parts = [base];
+    if (prefs.userMemory?.trim()) {
+      parts.push(`[Память о пользователе]\n${prefs.userMemory.trim()}`);
     }
-    return SYSTEM_PROMPT_PRESETS[prefs.systemPromptPreset]?.prompt || '';
+    const rules = readWorkspaceRules(workspaceRoot);
+    if (rules) {
+      parts.push(rules);
+    }
+    return parts.filter(Boolean).join('\n\n');
   }
 
   abort(conversationId: string): void {
@@ -198,7 +243,7 @@ export class AgentRunner {
       conversationId: params.conversationId,
       assistantMessageId: assistantMsg.id,
       history,
-      systemPrompt: this.resolveSystemPrompt(conv?.systemPrompt || '', prefs),
+      systemPrompt: this.resolveSystemPrompt(conv?.systemPrompt || '', prefs, workspaceRoot),
       provider: params.provider,
       model: params.model,
       agentMode: params.agentMode,
@@ -279,6 +324,12 @@ export class AgentRunner {
       return 'User rejected this tool call.';
     }
 
+    // Capture file snapshot BEFORE destructive/write operations for 1-click Rollback
+    const rollbackSnap = captureRollbackSnapshot(name, parsedArgs, workspaceRoot);
+    if (rollbackSnap) {
+      record.rollback = rollbackSnap;
+    }
+
     record.status = 'running';
     this.emitStream({
       conversationId,
@@ -343,7 +394,6 @@ export class AgentRunner {
     ];
 
     try {
-      // Account / Subscription mode (supports BOTH normal chat AND Autonomous Agent Mode!)
       if (ctx.provider.startsWith('account:')) {
         const accId = ctx.provider.slice('account:'.length);
         const profile = this.db.listWebAccounts().find((a) => a.id === accId);
@@ -370,6 +420,7 @@ export class AgentRunner {
             prompt: currentPrompt,
             images: currentImages,
             skipContextHandoff: step > 0,
+            startFreshChat: ctx.prefs.accountNewChatMode,
             signal: ctx.signal,
             callbacks: {
               onMeta: (p, m) => {
@@ -473,7 +524,7 @@ export class AgentRunner {
           const agentPrompt = ctx.agentMode
             ? [
                 ctx.systemPrompt,
-                `Ты работаешь в режиме Aether Autonomous Agent Mode (лимит шагов: ${maxSteps}). Рабочая папка: ${ctx.workspaceRoot || '(не выбрана)'}. Планируй шаги, используй доступные инструменты и MCP, проверяй результат и давай точный структурированный итог.`,
+                `Ты работаешь в режиме Aether Autonomous Agent Mode (лимит шагов: ${maxSteps}). Рабочая папка: ${ctx.workspaceRoot || '(не выбрана)'}. Сначала кратко набросай план шагов, затем используй доступные инструменты и MCP, проверяй результат тестами/сборкой и дай точный структурированный итог.`,
               ]
                 .filter(Boolean)
                 .join('\n\n')
@@ -632,6 +683,7 @@ export class AgentRunner {
       systemPrompt: string;
       provider: SelectableProvider;
       model: string;
+      prefs: AppPreferences;
       signal: AbortSignal;
     },
     cbs: {
@@ -657,6 +709,7 @@ export class AgentRunner {
         provider: ctx.provider,
         model: ctx.model,
         systemPrompt: ctx.systemPrompt,
+        temperature: ctx.prefs.temperature,
         messages: wireMessages,
       }),
       signal: ctx.signal,

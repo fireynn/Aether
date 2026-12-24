@@ -3,14 +3,33 @@ import SwiftUI
 import UIKit
 import WebKit
 
-private enum AetherPalette {
-    static let chrome = Color(red: 0.035, green: 0.035, blue: 0.043)
-    static let root = Color(red: 0.047, green: 0.047, blue: 0.059)
-    static let panel = Color(red: 0.078, green: 0.078, blue: 0.094)
-    static let elevated = Color(red: 0.110, green: 0.110, blue: 0.133)
-    static let border = Color.white.opacity(0.09)
-    static let borderStrong = Color.white.opacity(0.18)
-    static let muted = Color(red: 0.54, green: 0.54, blue: 0.60)
+private struct AetherTheme {
+    let oled: Bool
+
+    var chrome: Color { oled ? .black : Color(red: 0.035, green: 0.035, blue: 0.043) }
+    var root: Color { oled ? .black : Color(red: 0.047, green: 0.047, blue: 0.059) }
+    var panel: Color { oled ? Color(red: 0.035, green: 0.035, blue: 0.042) : Color(red: 0.078, green: 0.078, blue: 0.094) }
+    var elevated: Color { oled ? Color(red: 0.075, green: 0.075, blue: 0.09) : Color(red: 0.110, green: 0.110, blue: 0.133) }
+    var codeBg: Color { oled ? Color(red: 0.02, green: 0.02, blue: 0.026) : Color(red: 0.043, green: 0.043, blue: 0.055) }
+    var border: Color { Color.white.opacity(oled ? 0.12 : 0.09) }
+    var borderStrong: Color { Color.white.opacity(oled ? 0.22 : 0.18) }
+    var muted: Color { Color(red: 0.56, green: 0.56, blue: 0.62) }
+
+    static func bodyFont(for sizeKey: String) -> Font {
+        switch sizeKey {
+        case "sm": return .system(size: 14)
+        case "lg": return .system(size: 18)
+        default: return .system(size: 16)
+        }
+    }
+
+    static func codeFont(for sizeKey: String) -> Font {
+        switch sizeKey {
+        case "sm": return .system(size: 11.5, design: .monospaced)
+        case "lg": return .system(size: 14.5, design: .monospaced)
+        default: return .system(size: 13, design: .monospaced)
+        }
+    }
 }
 
 @main
@@ -44,7 +63,7 @@ struct AetherRootView: View {
                 }
                 .tag(0)
 
-                MobileWebChatsTabView()
+                MobileWebChatsTabView(oledTheme: chatStore.preferences.oledTheme)
                     .tabItem {
                         Label("Аккаунты", systemImage: "globe")
                     }
@@ -69,6 +88,7 @@ struct AetherRootView: View {
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            gateway.chatStore = chatStore
             gateway.requestLocalNetworkAccess()
             gateway.start()
             chatStore.syncDefaultSelection(router: gateway.router)
@@ -82,6 +102,7 @@ struct AetherRootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 UIApplication.shared.isIdleTimerDisabled = true
+                gateway.chatStore = chatStore
                 gateway.refreshIPs()
                 if !gateway.isRunning {
                     gateway.requestLocalNetworkAccess()
@@ -123,7 +144,7 @@ struct OLEDPocketOverlay: View {
     }
 }
 
-// MARK: - TAB 1 (MAIN SCREEN): Flagship Chatbot with Multi-Chat, Available Models & PhotosPicker
+// MARK: - TAB 1 (MAIN SCREEN): Flagship Chatbot v2.0
 
 struct MobileChatTabView: View {
     @ObservedObject var gateway: LocalGatewayServer
@@ -131,10 +152,12 @@ struct MobileChatTabView: View {
     let onOpenSettingsTab: () -> Void
     let onOpenAccountsTab: () -> Void
 
+    @StateObject private var voice = MobileVoiceManager()
     @State private var inputText = ""
     @State private var showChatsSheet = false
     @State private var showModelSheet = false
     @State private var showKeysSheet = false
+    @State private var showCameraPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingImageData: Data?
 
@@ -145,6 +168,10 @@ struct MobileChatTabView: View {
         ("Сделай краткий итог", "text.alignleft", "Сделай чёткий структурированный конспект по тексту: ")
     ]
 
+    private var theme: AetherTheme {
+        AetherTheme(oled: chatStore.preferences.oledTheme)
+    }
+
     var body: some View {
         let conv = chatStore.activeConversation
         let ready = chatStore.readyProviders(using: gateway.router)
@@ -152,7 +179,7 @@ struct MobileChatTabView: View {
         VStack(spacing: 0) {
             topHeaderBar(conv: conv, ready: ready)
 
-            Divider().background(AetherPalette.border)
+            Divider().background(theme.border)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -162,8 +189,14 @@ struct MobileChatTabView: View {
                                 let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
                                 MobileMessageRow(
                                     message: msg,
+                                    theme: theme,
+                                    fontSizeKey: chatStore.preferences.fontSize,
                                     isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
                                     canRegenerate: isLastAssistant,
+                                    isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
+                                    onToggleSpeak: {
+                                        voice.toggleSpeak(messageId: msg.id, text: msg.content)
+                                    },
                                     onRegenerate: { chatStore.regenerateLast(router: gateway.router) }
                                 )
                                 .id(msg.id)
@@ -176,6 +209,7 @@ struct MobileChatTabView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 14)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: conv?.messages.last?.content ?? "") { _ in
                     if chatStore.preferences.autoScroll {
                         withAnimation(.easeOut(duration: 0.15)) {
@@ -185,11 +219,19 @@ struct MobileChatTabView: View {
                 }
             }
 
-            Divider().background(AetherPalette.border)
+            Divider().background(theme.border)
 
             composerDock(conv: conv, ready: ready)
         }
-        .background(AetherPalette.root.ignoresSafeArea())
+        .background(theme.root.ignoresSafeArea())
+        .onAppear {
+            chatStore.onAssistantCompleted = { msgId, text in
+                voice.speak(messageId: msgId, text: text)
+            }
+        }
+        .onDisappear {
+            voice.stopListening()
+        }
         .sheet(isPresented: $showChatsSheet) {
             MobileChatsSheet(chatStore: chatStore, router: gateway.router)
         }
@@ -212,6 +254,12 @@ struct MobileChatTabView: View {
         .sheet(isPresented: $showKeysSheet) {
             KeychainKeysSheet(gateway: gateway)
         }
+        .sheet(isPresented: $showCameraPicker) {
+            MobileCameraPicker { data in
+                pendingImageData = data
+            }
+            .ignoresSafeArea()
+        }
         .onChange(of: selectedPhotoItem) { item in
             guard let item = item else { return }
             Task {
@@ -227,7 +275,7 @@ struct MobileChatTabView: View {
     }
 
     private func topHeaderBar(conv: MobileConversation?, ready: [AetherProvider]) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 showChatsSheet = true
             } label: {
@@ -236,21 +284,19 @@ struct MobileChatTabView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text("\(chatStore.conversations.count)")
                         .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                        .foregroundColor(AetherPalette.muted)
+                        .foregroundColor(theme.muted)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 7)
-                .background(AetherPalette.panel)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.border, lineWidth: 1))
+                .background(theme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
-
-            Spacer(minLength: 4)
 
             Button {
                 showModelSheet = true
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(ready.isEmpty ? Color.gray : Color.green)
                         .frame(width: 6, height: 6)
@@ -258,26 +304,42 @@ struct MobileChatTabView: View {
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(AetherPalette.muted)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(theme.muted)
                 }
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(AetherPalette.panel)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                .background(theme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            Spacer(minLength: 4)
+            Button {
+                showModelSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Все")
+                        .font(.caption2.weight(.bold))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Color.white)
+                .foregroundColor(.black)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            Spacer(minLength: 2)
 
             Button {
                 chatStore.createNewChat(router: gateway.router)
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 32, height: 32)
-                    .background(AetherPalette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.border, lineWidth: 1))
+                    .frame(width: 31, height: 31)
+                    .background(theme.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
@@ -293,6 +355,11 @@ struct MobileChatTabView: View {
                             )
                         }
                     }
+                }
+                Button {
+                    showModelSheet = true
+                } label: {
+                    Label("Каталог всех моделей", systemImage: "square.grid.2x2")
                 }
                 if let conv = conv, !conv.messages.isEmpty {
                     ShareLink(item: chatStore.exportActiveMarkdown()) {
@@ -317,24 +384,24 @@ struct MobileChatTabView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 32, height: 32)
-                    .background(AetherPalette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.border, lineWidth: 1))
+                    .frame(width: 31, height: 31)
+                    .background(theme.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(AetherPalette.chrome)
+        .background(theme.chrome)
     }
 
     private func emptyChatHero(readyCount: Int, conv: MobileConversation?) -> some View {
         VStack(spacing: 16) {
             ZStack {
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(AetherPalette.panel)
+                    .fill(theme.panel)
                     .frame(width: 54, height: 54)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.borderStrong, lineWidth: 1))
                 Circle()
                     .stroke(Color.white.opacity(0.85), lineWidth: 2)
                     .frame(width: 24, height: 24)
@@ -342,14 +409,14 @@ struct MobileChatTabView: View {
                     .fill(Color.white)
                     .frame(width: 8, height: 8)
             }
-            .padding(.top, 26)
+            .padding(.top, 22)
 
             VStack(spacing: 5) {
                 Text("Aether")
                     .font(.title2.weight(.bold))
-                Text("Ваш личный AI-чат на iPhone. Только ваши подключённые модели, фото-распознавание и история чатов.")
+                Text("Ваш личный AI-чат на iPhone. Каталог только ваших моделей, камера, голос и синхронизация с ПК.")
                     .font(.caption)
-                    .foregroundColor(AetherPalette.muted)
+                    .foregroundColor(theme.muted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
             }
@@ -370,9 +437,9 @@ struct MobileChatTabView: View {
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(active ? Color.white : AetherPalette.panel)
-                            .foregroundColor(active ? .black : .white.opacity(0.8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.border, lineWidth: 1))
+                            .background(active ? Color.white : theme.panel)
+                            .foregroundColor(active ? .black : .white.opacity(0.82))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
@@ -386,7 +453,7 @@ struct MobileChatTabView: View {
                         .font(.subheadline.weight(.semibold))
                     Text("Добавьте хотя бы один API-ключ или откройте вкладку «Аккаунты» для работы через Google / ChatGPT / Claude.")
                         .font(.caption)
-                        .foregroundColor(AetherPalette.muted)
+                        .foregroundColor(theme.muted)
                         .multilineTextAlignment(.center)
                     HStack(spacing: 8) {
                         Button {
@@ -407,18 +474,38 @@ struct MobileChatTabView: View {
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .background(AetherPalette.elevated)
+                                .background(theme.elevated)
                                 .foregroundColor(.white)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
                 .padding(14)
-                .background(AetherPalette.panel)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                .background(theme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderStrong, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
+                Button {
+                    showModelSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.caption)
+                        Text("Открыть каталог всех доступных моделей")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundColor(theme.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(theme.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(starterPrompts, id: \.0) { title, icon, prefix in
                         Button {
@@ -435,8 +522,8 @@ struct MobileChatTabView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(11)
-                            .background(AetherPalette.panel)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AetherPalette.border, lineWidth: 1))
+                            .background(theme.panel)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                     }
@@ -448,6 +535,28 @@ struct MobileChatTabView: View {
 
     private func composerDock(conv: MobileConversation?, ready: [AetherProvider]) -> some View {
         VStack(spacing: 8) {
+            if let voiceErr = voice.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                    Text(voiceErr)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.85))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        voice.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundColor(theme.muted)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+
             if let data = pendingImageData, let uiImg = UIImage(data: data) {
                 HStack {
                     ZStack(alignment: .topTrailing) {
@@ -456,7 +565,7 @@ struct MobileChatTabView: View {
                             .scaledToFill()
                             .frame(width: 64, height: 64)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
                         Button {
                             pendingImageData = nil
                             selectedPhotoItem = nil
@@ -474,25 +583,54 @@ struct MobileChatTabView: View {
                 .padding(.top, 6)
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                     Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 16))
-                        .foregroundColor(.white.opacity(0.8))
-                        .frame(width: 36, height: 36)
-                        .background(AetherPalette.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(AetherPalette.border, lineWidth: 1))
+                        .font(.system(size: 15))
+                        .foregroundColor(.white.opacity(0.82))
+                        .frame(width: 34, height: 36)
+                        .background(theme.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
 
-                TextField("Сообщение или задача...", text: $inputText, axis: .vertical)
+                Button {
+                    showCameraPicker = true
+                } label: {
+                    Image(systemName: "camera")
+                        .font(.system(size: 15))
+                        .foregroundColor(.white.opacity(0.82))
+                        .frame(width: 34, height: 36)
+                        .background(theme.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
+                TextField(voice.isListening ? "Слушаю речь..." : "Сообщение или задача...", text: $inputText, axis: .vertical)
                     .lineLimit(1...5)
-                    .font(.callout)
-                    .padding(.horizontal, 11)
+                    .font(AetherTheme.bodyFont(for: chatStore.preferences.fontSize))
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(AetherPalette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                    .background(theme.panel)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(voice.isListening ? Color.red.opacity(0.75) : theme.borderStrong, lineWidth: 1)
+                    )
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                Button {
+                    voice.toggleListening { transcript in
+                        inputText = transcript
+                    }
+                } label: {
+                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: 34, height: 36)
+                        .background(voice.isListening ? Color.red.opacity(0.85) : theme.panel)
+                        .foregroundColor(voice.isListening ? .white : .white.opacity(0.82))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
 
                 if chatStore.isStreaming {
                     Button {
@@ -508,6 +646,7 @@ struct MobileChatTabView: View {
                 } else {
                     let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil
                     Button {
+                        voice.stopListening()
                         let txt = inputText
                         let imgB64 = pendingImageData?.base64EncodedString()
                         inputText = ""
@@ -523,8 +662,8 @@ struct MobileChatTabView: View {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 14, weight: .bold))
                             .frame(width: 36, height: 36)
-                            .background(canSend ? Color.white : AetherPalette.elevated)
-                            .foregroundColor(canSend ? .black : AetherPalette.muted)
+                            .background(canSend ? Color.white : theme.elevated)
+                            .foregroundColor(canSend ? .black : theme.muted)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
                     .disabled(!canSend)
@@ -533,28 +672,182 @@ struct MobileChatTabView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
-        .background(AetherPalette.chrome)
+        .background(theme.chrome)
     }
 
     private func activeModelLabel(conv: MobileConversation?, ready: [AetherProvider]) -> String {
-        if ready.isEmpty { return "Подключить модель" }
-        guard let conv = conv else { return "Выбрать модель" }
+        if ready.isEmpty { return "Подключить" }
+        guard let conv = conv else { return "Модель" }
         if conv.provider == "auto" {
-            return ready.count >= 2 ? "Auto (\(ready.count) API)" : (ready.first?.displayName ?? "Выбрать")
+            return ready.count >= 2 ? "Auto (\(ready.count))" : (ready.first?.displayName ?? "Выбрать")
         }
         let pName = AetherProvider(rawValue: conv.provider)?.displayName ?? conv.provider
         if conv.model.isEmpty { return pName }
         let short = conv.model.split(separator: "/").last.map(String.init) ?? conv.model
-        return short.count > 22 ? String(short.prefix(22)) + "…" : short
+        return short.count > 16 ? String(short.prefix(16)) + "…" : short
     }
 }
 
-// MARK: - Message Row (Markdown + Collapsible Thinking + Copy/Regenerate)
+// MARK: - Native Camera Picker
 
-struct MobileMessageRow: View {
+struct MobileCameraPicker: UIViewControllerRepresentable {
+    let onImageData: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        picker.allowsEditing = false
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: MobileCameraPicker
+        init(_ parent: MobileCameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage,
+               let jpeg = img.jpegData(compressionQuality: 0.72) {
+                parent.onImageData(jpeg)
+            }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+}
+
+// MARK: - Message Content Block Parser (Text + Fenced Code Cards)
+
+private enum MobileContentBlock: Identifiable {
+    case text(id: Int, content: String)
+    case code(id: Int, language: String, code: String)
+
+    var id: Int {
+        switch self {
+        case .text(let id, _): return id
+        case .code(let id, _, _): return id
+        }
+    }
+}
+
+private func parseMobileContentBlocks(_ raw: String) -> [MobileContentBlock] {
+    let lines = raw.components(separatedBy: "\n")
+    var blocks: [MobileContentBlock] = []
+    var inCode = false
+    var currentLang = ""
+    var buffer: [String] = []
+    var nextId = 0
+
+    func flushText() {
+        let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !joined.isEmpty {
+            blocks.append(.text(id: nextId, content: joined))
+            nextId += 1
+        }
+        buffer.removeAll()
+    }
+
+    func flushCode() {
+        let joined = buffer.joined(separator: "\n")
+        blocks.append(.code(id: nextId, language: currentLang, code: joined))
+        nextId += 1
+        buffer.removeAll()
+        currentLang = ""
+    }
+
+    for line in lines {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") {
+            if inCode {
+                flushCode()
+                inCode = false
+            } else {
+                flushText()
+                inCode = true
+                currentLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            }
+        } else {
+            buffer.append(line)
+        }
+    }
+
+    if inCode {
+        flushCode()
+    } else {
+        flushText()
+    }
+    return blocks
+}
+
+private struct MobileCodeBlockCard: View {
+    let language: String
+    let code: String
+    let theme: AetherTheme
+    let fontSizeKey: String
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .foregroundColor(theme.muted)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { copied = false }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        Text(copied ? "Скопировано" : "Копировать")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(copied ? .green : .white.opacity(0.85))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.elevated)
+
+            Divider().background(theme.border)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(code)
+                    .font(AetherTheme.codeFont(for: fontSizeKey))
+                    .foregroundColor(.white.opacity(0.94))
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(theme.codeBg)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.borderStrong, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+// MARK: - Message Row (Markdown + Code Cards + Thinking + TTS + Copy/Regenerate)
+
+private struct MobileMessageRow: View {
     let message: MobileChatMessage
+    let theme: AetherTheme
+    let fontSizeKey: String
     let isStreaming: Bool
     let canRegenerate: Bool
+    let isSpeaking: Bool
+    let onToggleSpeak: () -> Void
     let onRegenerate: () -> Void
 
     @State private var thinkingExpanded = false
@@ -576,15 +869,15 @@ struct MobileMessageRow: View {
                     }
                     if !message.content.isEmpty {
                         Text(message.content)
-                            .font(.callout)
+                            .font(AetherTheme.bodyFont(for: fontSizeKey))
                             .foregroundColor(.white)
                             .textSelection(.enabled)
                     }
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 10)
-                .background(AetherPalette.elevated)
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(AetherPalette.borderStrong, lineWidth: 1))
+                .background(theme.elevated)
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(theme.borderStrong, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
             }
         } else {
@@ -596,10 +889,10 @@ struct MobileMessageRow: View {
                     if let model = message.model, !model.isEmpty {
                         Text(model.split(separator: "/").last.map(String.init) ?? model)
                             .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(AetherPalette.muted)
+                            .foregroundColor(theme.muted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(AetherPalette.panel)
+                            .background(theme.panel)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
                     if isStreaming {
@@ -622,26 +915,47 @@ struct MobileMessageRow: View {
                                 Spacer()
                                 Image(systemName: thinkingExpanded ? "chevron.down" : "chevron.right")
                                     .font(.caption2)
-                                    .foregroundColor(AetherPalette.muted)
+                                    .foregroundColor(theme.muted)
                             }
                         }
                         if thinkingExpanded {
                             Text(r)
                                 .font(.caption)
-                                .foregroundColor(AetherPalette.muted)
+                                .foregroundColor(theme.muted)
                                 .textSelection(.enabled)
                         }
                     }
                     .padding(10)
-                    .background(AetherPalette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(AetherPalette.border, lineWidth: 1))
+                    .background(theme.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
 
-                renderedMarkdownText(message.content.isEmpty ? "Думаю..." : message.content)
-                    .font(.callout)
-                    .foregroundColor(message.content.isEmpty ? AetherPalette.muted : .white.opacity(0.95))
-                    .textSelection(.enabled)
+                if message.content.isEmpty {
+                    Text("Думаю...")
+                        .font(AetherTheme.bodyFont(for: fontSizeKey))
+                        .foregroundColor(theme.muted)
+                } else {
+                    let blocks = parseMobileContentBlocks(message.content)
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(blocks) { block in
+                            switch block {
+                            case .text(_, let text):
+                                renderedMarkdownText(text)
+                                    .font(AetherTheme.bodyFont(for: fontSizeKey))
+                                    .foregroundColor(.white.opacity(0.95))
+                                    .textSelection(.enabled)
+                            case .code(_, let lang, let code):
+                                MobileCodeBlockCard(
+                                    language: lang,
+                                    code: code,
+                                    theme: theme,
+                                    fontSizeKey: fontSizeKey
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if !isStreaming && !message.content.isEmpty {
                     HStack(spacing: 14) {
@@ -652,7 +966,15 @@ struct MobileMessageRow: View {
                         } label: {
                             Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : "doc.on.doc")
                                 .font(.caption2)
-                                .foregroundColor(copied ? .green : AetherPalette.muted)
+                                .foregroundColor(copied ? .green : theme.muted)
+                        }
+
+                        Button {
+                            onToggleSpeak()
+                        } label: {
+                            Label(isSpeaking ? "Стоп" : "Озвучить", systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.caption2)
+                                .foregroundColor(isSpeaking ? .white : theme.muted)
                         }
 
                         if canRegenerate {
@@ -661,7 +983,7 @@ struct MobileMessageRow: View {
                             } label: {
                                 Label("Повторить", systemImage: "arrow.clockwise")
                                     .font(.caption2)
-                                    .foregroundColor(AetherPalette.muted)
+                                    .foregroundColor(theme.muted)
                             }
                         }
                     }
@@ -670,8 +992,8 @@ struct MobileMessageRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(AetherPalette.panel.opacity(0.65))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AetherPalette.border, lineWidth: 1))
+            .background(theme.panel.opacity(0.8))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
     }
@@ -781,7 +1103,7 @@ struct MobileChatsSheet: View {
                         .lineLimit(1)
                     Text("\(conv.model.isEmpty ? conv.provider : conv.model) · \(conv.messages.count) сообщ.")
                         .font(.system(.caption2, design: .monospaced))
-                        .foregroundColor(AetherPalette.muted)
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -817,7 +1139,18 @@ struct MobileChatsSheet: View {
     }
 }
 
-// MARK: - Available-Only Model Picker Sheet (Zero Clutter)
+// MARK: - All Models Catalog Sheet (Available-Only + Task Filters + Favorites)
+
+private enum MobileModelFilter: String, CaseIterable, Identifiable {
+    case all = "Все"
+    case favorites = "⭐ Избранное"
+    case code = "Код"
+    case vision = "Фото"
+    case reasoning = "Думающие"
+    case fast = "Быстрые"
+
+    var id: String { rawValue }
+}
 
 struct MobileModelPickerSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
@@ -827,7 +1160,27 @@ struct MobileModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var search = ""
+    @State private var activeFilter: MobileModelFilter = .all
+    @State private var customProvider: AetherProvider = .gemini
     @State private var customModelId = ""
+
+    private func matchesFilter(_ m: AetherModelInfo, provider: AetherProvider) -> Bool {
+        let low = "\(m.id) \(m.name)".lowercased()
+        switch activeFilter {
+        case .all:
+            return true
+        case .favorites:
+            return chatStore.isFavorite(provider: provider.rawValue, model: m.id)
+        case .code:
+            return low.contains("cod") || low.contains("sonnet") || low.contains("opus") || low.contains("gpt-4") || low.contains("gpt-5") || low.contains("qwen") || low.contains("deepseek") || low.contains("pro")
+        case .vision:
+            return m.supportsVision || low.contains("vision") || low.contains("vl") || low.contains("pixtral") || low.contains("4o") || low.contains("gemini") || low.contains("claude")
+        case .reasoning:
+            return low.contains("reason") || low.contains("r1") || low.contains("o1") || low.contains("o3") || low.contains("o4") || low.contains("think") || low.contains("magistral") || low.contains("ultra") || low.contains("opus")
+        case .fast:
+            return low.contains("flash") || low.contains("mini") || low.contains("haiku") || low.contains("instant") || low.contains("fast") || low.contains("lite") || low.contains("8b") || low.contains("small") || low.contains("lightning")
+        }
+    }
 
     var body: some View {
         let ready = chatStore.readyProviders(using: gateway.router)
@@ -835,109 +1188,155 @@ struct MobileModelPickerSheet: View {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         NavigationStack {
-            List {
-                if ready.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Нет подключённых API-моделей")
-                                .font(.subheadline.weight(.semibold))
-                            Text("Добавьте ключи нужных сервисов — в этом списке отображаются только реально доступные модели без лишнего шума.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            HStack(spacing: 10) {
-                                Button("Добавить ключ") { onOpenKeys() }
-                                    .buttonStyle(.borderedProminent)
-                                Button("Веб-аккаунты") { onOpenAccounts() }
-                                    .buttonStyle(.bordered)
-                            }
-                            .padding(.top, 4)
-                        }
-                        .padding(.vertical, 6)
-                    }
-                } else {
-                    if ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
-                        Section("Умный режим") {
-                            Button {
-                                chatStore.updateActiveModel(provider: "auto", model: "")
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Авто-выбор среди ваших API")
-                                            .foregroundColor(.white)
-                                        Text("Автоматический переход при лимите 429 (\(ready.count) активных)")
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    if conv?.provider == "auto" {
-                                        Image(systemName: "checkmark").foregroundColor(.white)
-                                    }
+            VStack(spacing: 0) {
+                if !ready.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(MobileModelFilter.allCases) { f in
+                                let selected = activeFilter == f
+                                Button {
+                                    activeFilter = f
+                                } label: {
+                                    Text(f.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(selected ? Color.white : Color.white.opacity(0.08))
+                                        .foregroundColor(selected ? .black : .white)
+                                        .clipShape(Capsule())
                                 }
                             }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                     }
+                    Divider()
+                }
 
-                    ForEach(ready, id: \.rawValue) { provider in
-                        let models = chatStore.models(for: provider, router: gateway.router).filter {
-                            q.isEmpty || $0.id.lowercased().contains(q) || $0.name.lowercased().contains(q) || provider.displayName.lowercased().contains(q)
+                List {
+                    if ready.isEmpty {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Нет подключённых API-моделей")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Добавьте ключи нужных сервисов — в этом каталоге отображаются только реально доступные модели без лишнего шума.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                HStack(spacing: 10) {
+                                    Button("Добавить ключ") { onOpenKeys() }
+                                        .buttonStyle(.borderedProminent)
+                                    Button("Веб-аккаунты") { onOpenAccounts() }
+                                        .buttonStyle(.bordered)
+                                }
+                                .padding(.top, 4)
+                            }
+                            .padding(.vertical, 6)
                         }
-                        if !models.isEmpty {
-                            Section {
-                                ForEach(models.prefix(20), id: \.id) { m in
-                                    let isSel = conv?.provider == provider.rawValue && conv?.model == m.id
-                                    Button {
-                                        chatStore.updateActiveModel(provider: provider.rawValue, model: m.id)
-                                        dismiss()
-                                    } label: {
-                                        HStack {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(m.name)
-                                                    .font(.subheadline)
-                                                    .foregroundColor(.white)
-                                                Text(m.id)
-                                                    .font(.system(.caption2, design: .monospaced))
-                                                    .foregroundColor(.secondary)
-                                            }
-                                            Spacer()
-                                            if m.supportsVision {
-                                                Text("Vision")
-                                                    .font(.caption2)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Color.white.opacity(0.08))
-                                                    .clipShape(Capsule())
-                                            }
-                                            if isSel {
-                                                Image(systemName: "checkmark").foregroundColor(.white)
-                                            }
+                    } else {
+                        if activeFilter == .all && ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
+                            Section("Умный режим") {
+                                Button {
+                                    chatStore.updateActiveModel(provider: "auto", model: "")
+                                    dismiss()
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Авто-выбор среди ваших API")
+                                                .foregroundColor(.white)
+                                            Text("Автоматический переход при лимите 429 (\(ready.count) активных)")
+                                                .font(.caption2)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        if conv?.provider == "auto" {
+                                            Image(systemName: "checkmark").foregroundColor(.white)
                                         }
                                     }
                                 }
-                            } header: {
-                                HStack {
-                                    Text(provider.displayName)
-                                    Spacer()
-                                    Button("Обновить") {
-                                        chatStore.refreshModels(for: provider, router: gateway.router)
+                            }
+                        }
+
+                        ForEach(ready, id: \.rawValue) { provider in
+                            let models = chatStore.models(for: provider, router: gateway.router).filter { m in
+                                let matchesSearch = q.isEmpty
+                                    || m.id.lowercased().contains(q)
+                                    || m.name.lowercased().contains(q)
+                                    || provider.displayName.lowercased().contains(q)
+                                return matchesSearch && matchesFilter(m, provider: provider)
+                            }
+                            if !models.isEmpty {
+                                Section {
+                                    ForEach(models.prefix(25), id: \.id) { m in
+                                        let isSel = conv?.provider == provider.rawValue && conv?.model == m.id
+                                        let isFav = chatStore.isFavorite(provider: provider.rawValue, model: m.id)
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                chatStore.toggleFavorite(provider: provider.rawValue, model: m.id)
+                                            } label: {
+                                                Image(systemName: isFav ? "star.fill" : "star")
+                                                    .font(.caption)
+                                                    .foregroundColor(isFav ? .yellow : .secondary)
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            Button {
+                                                chatStore.updateActiveModel(provider: provider.rawValue, model: m.id)
+                                                dismiss()
+                                            } label: {
+                                                HStack {
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(m.name)
+                                                            .font(.subheadline)
+                                                            .foregroundColor(.white)
+                                                        Text(m.id)
+                                                            .font(.system(.caption2, design: .monospaced))
+                                                            .foregroundColor(.secondary)
+                                                    }
+                                                    Spacer()
+                                                    if m.supportsVision {
+                                                        Text("Фото")
+                                                            .font(.caption2)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(Color.white.opacity(0.08))
+                                                            .clipShape(Capsule())
+                                                    }
+                                                    if isSel {
+                                                        Image(systemName: "checkmark").foregroundColor(.white)
+                                                    }
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                     }
-                                    .font(.caption2)
+                                } header: {
+                                    HStack {
+                                        Text("\(provider.displayName) (\(models.count))")
+                                        Spacer()
+                                        Button("Обновить") {
+                                            chatStore.refreshModels(for: provider, router: gateway.router)
+                                        }
+                                        .font(.caption2)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if let activeP = conv.flatMap({ AetherProvider(rawValue: $0.provider) }) {
-                        Section("Свой ID модели для \(activeP.displayName)") {
+                        Section("Ввести модель вручную") {
+                            Picker("Провайдер", selection: $customProvider) {
+                                ForEach(ready, id: \.rawValue) { p in
+                                    Text(p.displayName).tag(p)
+                                }
+                            }
                             HStack {
-                                TextField("Например: gpt-4o или claude-sonnet-4", text: $customModelId)
+                                TextField("ID модели (напр. gpt-4o или harbon-4)", text: $customModelId)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled(true)
                                     .font(.system(.caption, design: .monospaced))
                                 Button("Выбрать") {
                                     let clean = customModelId.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !clean.isEmpty else { return }
-                                    chatStore.updateActiveModel(provider: activeP.rawValue, model: clean)
+                                    chatStore.updateActiveModel(provider: customProvider.rawValue, model: clean)
                                     dismiss()
                                 }
                                 .disabled(customModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -947,13 +1346,31 @@ struct MobileModelPickerSheet: View {
                 }
             }
             .searchable(text: $search, prompt: "Найти доступную модель...")
-            .navigationTitle("Доступные модели")
+            .navigationTitle("Все модели")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if let activeP = conv.flatMap({ AetherProvider(rawValue: $0.provider) }), ready.contains(activeP) {
+                    customProvider = activeP
+                } else if let first = ready.first {
+                    customProvider = first
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !ready.isEmpty {
+                        Button {
+                            chatStore.refreshAllModels(router: gateway.router)
+                        } label: {
+                            if chatStore.isLoadingModels {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                    }
                     Button {
                         onOpenKeys()
                     } label: {
@@ -965,9 +1382,11 @@ struct MobileModelPickerSheet: View {
     }
 }
 
-// MARK: - TAB 2: Subscription Web Accounts (Google / ChatGPT / Claude / DeepSeek)
+// MARK: - TAB 2: Persistent Live Web Account Tabs (Never Reloads When Switching)
 
 struct MobileWebChatsTabView: View {
+    let oledTheme: Bool
+
     private let sites: [(String, String)] = [
         ("Google Gemini", "https://gemini.google.com"),
         ("ChatGPT", "https://chatgpt.com"),
@@ -978,75 +1397,115 @@ struct MobileWebChatsTabView: View {
     ]
 
     @State private var activeName = "Google Gemini"
-    @StateObject private var controller = MobileWebController()
+    @State private var loadedSites: Set<String> = ["Google Gemini"]
+    @StateObject private var pool = MobileWebPool()
+
+    private var theme: AetherTheme { AetherTheme(oled: oledTheme) }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(sites, id: \.0) { name, urlStr in
+                        ForEach(sites, id: \.0) { name, _ in
+                            let isActive = activeName == name
+                            let isLoaded = loadedSites.contains(name)
                             Button {
                                 activeName = name
-                                if let url = URL(string: urlStr) { controller.load(url) }
+                                loadedSites.insert(name)
                             } label: {
-                                Text(name)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(activeName == name ? Color.white : AetherPalette.panel)
-                                    .foregroundColor(activeName == name ? .black : .white)
-                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AetherPalette.border, lineWidth: 1))
-                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                HStack(spacing: 5) {
+                                    if isLoaded {
+                                        Circle()
+                                            .fill(isActive ? Color.green : Color.green.opacity(0.65))
+                                            .frame(width: 5, height: 5)
+                                    }
+                                    Text(name)
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(isActive ? Color.white : theme.panel)
+                                .foregroundColor(isActive ? .black : .white)
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.border, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
                             }
                         }
                     }
                 }
 
-                Button { controller.goBack() } label: {
+                Button { pool.goBack(activeName) } label: {
                     Image(systemName: "chevron.left").font(.caption.weight(.bold)).frame(width: 28, height: 28)
                 }
-                Button { controller.reload() } label: {
+                Button { pool.reload(activeName) } label: {
                     Image(systemName: "arrow.clockwise").font(.caption.weight(.bold)).frame(width: 28, height: 28)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(AetherPalette.chrome)
+            .background(theme.chrome)
 
-            Divider().background(AetherPalette.border)
+            Divider().background(theme.border)
 
-            MobileAccountWebView(controller: controller, initialURL: URL(string: sites[0].1)!)
-                .ignoresSafeArea(edges: .bottom)
+            ZStack {
+                ForEach(sites, id: \.0) { name, urlStr in
+                    if loadedSites.contains(name), let url = URL(string: urlStr) {
+                        MobilePooledWebView(pool: pool, siteKey: name, initialURL: url)
+                            .opacity(activeName == name ? 1 : 0)
+                            .allowsHitTesting(activeName == name)
+                            .zIndex(activeName == name ? 1 : 0)
+                    }
+                }
+            }
+            .ignoresSafeArea(edges: .bottom)
+        }
+        .background(theme.root)
+    }
+}
+
+final class MobileWebPool: ObservableObject {
+    fileprivate var webViews: [String: WKWebView] = [:]
+
+    func webView(for key: String, initialURL: URL) -> WKWebView {
+        if let existing = webViews[key] {
+            return existing
+        }
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        cfg.allowsInlineMediaPlayback = true
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isOpaque = false
+        wv.backgroundColor = .black
+        wv.load(URLRequest(url: initialURL))
+        webViews[key] = wv
+        return wv
+    }
+
+    func reload(_ key: String) {
+        webViews[key]?.reload()
+    }
+
+    func goBack(_ key: String) {
+        if webViews[key]?.canGoBack == true {
+            webViews[key]?.goBack()
         }
     }
 }
 
-final class MobileWebController: ObservableObject {
-    fileprivate weak var webView: WKWebView?
-    func load(_ url: URL) { webView?.load(URLRequest(url: url)) }
-    func reload() { webView?.reload() }
-    func goBack() { if webView?.canGoBack == true { webView?.goBack() } }
-}
-
-struct MobileAccountWebView: UIViewRepresentable {
-    @ObservedObject var controller: MobileWebController
+struct MobilePooledWebView: UIViewRepresentable {
+    @ObservedObject var pool: MobileWebPool
+    let siteKey: String
     let initialURL: URL
 
     func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.allowsBackForwardNavigationGestures = true
-        controller.webView = wv
-        wv.load(URLRequest(url: initialURL))
-        return wv
+        pool.webView(for: siteKey, initialURL: initialURL)
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-// MARK: - TAB 3: Rich Settings + Optional PC Gateway & Background Controls
+// MARK: - TAB 3: Rich Settings + Theme/Voice + Optional PC Gateway & LAN Sync
 
 struct MobileSettingsAndGatewayTabView: View {
     @ObservedObject var gateway: LocalGatewayServer
@@ -1087,6 +1546,27 @@ struct MobileSettingsAndGatewayTabView: View {
                     }
                 }
 
+                Section("Внешний вид и голос") {
+                    Toggle("Чисто-чёрная OLED тема (#000)", isOn: $chatStore.preferences.oledTheme)
+                        .onChange(of: chatStore.preferences.oledTheme) { _ in chatStore.savePreferences() }
+
+                    Picker("Размер шрифта", selection: $chatStore.preferences.fontSize) {
+                        Text("Компактный").tag("sm")
+                        Text("Стандартный").tag("md")
+                        Text("Крупный").tag("lg")
+                    }
+                    .onChange(of: chatStore.preferences.fontSize) { _ in chatStore.savePreferences() }
+
+                    Toggle("Авто-озвучка ответов (TTS)", isOn: $chatStore.preferences.autoSpeak)
+                        .onChange(of: chatStore.preferences.autoSpeak) { _ in chatStore.savePreferences() }
+
+                    Toggle("Тактильный отклик (Haptics)", isOn: $chatStore.preferences.hapticsEnabled)
+                        .onChange(of: chatStore.preferences.hapticsEnabled) { _ in chatStore.savePreferences() }
+
+                    Toggle("Авто-прокрутка при ответе", isOn: $chatStore.preferences.autoScroll)
+                        .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
+                }
+
                 Section("Параметры чата и ИИ") {
                     Picker("Персона по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
                         ForEach(MobilePersona.all) { p in
@@ -1117,21 +1597,23 @@ struct MobileSettingsAndGatewayTabView: View {
                         .onChange(of: chatStore.preferences.customSystemPrompt) { _ in
                             chatStore.savePreferences()
                         }
-
-                    Toggle("Тактильный отклик (Haptics)", isOn: $chatStore.preferences.hapticsEnabled)
-                        .onChange(of: chatStore.preferences.hapticsEnabled) { _ in chatStore.savePreferences() }
-
-                    Toggle("Авто-прокрутка при ответе", isOn: $chatStore.preferences.autoScroll)
-                        .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
                 }
 
-                Section("Фоновая работа и Шлюз для ПК (доп.)") {
+                Section("Фоновая работа, Шлюз и LAN Sync с ПК") {
                     HStack {
                         Text("Статус сервера")
                         Spacer()
                         Text(gateway.isRunning ? "Активен (:\(gateway.port))" : "Остановлен")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(gateway.isRunning ? .green : .orange)
+                    }
+
+                    HStack {
+                        Text("Чатов готово к LAN Sync")
+                        Spacer()
+                        Text("\(chatStore.conversations.count)")
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                            .foregroundColor(.secondary)
                     }
 
                     endpointCopyRow(label: "Web + API", value: gateway.hotspotURL)
@@ -1179,7 +1661,7 @@ struct MobileSettingsAndGatewayTabView: View {
 
                 if !gateway.logs.isEmpty {
                     Section("Журнал шлюза") {
-                        ForEach(gateway.logs.prefix(10)) { item in
+                        ForEach(gateway.logs.prefix(12)) { item in
                             Text("\(item.time)  \(item.message)")
                                 .font(.system(.caption2, design: .monospaced))
                                 .foregroundColor(.secondary)

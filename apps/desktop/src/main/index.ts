@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { exec, spawn, type ChildProcess } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -10,10 +10,12 @@ import {
   normalizeBaseUrl,
   PROVIDER_ORDER,
   PROVIDERS,
+  runChatCompletion,
   splitKeyPool,
   type AppPreferences,
   type ChatMessageRecord,
   type ConversationRecord,
+  type FileRollbackSnapshot,
   type GatewayConfigPayload,
   type ImageAttachment,
   type ProviderId,
@@ -28,6 +30,7 @@ import { AccountSessionManager } from './accountRunner';
 import { buildDomCaptureScript, buildDomInjectScript } from './domBridge';
 import { McpManager } from './agent/mcpClient';
 import { AgentRunner } from './agent/loop';
+import { applyRollbackSnapshot } from './agent/tools';
 
 let mainWindow: BrowserWindow | null = null;
 let db: AetherDatabase;
@@ -36,6 +39,18 @@ let phoneBridge: PhoneBridge;
 let accountManager: AccountSessionManager;
 let mcpManager: McpManager;
 let agentRunner: AgentRunner;
+const runningTerminalProcs = new Map<string, ChildProcess>();
+
+async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
+  const accounts = db.listWebAccounts();
+  return await Promise.all(
+    accounts.map(async (acc) => ({
+      ...acc,
+      signedIn: await accountManager.checkAccountSignedIn(acc),
+      availableModels: accountManager.getAccountModels(acc),
+    }))
+  );
+}
 
 function buildLocalConfig(): GatewayConfigPayload {
   const providers = {} as Record<ProviderId, ProviderRuntimeStatus>;
@@ -64,7 +79,7 @@ function buildLocalConfig(): GatewayConfigPayload {
   }
 
   return {
-    defaultProvider: readyCount >= 2 ? 'auto' : (firstReady || 'openrouter'),
+    defaultProvider: readyCount >= 2 ? 'auto' : (firstReady || 'auto'),
     providerOrder: PROVIDER_ORDER,
     providers,
     customBaseURL: vault.getCustomBaseURL(),
@@ -75,9 +90,19 @@ function buildLocalConfig(): GatewayConfigPayload {
 
 function createWindow(): void {
   const iconPath = path.join(__dirname, '..', 'icon.png');
+  let savedBounds: { width?: number; height?: number; x?: number; y?: number; maximized?: boolean } = {};
+  try {
+    const raw = db.getSetting('window.bounds');
+    if (raw) savedBounds = JSON.parse(raw) as typeof savedBounds;
+  } catch {
+    savedBounds = {};
+  }
+
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: savedBounds.width && savedBounds.width >= 960 ? savedBounds.width : 1380,
+    height: savedBounds.height && savedBounds.height >= 620 ? savedBounds.height : 860,
+    x: typeof savedBounds.x === 'number' ? savedBounds.x : undefined,
+    y: typeof savedBounds.y === 'number' ? savedBounds.y : undefined,
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#09090b',
@@ -97,6 +122,29 @@ function createWindow(): void {
       webviewTag: true,
     },
   });
+
+  if (savedBounds.maximized) {
+    mainWindow.maximize();
+  }
+
+  const persistBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isMax = mainWindow.isMaximized();
+    const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    db.setSetting(
+      'window.bounds',
+      JSON.stringify({ width: b.width, height: b.height, x: b.x, y: b.y, maximized: isMax })
+    );
+  };
+
+  let saveTimer: NodeJS.Timeout | null = null;
+  const scheduleSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(persistBounds, 400);
+  };
+  mainWindow.on('resize', scheduleSave);
+  mainWindow.on('move', scheduleSave);
+  mainWindow.on('close', persistBounds);
 
   const rendererPath = path.join(__dirname, '..', '..', 'renderer', 'index.html');
   void mainWindow.loadFile(rendererPath);
@@ -155,7 +203,7 @@ function registerIpc(): void {
         const res = await fetch(`${phoneBridge.getApiBaseUrl()}/config`, { headers: phoneBridge.authHeaders() });
         if (res.ok) return await res.json();
       } catch {
-        // fall back to local config
+        // fallback to local config
       }
     }
     return buildLocalConfig();
@@ -190,7 +238,7 @@ function registerIpc(): void {
         });
         if (res.ok) return await res.json();
       } catch {
-        // fallback to direct fetch
+        // fallback
       }
     }
     return fetchProviderModels(provider, vault);
@@ -204,6 +252,9 @@ function registerIpc(): void {
   ipcMain.handle('aether:deleteConversation', (_, id: string) => db.deleteConversation(id));
   ipcMain.handle('aether:listMessages', (_, conversationId: string) => db.listMessages(conversationId));
   ipcMain.handle('aether:deleteMessage', (_, id: string) => db.deleteMessage(id));
+  ipcMain.handle('aether:deleteMessagesFrom', (_, conversationId: string, createdAt: number) =>
+    db.deleteMessagesFrom(conversationId, createdAt)
+  );
   ipcMain.handle('aether:addManualMessage', (_, msg: Omit<ChatMessageRecord, 'id' | 'createdAt'>) =>
     db.insertMessage(msg)
   );
@@ -230,6 +281,15 @@ function registerIpc(): void {
 
   ipcMain.handle('aether:resolveToolApproval', (_, requestId: string, approved: boolean) => {
     agentRunner.resolveApproval(requestId, approved);
+  });
+
+  ipcMain.handle('aether:rollbackFile', (_, workspaceRoot: string, snapshot: FileRollbackSnapshot) => {
+    try {
+      const message = applyRollbackSnapshot(workspaceRoot, snapshot);
+      return { ok: true, message };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   ipcMain.handle('aether:pickWorkspaceFolder', async () => {
@@ -276,6 +336,138 @@ function registerIpc(): void {
     });
   });
 
+  ipcMain.handle('aether:spawnTerminalCommand', (_, runId: string, cwd: string, command: string) => {
+    const targetCwd = cwd && fs.existsSync(cwd) ? cwd : app.getPath('home');
+    const started = Date.now();
+    const proc = spawn(command, {
+      cwd: targetCwd,
+      shell: true,
+      windowsHide: true,
+    });
+    runningTerminalProcs.set(runId, proc);
+
+    proc.stdout?.on('data', (buf: Buffer) => {
+      mainWindow?.webContents.send('aether:terminalChunk', {
+        runId,
+        stream: 'stdout',
+        data: buf.toString('utf8'),
+      });
+    });
+    proc.stderr?.on('data', (buf: Buffer) => {
+      mainWindow?.webContents.send('aether:terminalChunk', {
+        runId,
+        stream: 'stderr',
+        data: buf.toString('utf8'),
+      });
+    });
+    proc.on('close', (code) => {
+      runningTerminalProcs.delete(runId);
+      mainWindow?.webContents.send('aether:terminalChunk', {
+        runId,
+        stream: 'done',
+        exitCode: typeof code === 'number' ? code : 0,
+        durationMs: Date.now() - started,
+      });
+    });
+    proc.on('error', (err) => {
+      runningTerminalProcs.delete(runId);
+      mainWindow?.webContents.send('aether:terminalChunk', {
+        runId,
+        stream: 'stderr',
+        data: `${err.message}\n`,
+      });
+      mainWindow?.webContents.send('aether:terminalChunk', {
+        runId,
+        stream: 'done',
+        exitCode: 1,
+        durationMs: Date.now() - started,
+      });
+    });
+    return { started: true };
+  });
+
+  ipcMain.handle('aether:killTerminalCommand', (_, runId: string) => {
+    const proc = runningTerminalProcs.get(runId);
+    if (proc) {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      runningTerminalProcs.delete(runId);
+    }
+  });
+
+  ipcMain.handle(
+    'aether:runArenaCompare',
+    async (
+      _,
+      prompt: string,
+      targets: Array<{ provider: SelectableProvider; model: string; label: string }>
+    ) => {
+      const prefs = agentRunner.getPreferences();
+      return await Promise.all(
+        targets.map(async (target) => {
+          const t0 = Date.now();
+          try {
+            if (target.provider.startsWith('account:')) {
+              const accId = target.provider.slice('account:'.length);
+              const profile = db.listWebAccounts().find((a) => a.id === accId);
+              if (!profile) throw new Error('Аккаунт не найден');
+              const ctrl = new AbortController();
+              const out = await accountManager.runAccountTurn({
+                profile,
+                selectedModel: target.model,
+                conversationId: `arena_${Date.now()}_${accId}`,
+                history: [],
+                prompt,
+                images: [],
+                skipContextHandoff: true,
+                signal: ctrl.signal,
+                callbacks: { onMeta: () => {}, onToken: () => {} },
+              });
+              return {
+                label: target.label,
+                provider: target.provider,
+                model: target.model || out.model,
+                content: out.content,
+                durationMs: Date.now() - t0,
+              };
+            }
+
+            const out = await runChatCompletion(
+              {
+                provider: target.provider,
+                model: target.model,
+                messages: [{ role: 'user', content: prompt }],
+                temperature: prefs.temperature,
+                maxTokens: prefs.maxTokens,
+                stream: false,
+              },
+              vault
+            );
+            return {
+              label: target.label,
+              provider: target.provider,
+              model: out.model,
+              content: out.content,
+              durationMs: Date.now() - t0,
+            };
+          } catch (err) {
+            return {
+              label: target.label,
+              provider: target.provider,
+              model: target.model,
+              content: '',
+              durationMs: Date.now() - t0,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })
+      );
+    }
+  );
+
   ipcMain.handle('aether:getPhoneStatus', () => phoneBridge.getStatus());
   ipcMain.handle(
     'aether:setPhoneGateway',
@@ -291,40 +483,19 @@ function registerIpc(): void {
     phoneBridge.syncWithPhone(direction)
   );
 
-  ipcMain.handle('aether:listWebAccounts', async () => {
-    const accounts = db.listWebAccounts();
-    return await Promise.all(
-      accounts.map(async (acc) => ({
-        ...acc,
-        signedIn: await accountManager.checkAccountSignedIn(acc),
-        availableModels: accountManager.getAccountModels(acc),
-      }))
-    );
-  });
+  ipcMain.handle('aether:listWebAccounts', async () => buildEnrichedAccounts());
   ipcMain.handle('aether:saveWebAccount', async (_, profile: WebAccountProfile) => {
-    const list = db.saveWebAccount(profile);
+    db.saveWebAccount(profile);
     await phoneBridge.applyPartitionProxy(profile.partition, profile.usePhoneProxy);
-    return await Promise.all(
-      list.map(async (acc) => ({
-        ...acc,
-        signedIn: await accountManager.checkAccountSignedIn(acc),
-        availableModels: accountManager.getAccountModels(acc),
-      }))
-    );
+    return buildEnrichedAccounts();
   });
   ipcMain.handle('aether:deleteWebAccount', async (_, id: string) => {
     const existing = db.listWebAccounts().find((a) => a.id === id);
     if (existing) {
       await accountManager.clearAccountSession(existing);
     }
-    const list = db.deleteWebAccount(id);
-    return await Promise.all(
-      list.map(async (acc) => ({
-        ...acc,
-        signedIn: await accountManager.checkAccountSignedIn(acc),
-        availableModels: accountManager.getAccountModels(acc),
-      }))
-    );
+    db.deleteWebAccount(id);
+    return buildEnrichedAccounts();
   });
   ipcMain.handle('aether:openAccountWindow', async (_, id: string) => {
     const profile = db.listWebAccounts().find((a) => a.id === id);
@@ -332,19 +503,19 @@ function registerIpc(): void {
       await accountManager.openAccountWindow(profile);
     }
   });
+  ipcMain.handle('aether:refreshAccountModels', async (_, id: string) => {
+    const profile = db.listWebAccounts().find((a) => a.id === id);
+    if (profile) {
+      await accountManager.discoverAccountModels(profile);
+    }
+    return buildEnrichedAccounts();
+  });
   ipcMain.handle('aether:clearAccountSession', async (_, id: string) => {
     const profile = db.listWebAccounts().find((a) => a.id === id);
     if (profile) {
       await accountManager.clearAccountSession(profile);
     }
-    const list = db.listWebAccounts();
-    return await Promise.all(
-      list.map(async (acc) => ({
-        ...acc,
-        signedIn: await accountManager.checkAccountSignedIn(acc),
-        availableModels: accountManager.getAccountModels(acc),
-      }))
-    );
+    return buildEnrichedAccounts();
   });
   ipcMain.handle('aether:configureAccountProxy', (_, partition: string, usePhoneProxy: boolean) =>
     phoneBridge.applyPartitionProxy(partition, usePhoneProxy)
@@ -376,6 +547,10 @@ function registerIpc(): void {
         ...DEFAULT_APP_PREFERENCES.enabledTools,
         ...(prefs.enabledTools || {}),
       },
+      favoriteModels: Array.isArray(prefs.favoriteModels) ? prefs.favoriteModels : [],
+      promptTemplates: Array.isArray(prefs.promptTemplates)
+        ? prefs.promptTemplates
+        : [...DEFAULT_APP_PREFERENCES.promptTemplates],
     };
     db.setSetting('app.preferences', JSON.stringify(merged));
     return merged;
@@ -431,6 +606,12 @@ app.whenReady().then(async () => {
   accountManager = new AccountSessionManager(phoneBridge);
   mcpManager = new McpManager();
 
+  accountManager.setOnAccountsChanged(() => {
+    void buildEnrichedAccounts().then((list) => {
+      mainWindow?.webContents.send('aether:accountsChanged', list);
+    });
+  });
+
   const savedMcp = db.getSetting('mcp.config');
   if (savedMcp) {
     void mcpManager.reload(savedMcp);
@@ -466,6 +647,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  for (const p of runningTerminalProcs.values()) {
+    try {
+      p.kill();
+    } catch {
+      // ignore
+    }
+  }
+  runningTerminalProcs.clear();
   accountManager?.destroyAll();
   phoneBridge?.stop();
   mcpManager?.shutdownAll();

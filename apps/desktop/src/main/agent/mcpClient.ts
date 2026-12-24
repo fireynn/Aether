@@ -146,6 +146,8 @@ export class McpManager {
       const proc = spawn(cfg.command!, cfg.args || [], {
         env: { ...process.env, ...(cfg.env || {}) },
         stdio: ['pipe', 'pipe', 'pipe'],
+        shell: process.platform === 'win32',
+        windowsHide: true,
       });
       srv.proc = proc;
 

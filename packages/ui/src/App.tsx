@@ -4,6 +4,7 @@ import {
   Check,
   FolderOpen,
   Globe,
+  Layers,
   Lock,
   MessageSquare,
   PanelLeft,
@@ -13,6 +14,7 @@ import {
   Settings,
   Smartphone,
   Sparkles,
+  Star,
   Terminal,
   X,
   Zap,
@@ -23,6 +25,7 @@ import {
   type AppPreferences,
   type ChatMessageRecord,
   type ConversationRecord,
+  type FileRollbackSnapshot,
   type GatewayConfigPayload,
   type ImageAttachment,
   type ProviderId,
@@ -45,6 +48,8 @@ import { SettingsModal, type SettingsTabId } from './components/SettingsModal.js
 import { CommandPalette } from './components/CommandPalette.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
 import { ModelPickerPopover } from './components/ModelPickerPopover.js';
+import { ModelsCatalogModal } from './components/ModelsCatalogModal.js';
+import { ArenaModal } from './components/ArenaModal.js';
 
 const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -81,6 +86,9 @@ export const App: React.FC = () => {
   );
   const [inspectorTab, setInspectorTab] = useState<'inspector' | 'code' | 'terminal'>('inspector');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [arenaOpen, setArenaOpen] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [pinLocked, setPinLocked] = useState(false);
   const [pinAttempt, setPinAttempt] = useState('');
@@ -105,6 +113,8 @@ export const App: React.FC = () => {
   const [openFileContent, setOpenFileContent] = useState('');
   const [openFileDirty, setOpenFileDirty] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [droppedContextFiles, setDroppedContextFiles] = useState<Array<{ name: string; content: string }>>([]);
+  const [droppedImages, setDroppedImages] = useState<ImageAttachment[]>([]);
 
   const [approvalPolicy, setApprovalPolicy] = useState<'ask' | 'safe' | 'auto'>('safe');
   const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
@@ -293,18 +303,15 @@ export const App: React.FC = () => {
       }
     });
 
-    const offApproval = bridge.onToolApprovalRequest((req) => {
-      setPendingApproval(req);
-    });
-
-    const offPhone = bridge.onPhoneStatusChange((st) => {
-      setPhoneStatus(st);
-    });
+    const offApproval = bridge.onToolApprovalRequest((req) => setPendingApproval(req));
+    const offPhone = bridge.onPhoneStatusChange((st) => setPhoneStatus(st));
+    const offAccounts = bridge.onAccountsChanged((accs) => setWebAccounts(accs));
 
     return () => {
       offStream();
       offApproval();
       offPhone();
+      offAccounts();
     };
   }, [bridge, activeConversationId, searchQuery, workspacePath, loadWorkspaceTree]);
 
@@ -367,23 +374,28 @@ export const App: React.FC = () => {
     [activeConversationId, bridge, config, modelsByProvider]
   );
 
-  const handleNewChat = useCallback(async () => {
-    const conv = await bridge.createConversation({
-      title: 'Новый чат',
-      provider,
-      model,
-      agentMode: bridge.isDesktop ? agentMode : false,
-      workspacePath,
-    });
-    setConversations((prev) => [conv, ...prev]);
-    setActiveConversationId(conv.id);
-    setMessages([]);
-    setAccountAttention(null);
-    setAttachedFiles([]);
-    if (typeof window !== 'undefined' && window.innerWidth <= 860) {
-      setSidebarOpen(false);
-    }
-  }, [bridge, provider, model, agentMode, workspacePath]);
+  const handleNewChat = useCallback(
+    async (folder?: string) => {
+      const conv = await bridge.createConversation({
+        title: 'Новый чат',
+        folder: folder || '',
+        provider,
+        model,
+        agentMode: bridge.isDesktop ? agentMode : false,
+        workspacePath,
+      });
+      setConversations((prev) => [conv, ...prev]);
+      setActiveConversationId(conv.id);
+      setMessages([]);
+      setAccountAttention(null);
+      setAttachedFiles([]);
+      setDroppedContextFiles([]);
+      if (typeof window !== 'undefined' && window.innerWidth <= 860) {
+        setSidebarOpen(false);
+      }
+    },
+    [bridge, provider, model, agentMode, workspacePath]
+  );
 
   const handlePickWorkspace = useCallback(async () => {
     const folder = await bridge.pickWorkspaceFolder();
@@ -423,6 +435,20 @@ export const App: React.FC = () => {
     [bridge, preferences]
   );
 
+  const handleToggleFavoriteModel = useCallback(
+    async (modelKey: string) => {
+      const exists = preferences.favoriteModels.includes(modelKey);
+      const nextFavs = exists
+        ? preferences.favoriteModels.filter((k) => k !== modelKey)
+        : [modelKey, ...preferences.favoriteModels];
+      const nextPrefs: AppPreferences = { ...preferences, favoriteModels: nextFavs };
+      setPreferences(nextPrefs);
+      const saved = await bridge.savePreferences(nextPrefs);
+      setPreferences(saved);
+    },
+    [bridge, preferences]
+  );
+
   // Global IDE keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -431,6 +457,9 @@ export const App: React.FC = () => {
       if (key === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (key === 'm') {
+        e.preventDefault();
+        setCatalogOpen((v) => !v);
       } else if (key === 'b') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
@@ -461,6 +490,18 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRenameChat = async (id: string, title: string) => {
+    await bridge.updateConversation(id, { title });
+    const refreshed = await bridge.listConversations(searchQuery);
+    setConversations(refreshed);
+  };
+
+  const handleSetChatFolder = async (id: string, folder: string) => {
+    await bridge.updateConversation(id, { folder });
+    const refreshed = await bridge.listConversations(searchQuery);
+    setConversations(refreshed);
+  };
+
   const handleTogglePinChat = async (id: string, pinned: boolean) => {
     await bridge.updateConversation(id, { pinned });
     const refreshed = await bridge.listConversations(searchQuery);
@@ -486,7 +527,7 @@ export const App: React.FC = () => {
       setInspectorTab('code');
       setInspectorOpen(true);
     } catch {
-      // ignore unreadable binary files
+      // ignore binary files
     }
   };
 
@@ -500,23 +541,72 @@ export const App: React.FC = () => {
     setAttachedFiles((prev) => (prev.includes(relativePath) ? prev : [...prev, relativePath]));
   };
 
+  const handleDropFiles = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length === 0) return;
+
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const dataUrl = ev.target?.result;
+          if (typeof dataUrl !== 'string') return;
+          const comma = dataUrl.indexOf(',');
+          const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+          setDroppedImages((prev) => [
+            ...prev,
+            {
+              id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              base64,
+              mimeType: file.type || 'image/png',
+              name: file.name,
+              sizeBytes: file.size,
+            },
+          ]);
+        };
+        reader.readAsDataURL(file);
+      } else if (file.size <= 300_000) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const textContent = ev.target?.result;
+          if (typeof textContent !== 'string') return;
+          setDroppedContextFiles((prev) => [
+            ...prev.filter((x) => x.name !== file.name),
+            { name: file.name, content: textContent },
+          ]);
+          setAttachedFiles((prev) => (prev.includes(file.name) ? prev : [...prev, file.name]));
+        };
+        reader.readAsText(file);
+      }
+    }
+  };
+
   const handleSend = async (text: string, images: ImageAttachment[]) => {
     setAccountAttention(null);
 
     let fullContent = text;
-    if (attachedFiles.length > 0 && workspacePath && bridge.isDesktop) {
+    if (attachedFiles.length > 0) {
       const fileSections: string[] = [];
       for (const rel of attachedFiles) {
-        try {
-          const raw = await bridge.readWorkspaceFile(workspacePath, rel);
-          const clipped = raw.length > 32_000 ? `${raw.slice(0, 32_000)}\n... (обрезано)` : raw;
+        const dropped = droppedContextFiles.find((d) => d.name === rel);
+        if (dropped) {
+          const clipped = dropped.content.length > 32_000 ? `${dropped.content.slice(0, 32_000)}\n... (обрезано)` : dropped.content;
           fileSections.push(`\n\n---\n[Контекст файла: ${rel}]\n\`\`\`\n${clipped}\n\`\`\``);
-        } catch {
-          fileSections.push(`\n\n---\n[Контекст файла: ${rel}]\n(не удалось прочитать файл)`);
+        } else if (workspacePath && bridge.isDesktop) {
+          try {
+            const raw = await bridge.readWorkspaceFile(workspacePath, rel);
+            const clipped = raw.length > 32_000 ? `${raw.slice(0, 32_000)}\n... (обрезано)` : raw;
+            fileSections.push(`\n\n---\n[Контекст файла: ${rel}]\n\`\`\`\n${clipped}\n\`\`\``);
+          } catch {
+            fileSections.push(`\n\n---\n[Контекст файла: ${rel}]\n(не удалось прочитать файл)`);
+          }
         }
       }
       fullContent = `${text || 'Проанализируй прикреплённые файлы.'}${fileSections.join('')}`;
       setAttachedFiles([]);
+      setDroppedContextFiles([]);
     }
 
     let convId: string;
@@ -535,19 +625,35 @@ export const App: React.FC = () => {
       setActiveConversationId(conv.id);
     }
 
-    const effectiveAgent = bridge.isDesktop && agentMode;
     const res = await bridge.sendMessage({
       conversationId: convId,
       content: fullContent,
       images,
       provider,
       model,
-      agentMode: effectiveAgent,
+      agentMode: bridge.isDesktop && agentMode,
       approvalPolicy,
     });
 
     setStreamingMessageId(res.assistantMessageId);
     const freshMessages = await bridge.listMessages(convId);
+    setMessages(freshMessages);
+  };
+
+  const handleEditUserMessage = async (msg: ChatMessageRecord, newContent: string) => {
+    if (!activeConversationId || streamingMessageId) return;
+    await bridge.deleteMessagesFrom(activeConversationId, msg.createdAt);
+    const res = await bridge.sendMessage({
+      conversationId: activeConversationId,
+      content: newContent,
+      images: msg.images || [],
+      provider,
+      model,
+      agentMode: bridge.isDesktop && agentMode,
+      approvalPolicy,
+    });
+    setStreamingMessageId(res.assistantMessageId);
+    const freshMessages = await bridge.listMessages(activeConversationId);
     setMessages(freshMessages);
   };
 
@@ -564,8 +670,7 @@ export const App: React.FC = () => {
     }
     if (!lastUser) return;
 
-    await bridge.deleteMessage(lastMsg.id);
-    await bridge.deleteMessage(lastUser.id);
+    await bridge.deleteMessagesFrom(activeConversationId, lastUser.createdAt);
     const res = await bridge.sendMessage({
       conversationId: activeConversationId,
       content: lastUser.content,
@@ -578,6 +683,46 @@ export const App: React.FC = () => {
     setStreamingMessageId(res.assistantMessageId);
     const freshMessages = await bridge.listMessages(activeConversationId);
     setMessages(freshMessages);
+  };
+
+  const handleRollbackTool = async (snapshot: FileRollbackSnapshot) => {
+    const res = await bridge.rollbackFile(workspacePath, snapshot);
+    if (res.ok && workspacePath) {
+      void loadWorkspaceTree(workspacePath);
+      if (openFilePath === snapshot.relativePath) {
+        void handleOpenFile(snapshot.relativePath);
+      }
+    }
+    return res;
+  };
+
+  const handleAdoptArenaWinner = async (
+    winProvider: SelectableProvider,
+    winModel: string,
+    promptText: string,
+    answerText: string
+  ) => {
+    const conv = await bridge.createConversation({
+      title: promptText.slice(0, 46) || 'Arena результат',
+      provider: winProvider,
+      model: winModel,
+      agentMode: bridge.isDesktop ? agentMode : false,
+      workspacePath,
+    });
+    await bridge.addManualMessage({ conversationId: conv.id, role: 'user', content: promptText });
+    await bridge.addManualMessage({
+      conversationId: conv.id,
+      role: 'assistant',
+      content: answerText,
+      provider: winProvider,
+      model: winModel,
+    });
+    setConversations((prev) => [conv, ...prev]);
+    setActiveConversationId(conv.id);
+    setProvider(winProvider);
+    setModel(winModel);
+    const fresh = await bridge.listMessages(conv.id);
+    setMessages(fresh);
   };
 
   const handleActivitySelect = (nextMode: SidebarMode) => {
@@ -620,33 +765,54 @@ export const App: React.FC = () => {
     return `${info.name} · ${shortM}`;
   }, [provider, model, webAccounts, config]);
 
-  // Quick-switch pills ONLY for actually ready accounts & configured APIs (zero clutter!)
+  // Quick-switch pills: Starred Favorites FIRST, then ready accounts & configured APIs!
   const quickSwitchItems = useMemo(() => {
-    const list: Array<{ key: string; label: string; provider: SelectableProvider; model: string }> = [];
+    const list: Array<{ key: string; label: string; provider: SelectableProvider; model: string; fav?: boolean }> = [];
+    const seen = new Set<string>();
+
+    for (const favKey of preferences.favoriteModels) {
+      const sep = favKey.indexOf('::');
+      if (sep === -1) continue;
+      const p = favKey.slice(0, sep) as SelectableProvider;
+      const m = favKey.slice(sep + 2);
+      if (p.startsWith('account:')) {
+        const acc = webAccounts.find((a) => `account:${a.id}` === p);
+        if (!acc) continue;
+        const base = acc.label.replace(/\s*\(Аккаунт.*\)$/i, '');
+        list.push({ key: favKey, label: m ? `${base} · ${m}` : base, provider: p, model: m, fav: true });
+        seen.add(favKey);
+      } else if (config?.providers[p as ProviderId]?.configured) {
+        const shortM = m.includes('/') ? m.split('/').pop() || m : m;
+        list.push({ key: favKey, label: shortM || config.providers[p as ProviderId].name, provider: p, model: m, fav: true });
+        seen.add(favKey);
+      }
+    }
+
     if (bridge.isDesktop) {
       for (const acc of webAccounts.filter((a) => a.signedIn)) {
+        const k = `account:${acc.id}::`;
+        if (seen.has(k)) continue;
         list.push({
-          key: `acc:${acc.id}`,
+          key: k,
           label: acc.label.replace(/\s*\(Аккаунт.*\)$/i, ''),
           provider: `account:${acc.id}`,
           model: '',
         });
+        seen.add(k);
       }
     }
     if (config) {
       for (const pid of config.providerOrder) {
         const info = config.providers[pid];
         if (!info?.configured) continue;
-        list.push({
-          key: `api:${pid}`,
-          label: info.name,
-          provider: pid,
-          model: info.defaultModel,
-        });
+        const k = `${pid}::${info.defaultModel}`;
+        if (seen.has(k)) continue;
+        list.push({ key: k, label: info.name, provider: pid, model: info.defaultModel });
+        seen.add(k);
       }
     }
-    return list.slice(0, 5);
-  }, [bridge.isDesktop, webAccounts, config]);
+    return list.slice(0, 6);
+  }, [bridge.isDesktop, webAccounts, config, preferences.favoriteModels]);
 
   const workspaceShort = workspacePath ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath : '';
   const connectedMcpTools = mcpServers.reduce((acc, s) => acc + (s.connected ? s.toolCount : 0), 0);
@@ -694,7 +860,11 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className={`ide-root font-${preferences.fontSize} ${bridge.isDesktop ? 'desktop-shell' : 'web-shell'}`}>
+    <div
+      className={`ide-root theme-${preferences.theme} font-${preferences.fontSize} ${
+        bridge.isDesktop ? 'desktop-shell' : 'web-shell'
+      }`}
+    >
       {/* Custom Frameless Monochrome Titlebar */}
       <header className="ide-titlebar">
         <div className="titlebar-left">
@@ -723,7 +893,17 @@ export const App: React.FC = () => {
                 title={workspacePath || 'Выбрать рабочую папку проекта'}
               >
                 <FolderOpen size={11} />
-                <span>{workspaceShort ? `Workspace: ${workspaceShort}` : 'Workspace: Выбрать папку'}</span>
+                <span>{workspaceShort ? `Workspace: ${workspaceShort}` : 'Workspace: Выбрать'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="titlebar-pill-btn"
+                onClick={() => setCatalogOpen(true)}
+                title="Открыть каталог всех доступных моделей (Ctrl+M)"
+              >
+                <Sparkles size={11} />
+                <span>Все модели</span>
               </button>
 
               <button
@@ -802,6 +982,14 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
+                className={`activity-btn ${catalogOpen ? 'active' : ''}`}
+                onClick={() => setCatalogOpen(true)}
+                title="Все модели — Каталог (Ctrl+M)"
+              >
+                <Sparkles size={17} />
+              </button>
+              <button
+                type="button"
                 className={`activity-btn ${sidebarOpen && sidebarMode === 'providers' ? 'active' : ''}`}
                 onClick={() => handleActivitySelect('providers')}
                 title="Аккаунты, API и MCP"
@@ -818,6 +1006,14 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
+                className={`activity-btn ${arenaOpen ? 'active' : ''}`}
+                onClick={() => setArenaOpen(true)}
+                title="Arena Mode — сравнить модели"
+              >
+                <Layers size={17} />
+              </button>
+              <button
+                type="button"
                 className={`activity-btn ${inspectorOpen && inspectorTab === 'terminal' ? 'active' : ''}`}
                 onClick={() => {
                   if (inspectorOpen && inspectorTab === 'terminal') {
@@ -827,7 +1023,7 @@ export const App: React.FC = () => {
                     setInspectorOpen(true);
                   }
                 }}
-                title="Терминал (Ctrl+J)"
+                title="Живой терминал (Ctrl+J)"
               >
                 <Terminal size={17} />
               </button>
@@ -859,8 +1055,10 @@ export const App: React.FC = () => {
           activeConversationId={activeConversationId}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          onNewChat={() => void handleNewChat()}
+          onNewChat={(folder) => void handleNewChat(folder)}
           onSelectChat={handleSelectChat}
+          onRenameChat={(id, title) => void handleRenameChat(id, title)}
+          onSetChatFolder={(id, folder) => void handleSetChatFolder(id, folder)}
           onTogglePinChat={(id, pinned) => void handleTogglePinChat(id, pinned)}
           onDeleteChat={(id) => void handleDeleteChat(id)}
           workspacePath={workspacePath}
@@ -880,6 +1078,8 @@ export const App: React.FC = () => {
               setWebAccounts(refreshed);
             });
           }}
+          onOpenCatalog={() => setCatalogOpen(true)}
+          onOpenArena={() => setArenaOpen(true)}
           phoneStatus={phoneStatus}
           onOpenSettings={(tab = 'accounts') => {
             setSettingsTab(tab);
@@ -887,8 +1087,28 @@ export const App: React.FC = () => {
           }}
         />
 
-        {/* Center Chat & Hardcore Agent Workspace */}
-        <main className="aether-main">
+        {/* Center Chat & Hardcore Agent Workspace (supports Drag & Drop!) */}
+        <main
+          className="aether-main"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDraggingOver) setIsDraggingOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setIsDraggingOver(false);
+          }}
+          onDrop={handleDropFiles}
+        >
+          {isDraggingOver && (
+            <div className="drop-overlay">
+              <div className="drop-overlay-card">
+                <Sparkles size={22} />
+                <strong>Отпустите файлы или скриншоты</strong>
+                <span>Изображения прикрепятся к Vision, текстовые файлы — как контекст @file</span>
+              </div>
+            </div>
+          )}
+
           {/* Top Model & Autonomous Agent Control Strip */}
           <div className="workspace-control-strip">
             <div className="control-strip-row">
@@ -910,6 +1130,26 @@ export const App: React.FC = () => {
                   }}
                 />
 
+                <button
+                  type="button"
+                  className="strip-catalog-btn"
+                  onClick={() => setCatalogOpen(true)}
+                  title="Открыть полный каталог всех доступных моделей с фильтрами и Избранным (Ctrl+M)"
+                >
+                  <Sparkles size={11} />
+                  <span>Все модели</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="strip-mini-btn"
+                  onClick={() => setArenaOpen(true)}
+                  title="Arena Mode: отправить промпт сразу в 2–3 модели и сравнить ответы"
+                >
+                  <Layers size={11} />
+                  <span>Arena</span>
+                </button>
+
                 {activeAccountObj && (
                   <button
                     type="button"
@@ -920,7 +1160,7 @@ export const App: React.FC = () => {
                         setWebAccounts(refreshed);
                       });
                     }}
-                    title="Открыть окно браузера аккаунта для входа или просмотра"
+                    title="Открыть окно браузера аккаунта"
                   >
                     <Globe size={11} />
                     <span>{activeAccountObj.signedIn ? 'Окно' : 'Войти'}</span>
@@ -934,7 +1174,7 @@ export const App: React.FC = () => {
                     type="button"
                     className={`agent-mode-pill ${agentMode ? 'on' : ''}`}
                     onClick={handleToggleAgentMode}
-                    title="Переключить автономный Agent Mode (файлы, терминал, MCP)"
+                    title="Переключить автономный Agent Mode (файлы, браузер, терминал, MCP)"
                   >
                     <Zap size={11} />
                     <span>AGENT MODE: {agentMode ? 'AUTONOMOUS (ON)' : 'CHAT ONLY (OFF)'}</span>
@@ -958,7 +1198,7 @@ export const App: React.FC = () => {
               <div className="control-strip-subrow">
                 <div className="quick-switch-pills">
                   {quickSwitchItems.map((item) => {
-                    const active = provider === item.provider;
+                    const active = provider === item.provider && (item.fav ? (model || '') === item.model : true);
                     return (
                       <button
                         key={item.key}
@@ -966,7 +1206,11 @@ export const App: React.FC = () => {
                         className={`quick-model-pill ${active ? 'active' : ''}`}
                         onClick={() => handleSelectProviderAndModel(item.provider, item.model)}
                       >
-                        <span className="status-dot green" style={{ width: 5, height: 5 }} />
+                        {item.fav ? (
+                          <Star size={9} fill="currentColor" />
+                        ) : (
+                          <span className="status-dot green" style={{ width: 5, height: 5 }} />
+                        )}
                         <span>{item.label}</span>
                       </button>
                     );
@@ -1001,11 +1245,18 @@ export const App: React.FC = () => {
                   <div className="empty-emblem">
                     <AetherGlyph size={44} />
                   </div>
-                  <h1>Aether Agent &amp; Chat</h1>
+                  <h1>Aether v2.0 · Agent &amp; Chat</h1>
                   <p>
-                    Универсальный чат-бот и автономный агент: выбирайте только подключённые модели из ваших аккаунтов Google / ChatGPT / Claude или API.
+                    Универсальный чат-бот и автономный агент: только ваши подключённые модели, каталог «Все модели», Arena Mode и полный контроль над проектом.
                   </p>
                   <div className="quick-cards">
+                    <button type="button" className="quick-card" onClick={() => setCatalogOpen(true)}>
+                      <div className="quick-card-head">
+                        <Sparkles size={13} />
+                        <strong>Каталог «Все модели» (Ctrl+M)</strong>
+                      </div>
+                      <span>Группировка по задачам (Код / Фото / Думающие / Быстрые) и Избранное ⭐</span>
+                    </button>
                     {bridge.isDesktop ? (
                       <>
                         <button
@@ -1020,76 +1271,38 @@ export const App: React.FC = () => {
                             <Globe size={13} />
                             <strong>Войти в Google / ChatGPT / Claude</strong>
                           </div>
-                          <span>Используйте модели своих подписок прямо в чате и Agent Mode</span>
+                          <span>Авто-обнаружение моделей и работа даже в автономном Agent Mode</span>
                         </button>
-                        <button
-                          type="button"
-                          className="quick-card"
-                          onClick={() => void handlePickWorkspace()}
-                        >
+                        <button type="button" className="quick-card" onClick={() => void handlePickWorkspace()}>
                           <div className="quick-card-head">
                             <FolderOpen size={13} />
                             <strong>Открыть папку проекта</strong>
                           </div>
-                          <span>Проводник, контекст @файл, правки diff, терминал и MCP</span>
+                          <span>Файлы, откат правок (Undo), .aetherrules, живой терминал и MCP</span>
                         </button>
-                        <button
-                          type="button"
-                          className="quick-card"
-                          onClick={() => {
-                            setSettingsTab('keys');
-                            setSettingsOpen(true);
-                          }}
-                        >
+                        <button type="button" className="quick-card" onClick={() => setArenaOpen(true)}>
                           <div className="quick-card-head">
-                            <Sparkles size={13} />
-                            <strong>Подключить API или Local Ollama</strong>
+                            <Layers size={13} />
+                            <strong>Arena Mode (Сравнить модели)</strong>
                           </div>
-                          <span>Добавьте только нужные ключи — без лишних списков</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="quick-card"
-                          onClick={() => {
-                            setSettingsTab('agent');
-                            setSettingsOpen(true);
-                          }}
-                        >
-                          <div className="quick-card-head">
-                            <Bot size={13} />
-                            <strong>Настроить автономного агента</strong>
-                          </div>
-                          <span>Лимит шагов, инструменты, персона, температура и MCP</span>
+                          <span>Отправьте один промпт сразу в 2–3 модели и выберите лучший ответ</span>
                         </button>
                       </>
                     ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="quick-card"
-                          onClick={() => {
-                            setSettingsTab('keys');
-                            setSettingsOpen(true);
-                          }}
-                        >
-                          <div className="quick-card-head">
-                            <Sparkles size={13} />
-                            <strong>Подключить API-ключи</strong>
-                          </div>
-                          <span>В выборе моделей появятся только подключённые провайдеры</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="quick-card"
-                          onClick={() => setPaletteOpen(true)}
-                        >
-                          <div className="quick-card-head">
-                            <Search size={13} />
-                            <strong>Палитра команд (Ctrl+K)</strong>
-                          </div>
-                          <span>Быстрый переход по чатам, вставка скриншотов Ctrl+V</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className="quick-card"
+                        onClick={() => {
+                          setSettingsTab('keys');
+                          setSettingsOpen(true);
+                        }}
+                      >
+                        <div className="quick-card-head">
+                          <Settings size={13} />
+                          <strong>Подключить API-ключи</strong>
+                        </div>
+                        <span>В каталоге появятся только подключённые провайдеры</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1105,6 +1318,8 @@ export const App: React.FC = () => {
                       thinkingDefaultOpen={preferences.thinkingDefaultOpen}
                       canRegenerate={isLastAssistant}
                       onRegenerate={() => void handleRegenerate()}
+                      onEditUserMessage={(orig, next) => void handleEditUserMessage(orig, next)}
+                      onRollbackTool={bridge.isDesktop ? handleRollbackTool : undefined}
                     />
                   );
                 })
@@ -1116,15 +1331,7 @@ export const App: React.FC = () => {
           {accountAttention && (
             <div style={{ padding: '0 18px' }}>
               <div className="approval-banner">
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 10,
-                    flexWrap: 'wrap',
-                  }}
-                >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12.5 }}>{accountAttention.message}</span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
@@ -1134,18 +1341,12 @@ export const App: React.FC = () => {
                       onClick={async () => {
                         await bridge.openAccountWindow(accountAttention.accountId);
                         setAccountAttention(null);
-                        const refreshed = await bridge.listWebAccounts();
-                        setWebAccounts(refreshed);
                       }}
                     >
                       <Globe size={12} />
                       Открыть окно аккаунта
                     </button>
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      onClick={() => setAccountAttention(null)}
-                    >
+                    <button type="button" className="btn-icon" onClick={() => setAccountAttention(null)}>
                       <X size={14} />
                     </button>
                   </div>
@@ -1157,14 +1358,7 @@ export const App: React.FC = () => {
           {pendingApproval && (
             <div style={{ padding: '0 18px' }}>
               <div className="approval-banner">
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 10,
-                  }}
-                >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                   <strong className="mono" style={{ fontSize: 12.5 }}>
                     APPROVAL REQUIRED · {pendingApproval.toolName}
                   </strong>
@@ -1185,12 +1379,7 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="btn-ghost"
-                      style={{
-                        padding: '4px 11px',
-                        fontSize: 12,
-                        color: 'var(--red)',
-                        borderColor: 'rgba(248,113,113,0.4)',
-                      }}
+                      style={{ padding: '4px 11px', fontSize: 12, color: 'var(--red)', borderColor: 'rgba(239,68,68,0.4)' }}
                       onClick={() => {
                         const req = pendingApproval;
                         setPendingApproval(null);
@@ -1202,9 +1391,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {pendingApproval.summary}
-                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{pendingApproval.summary}</div>
                 {pendingApproval.previewDiff && (
                   <pre className="tool-card-body" style={{ borderRadius: 7, background: '#09090b' }}>
                     {pendingApproval.previewDiff}
@@ -1223,9 +1410,13 @@ export const App: React.FC = () => {
             activeLabel={activeModelSummary}
             mcpToolCount={connectedMcpTools}
             attachedFiles={attachedFiles}
-            onRemoveAttachedFile={(rel) =>
-              setAttachedFiles((prev) => prev.filter((item) => item !== rel))
-            }
+            droppedImages={droppedImages}
+            promptTemplates={preferences.promptTemplates}
+            onConsumeDroppedImages={() => setDroppedImages([])}
+            onRemoveAttachedFile={(rel) => {
+              setAttachedFiles((prev) => prev.filter((item) => item !== rel));
+              setDroppedContextFiles((prev) => prev.filter((item) => item.name !== rel));
+            }}
             onOpenFilesSidebar={() => {
               if (!workspacePath) {
                 void handlePickWorkspace();
@@ -1242,6 +1433,8 @@ export const App: React.FC = () => {
               setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
               setSettingsOpen(true);
             }}
+            onOpenCatalog={() => setCatalogOpen(true)}
+            onOpenArena={() => setArenaOpen(true)}
             onToggleAgentMode={handleToggleAgentMode}
             onNewChat={() => void handleNewChat()}
             onSend={(t, imgs) => void handleSend(t, imgs)}
@@ -1251,7 +1444,7 @@ export const App: React.FC = () => {
           />
         </main>
 
-        {/* Right AGENT INSPECTOR / Code / Terminal Panel */}
+        {/* Right AGENT INSPECTOR / Code / Streaming Terminal */}
         {bridge.isDesktop && inspectorOpen && (
           <InspectorPanel
             bridge={bridge}
@@ -1277,8 +1470,8 @@ export const App: React.FC = () => {
             onSaveFile={handleSaveOpenFile}
             onAttachFileToChat={handleAttachFile}
             onAskAiToFix={(cmd, out) => {
-              const prompt = `Команда \`${cmd}\` завершилась с ошибкой. Объясни причину и исправь:\n\n\`\`\`\n${out.slice(0, 6000)}\n\`\`\``;
-              void handleSend(prompt, []);
+              const promptText = `Команда \`${cmd}\` завершилась с ошибкой. Объясни причину и исправь:\n\n\`\`\`\n${out.slice(0, 6000)}\n\`\`\``;
+              void handleSend(promptText, []);
             }}
             toolCalls={allToolCalls}
             onClose={() => setInspectorOpen(false)}
@@ -1296,12 +1489,7 @@ export const App: React.FC = () => {
 
           {bridge.isDesktop && (
             <>
-              <button
-                type="button"
-                className="statusbar-item clickable"
-                onClick={() => void handlePickWorkspace()}
-                title={workspacePath || 'Выбрать папку проекта'}
-              >
+              <button type="button" className="statusbar-item clickable" onClick={() => void handlePickWorkspace()}>
                 <FolderOpen size={11} />
                 <span>{workspaceShort || 'Без папки'}</span>
               </button>
@@ -1310,7 +1498,6 @@ export const App: React.FC = () => {
                 type="button"
                 className={`statusbar-item clickable ${agentMode ? 'highlight' : ''}`}
                 onClick={handleToggleAgentMode}
-                title="Переключить Agent Mode"
               >
                 <Bot size={11} />
                 <span>{agentMode ? 'Autonomous Agent' : 'Chat Mode'}</span>
@@ -1323,7 +1510,6 @@ export const App: React.FC = () => {
                   setSettingsTab('mcp');
                   setSettingsOpen(true);
                 }}
-                title="MCP-серверы"
               >
                 <span className="mono">MCP:{connectedMcpTools}</span>
               </button>
@@ -1346,20 +1532,49 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <span className="statusbar-item mono" title="Текущая модель">
+          <button type="button" className="statusbar-item clickable mono" onClick={() => setCatalogOpen(true)}>
+            <Sparkles size={11} />
             <span>{activeModelSummary}</span>
-          </span>
+          </button>
 
-          <button
-            type="button"
-            className="statusbar-item clickable mono"
-            onClick={() => setPaletteOpen(true)}
-            title="Палитра команд"
-          >
+          <button type="button" className="statusbar-item clickable mono" onClick={() => setPaletteOpen(true)}>
             <span>Ctrl+K</span>
           </button>
         </div>
       </footer>
+
+      <ModelsCatalogModal
+        open={catalogOpen}
+        isDesktop={bridge.isDesktop}
+        config={config}
+        webAccounts={webAccounts}
+        modelsByProvider={modelsByProvider}
+        activeProvider={provider}
+        activeModel={model}
+        favoriteModels={preferences.favoriteModels}
+        loadingModels={loadingModels}
+        onClose={() => setCatalogOpen(false)}
+        onSelect={handleSelectProviderAndModel}
+        onToggleFavorite={(k) => void handleToggleFavoriteModel(k)}
+        onRefreshProvider={(pid) => void refreshModelsFor(pid)}
+        onRefreshAccountModels={async (accId) => {
+          const list = await bridge.refreshAccountModels(accId);
+          setWebAccounts(list);
+        }}
+        onOpenSettings={(tab) => {
+          setSettingsTab(tab);
+          setSettingsOpen(true);
+        }}
+      />
+
+      <ArenaModal
+        open={arenaOpen}
+        bridge={bridge}
+        config={config}
+        webAccounts={webAccounts}
+        onClose={() => setArenaOpen(false)}
+        onAdoptWinner={(p, m, pr, ans) => void handleAdoptArenaWinner(p, m, pr, ans)}
+      />
 
       <CommandPalette
         open={paletteOpen}
@@ -1373,6 +1588,8 @@ export const App: React.FC = () => {
         onPickWorkspace={() => void handlePickWorkspace()}
         onToggleAgentMode={handleToggleAgentMode}
         onToggleInspector={() => setInspectorOpen((v) => !v)}
+        onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenArena={() => setArenaOpen(true)}
         onOpenSettings={(tab) => {
           setSettingsTab(tab);
           setSettingsOpen(true);

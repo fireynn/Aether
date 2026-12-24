@@ -2,28 +2,34 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileCode,
   Image as ImageIcon,
+  Mic,
+  MicOff,
   Plus,
   Send,
   Square,
   X,
   Zap,
 } from 'lucide-react';
-import type { ImageAttachment } from '@aether/ai-core';
+import type { ImageAttachment, PromptTemplateItem } from '@aether/ai-core';
 
-interface SlashCommand {
+interface SlashEntry {
   cmd: string;
   label: string;
   desc: string;
+  insertText?: string;
+  action?: 'agent' | 'clear' | 'settings' | 'models' | 'arena';
 }
 
-const SLASH_COMMANDS: SlashCommand[] = [
-  { cmd: '/fix', label: '/fix', desc: 'Найти и исправить ошибку в коде' },
-  { cmd: '/explain', label: '/explain', desc: 'Подробно объяснить код или задачу' },
-  { cmd: '/review', label: '/review', desc: 'Сделать код-ревью и найти уязвимости' },
-  { cmd: '/agent', label: '/agent', desc: 'Переключить Autonomous Agent Mode' },
-  { cmd: '/clear', label: '/clear', desc: 'Создать новый чистый чат' },
-  { cmd: '/settings', label: '/settings', desc: 'Открыть настройки Aether' },
-];
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<{ 0?: { transcript?: string }; isFinal?: boolean }> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
 
 interface ComposerProps {
   isDesktop: boolean;
@@ -34,10 +40,15 @@ interface ComposerProps {
   activeLabel: string;
   mcpToolCount: number;
   attachedFiles: string[];
+  droppedImages: ImageAttachment[];
+  promptTemplates: PromptTemplateItem[];
+  onConsumeDroppedImages: () => void;
   onRemoveAttachedFile: (relPath: string) => void;
   onOpenFilesSidebar: () => void;
   onOpenMcpSettings: () => void;
   onOpenSettings: () => void;
+  onOpenCatalog: () => void;
+  onOpenArena: () => void;
   onToggleAgentMode: () => void;
   onNewChat: () => void;
   onSend: (text: string, images: ImageAttachment[]) => void;
@@ -53,10 +64,15 @@ export const Composer: React.FC<ComposerProps> = ({
   activeLabel,
   mcpToolCount,
   attachedFiles,
+  droppedImages,
+  promptTemplates,
+  onConsumeDroppedImages,
   onRemoveAttachedFile,
   onOpenFilesSidebar,
   onOpenMcpSettings,
   onOpenSettings,
+  onOpenCatalog,
+  onOpenArena,
   onToggleAgentMode,
   onNewChat,
   onSend,
@@ -65,8 +81,17 @@ export const Composer: React.FC<ComposerProps> = ({
   const [text, setText] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [slashIdx, setSlashIdx] = useState(0);
+  const [listening, setListening] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    if (droppedImages.length > 0) {
+      setImages((prev) => [...prev, ...droppedImages]);
+      onConsumeDroppedImages();
+    }
+  }, [droppedImages, onConsumeDroppedImages]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -75,11 +100,39 @@ export const Composer: React.FC<ComposerProps> = ({
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [text]);
 
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const allSlashCommands = useMemo<SlashEntry[]>(() => {
+    const fromTemplates: SlashEntry[] = promptTemplates.map((t) => ({
+      cmd: t.command.startsWith('/') ? t.command.toLowerCase() : `/${t.command.toLowerCase()}`,
+      label: t.command.startsWith('/') ? t.command : `/${t.command}`,
+      desc: t.title,
+      insertText: t.content,
+    }));
+
+    const builtins: SlashEntry[] = [
+      { cmd: '/models', label: '/models', desc: 'Открыть каталог «Все модели»', action: 'models' },
+      { cmd: '/arena', label: '/arena', desc: 'Сравнить 2–3 модели рядом (Arena)', action: 'arena' },
+      { cmd: '/agent', label: '/agent', desc: 'Переключить Autonomous Agent Mode', action: 'agent' },
+      { cmd: '/clear', label: '/clear', desc: 'Создать новый чистый чат', action: 'clear' },
+      { cmd: '/settings', label: '/settings', desc: 'Открыть настройки Aether', action: 'settings' },
+    ];
+    return [...fromTemplates, ...builtins];
+  }, [promptTemplates]);
+
   const slashMatches = useMemo(() => {
     if (!text.startsWith('/') || text.includes('\n') || text.includes(' ')) return [];
     const firstToken = text.toLowerCase();
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(firstToken));
-  }, [text]);
+    return allSlashCommands.filter((c) => c.cmd.startsWith(firstToken));
+  }, [text, allSlashCommands]);
 
   useEffect(() => {
     setSlashIdx(0);
@@ -122,28 +175,72 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const applySlashCommand = (cmd: SlashCommand) => {
-    if (cmd.cmd === '/agent') {
+  const toggleVoiceInput = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) return;
+
+    const rec = new Ctor();
+    rec.lang = 'ru-RU';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (ev) => {
+      const chunks: string[] = [];
+      for (let i = 0; i < ev.results.length; i++) {
+        const piece = ev.results[i]?.[0]?.transcript;
+        if (piece) chunks.push(piece);
+      }
+      const spoken = chunks.join(' ').trim();
+      if (spoken) {
+        setText((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  const applySlashCommand = (entry: SlashEntry) => {
+    if (entry.action === 'agent') {
       if (isDesktop) onToggleAgentMode();
       setText('');
       return;
     }
-    if (cmd.cmd === '/clear') {
+    if (entry.action === 'clear') {
       onNewChat();
       setText('');
       return;
     }
-    if (cmd.cmd === '/settings') {
+    if (entry.action === 'settings') {
       onOpenSettings();
       setText('');
       return;
     }
-    const templates: Record<string, string> = {
-      '/fix': 'Найди и исправь ошибку в этом коде: ',
-      '/explain': 'Подробно и понятно объясни, как это работает: ',
-      '/review': 'Проведи код-ревью, найди риски и предложи улучшения: ',
-    };
-    setText(templates[cmd.cmd] || `${cmd.cmd} `);
+    if (entry.action === 'models') {
+      onOpenCatalog();
+      setText('');
+      return;
+    }
+    if (entry.action === 'arena') {
+      onOpenArena();
+      setText('');
+      return;
+    }
+    setText(entry.insertText || `${entry.label} `);
     textareaRef.current?.focus();
   };
 
@@ -152,19 +249,9 @@ export const Composer: React.FC<ComposerProps> = ({
     const trimmed = text.trim();
     if (!trimmed && images.length === 0 && attachedFiles.length === 0) return;
 
-    if (trimmed === '/clear') {
-      onNewChat();
-      setText('');
-      return;
-    }
-    if (trimmed === '/agent' && isDesktop) {
-      onToggleAgentMode();
-      setText('');
-      return;
-    }
-    if (trimmed === '/settings') {
-      onOpenSettings();
-      setText('');
+    const exactAction = allSlashCommands.find((c) => c.action && c.cmd === trimmed.toLowerCase());
+    if (exactAction) {
+      applySlashCommand(exactAction);
       return;
     }
 
@@ -237,14 +324,24 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               className="composer-chip-btn"
               onClick={() => fileInputRef.current?.click()}
-              title="Прикрепить скриншот или фото (Ctrl+V)"
+              title="Прикрепить скриншот или перетащить файл (Drag & Drop / Ctrl+V)"
             >
               <ImageIcon size={12} />
-              <span>Фото / Ctrl+V</span>
+              <span>Фото / Drop</span>
+            </button>
+
+            <button
+              type="button"
+              className={`composer-chip-btn ${listening ? 'recording' : ''}`}
+              onClick={toggleVoiceInput}
+              title="Голосовой ввод (диктовка)"
+            >
+              {listening ? <MicOff size={12} /> : <Mic size={12} />}
+              <span>{listening ? 'Слушаю...' : 'Голос'}</span>
             </button>
 
             <span className="composer-hint-right">
-              {enterToSend ? 'Enter — отправка' : 'Ctrl+Enter — отправка'}
+              {enterToSend ? 'Enter — отправка · / шаблоны' : 'Ctrl+Enter — отправка'}
             </span>
           </div>
 
@@ -286,7 +383,7 @@ export const Composer: React.FC<ComposerProps> = ({
               placeholder={
                 agentMode
                   ? `Инструкция для Aether Agent (${activeLabel})...`
-                  : `Написать в ${activeLabel} (или / для команд, Ctrl+V — фото)...`
+                  : `Написать в ${activeLabel} (/ шаблоны, Ctrl+V — фото)...`
               }
               value={text}
               onChange={(e) => setText(e.target.value)}

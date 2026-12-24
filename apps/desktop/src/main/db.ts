@@ -246,6 +246,14 @@ export class AetherDatabase {
     this.flush();
   }
 
+  deleteMessagesFrom(conversationId: string, createdAtInclusive: number): void {
+    this.db.run('DELETE FROM messages WHERE conversation_id = ? AND created_at >= ?', [
+      conversationId,
+      createdAtInclusive,
+    ]);
+    this.flush();
+  }
+
   listMessages(conversationId: string): ChatMessageRecord[] {
     const stmt = this.db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC');
     stmt.bind([conversationId]);

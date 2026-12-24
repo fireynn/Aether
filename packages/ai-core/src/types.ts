@@ -63,6 +63,12 @@ export interface ImageAttachment {
   sizeBytes?: number;
 }
 
+export interface FileRollbackSnapshot {
+  relativePath: string;
+  existed: boolean;
+  previousContent: string;
+}
+
 export interface ToolCallRecord {
   id: string;
   name: string;
@@ -71,6 +77,8 @@ export interface ToolCallRecord {
   result?: string;
   diff?: string;
   durationMs?: number;
+  rollback?: FileRollbackSnapshot;
+  rolledBack?: boolean;
 }
 
 export interface ChatMessageRecord {
@@ -123,12 +131,21 @@ export interface WebAccountProfile {
   availableModels?: string[];
 }
 
+export interface PromptTemplateItem {
+  id: string;
+  command: string;
+  title: string;
+  content: string;
+}
+
 export type SystemPromptPresetId =
   | 'hardcore_agent'
   | 'chatbot'
   | 'senior_dev'
   | 'research'
   | 'custom';
+
+export type AetherThemeId = 'carbon' | 'graphite' | 'oled';
 
 export interface AppPreferences {
   maxAgentSteps: number;
@@ -137,13 +154,45 @@ export interface AppPreferences {
   historyLimit: number;
   systemPromptPreset: SystemPromptPresetId;
   customSystemPrompt: string;
+  userMemory: string;
   enabledTools: Record<string, boolean>;
   accountAgentBridge: boolean;
+  accountNewChatMode: boolean;
   thinkingDefaultOpen: boolean;
   enterToSend: boolean;
   fontSize: 'sm' | 'md' | 'lg';
+  theme: AetherThemeId;
   streamingEnabled: boolean;
+  favoriteModels: string[];
+  promptTemplates: PromptTemplateItem[];
 }
+
+export const DEFAULT_PROMPT_TEMPLATES: PromptTemplateItem[] = [
+  {
+    id: 'tpl_fix',
+    command: '/fix',
+    title: 'Найти и исправить баг',
+    content: 'Найди причину ошибки, исправь код и проверь сборку/тесты: ',
+  },
+  {
+    id: 'tpl_explain',
+    command: '/explain',
+    title: 'Подробное объяснение',
+    content: 'Подробно и понятным языком разбери, как это работает: ',
+  },
+  {
+    id: 'tpl_review',
+    command: '/review',
+    title: 'Код-ревью и безопасность',
+    content: 'Проведи жёсткое код-ревью: найди баги, гонки, уязвимости и предложи исправления: ',
+  },
+  {
+    id: 'tpl_plan',
+    command: '/plan',
+    title: 'Архитектурный план',
+    content: 'Составь пошаговый технический план реализации с чеклистом и оценкой рисков: ',
+  },
+];
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   maxAgentSteps: 20,
@@ -152,6 +201,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   historyLimit: 0,
   systemPromptPreset: 'hardcore_agent',
   customSystemPrompt: '',
+  userMemory: '',
   enabledTools: {
     list_files: true,
     read_file: true,
@@ -161,12 +211,17 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
     delete_file: true,
     run_command: true,
     fetch_web_page: true,
+    browse_page: true,
   },
   accountAgentBridge: true,
+  accountNewChatMode: false,
   thinkingDefaultOpen: false,
   enterToSend: true,
   fontSize: 'md',
+  theme: 'carbon',
   streamingEnabled: true,
+  favoriteModels: [],
+  promptTemplates: DEFAULT_PROMPT_TEMPLATES,
 };
 
 export const ACCOUNT_MODEL_PRESETS: Record<WebAccountService, string[]> = {
@@ -205,9 +260,9 @@ export const SYSTEM_PROMPT_PRESETS: Record<
 > = {
   hardcore_agent: {
     name: 'Hardcore Agent',
-    description: 'Автономный инженер: планирует шаги, проверяет код, запускает сборки и доводит задачу до конца.',
+    description: 'Автономный инженер: строит план, правит файлы, сам запускает сборки/тесты и доводит до идеала.',
     prompt:
-      'Ты — Aether Autonomous Agent. Действуй точно, системно и без воды. В задачах по коду сначала изучай структуру и файлы, вноси точные правки, проверяй результат командами и давай сжатый структурированный отчёт.',
+      'Ты — Aether Autonomous Agent. Действуй точно, системно и без воды. В сложных задачах сначала кратко сформулируй план шагов (Task Plan), изучи нужные файлы, внеси точные правки, обязательно проверь результат командой сборки/тестов (если есть ошибки — исправь их и перепроверь до успеха) и дай сжатый структурированный отчёт.',
   },
   chatbot: {
     name: 'Универсальный чат',
@@ -217,7 +272,7 @@ export const SYSTEM_PROMPT_PRESETS: Record<
   },
   senior_dev: {
     name: 'Senior Developer',
-    description: 'Фокус на чистую архитектуру, безопасность, производительность и готовый продакшн-код.',
+    description: 'Фокус на чистую архитектуру, безопасность, производительность и продакшн-код.',
     prompt:
       'Ты — ведущий архитектор и Senior-разработчик. Пиши чистый, типобезопасный и надёжный код без лишних объяснений; указывай риски, граничные случаи и оптимальные решения.',
   },

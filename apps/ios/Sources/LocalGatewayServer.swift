@@ -64,6 +64,7 @@ final class LocalGatewayServer: ObservableObject {
     let keyStore = KeychainStore()
     let router: ProviderRouter
     let backgroundKeeper = BackgroundKeeper()
+    weak var chatStore: MobileChatStore?
     private let proxyServer = ForwardProxyServer(port: 8081)
 
     private let bonjourType = "_aether._tcp"
@@ -514,7 +515,7 @@ final class LocalGatewayServer: ObservableObject {
             providersMap[p.rawValue] = entry
         }
 
-        let defaultProvider = readyCount >= 2 ? "auto" : (firstReady?.rawValue ?? "openrouter")
+        let defaultProvider = readyCount >= 2 ? "auto" : (firstReady?.rawValue ?? "auto")
         let root: [String: Any] = [
             "defaultProvider": defaultProvider,
             "providerOrder": AetherProvider.allCases.map(\.rawValue),
@@ -560,6 +561,7 @@ final class LocalGatewayServer: ObservableObject {
         let providerRaw = (obj["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "auto"
         let model = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let systemPrompt = obj["systemPrompt"] as? String
+        let temperature = obj["temperature"] as? Double
 
         var wireMessages: [WireChatMessage] = []
         if let rawMsgs = obj["messages"],
@@ -598,7 +600,8 @@ final class LocalGatewayServer: ObservableObject {
                         providerRaw: providerRaw,
                         model: model,
                         systemPrompt: systemPrompt,
-                        messages: wireMessages
+                        messages: wireMessages,
+                        temperature: temperature
                     ) { event in
                         var frameObj: [String: String] = [:]
                         switch event.kind {
@@ -643,7 +646,8 @@ final class LocalGatewayServer: ObservableObject {
                     providerRaw: providerRaw,
                     model: model,
                     systemPrompt: systemPrompt,
-                    messages: wireMessages
+                    messages: wireMessages,
+                    temperature: temperature
                 ) { _ in }
                 self.sendHTTP(
                     on: connection,
@@ -663,19 +667,23 @@ final class LocalGatewayServer: ObservableObject {
     }
 
     private func handleSyncExport(on connection: NWConnection) {
-        let convsObj = (try? JSONSerialization.jsonObject(with: syncedConversationsJSON)) ?? []
-        let msgsObj = (try? JSONSerialization.jsonObject(with: syncedMessagesJSON)) ?? []
-        let payload: [String: Any] = [
-            "exportedAt": Int64(Date().timeIntervalSince1970 * 1000),
-            "keys": keyStore.exportAllRuntimeKeys(),
-            "customBaseURL": keyStore.customBaseURL,
-            "customDefaultModel": keyStore.customDefaultModel,
-            "conversations": convsObj,
-            "messages": msgsObj
-        ]
-        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
-        appendLog("LAN Sync: отданы ключи и история на ПК")
-        sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { connection.cancel(); return }
+            let exported = self.chatStore?.exportForLanSync()
+            let convsObj: Any = exported?.conversations ?? ((try? JSONSerialization.jsonObject(with: self.syncedConversationsJSON)) ?? [])
+            let msgsObj: Any = exported?.messages ?? ((try? JSONSerialization.jsonObject(with: self.syncedMessagesJSON)) ?? [])
+            let payload: [String: Any] = [
+                "exportedAt": Int64(Date().timeIntervalSince1970 * 1000),
+                "keys": self.keyStore.exportAllRuntimeKeys(),
+                "customBaseURL": self.keyStore.customBaseURL,
+                "customDefaultModel": self.keyStore.customDefaultModel,
+                "conversations": convsObj,
+                "messages": msgsObj
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            self.appendLog("LAN Sync: отданы ключи и \(exported?.conversations.count ?? 0) чатов на ПК")
+            self.sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
+        }
     }
 
     private func handleSyncImport(req: GatewayHTTPRequest, on connection: NWConnection) {
@@ -693,6 +701,8 @@ final class LocalGatewayServer: ObservableObject {
         if let base = obj["customBaseURL"] as? String {
             keyStore.setCustomEndpoint(baseURL: base, defaultModel: (obj["customDefaultModel"] as? String) ?? keyStore.customDefaultModel)
         }
+        let incomingConvs = (obj["conversations"] as? [[String: Any]]) ?? []
+        let incomingMsgs = (obj["messages"] as? [[String: Any]]) ?? []
         if let convs = obj["conversations"], let d = try? JSONSerialization.data(withJSONObject: convs) {
             syncedConversationsJSON = d
         }
@@ -700,8 +710,14 @@ final class LocalGatewayServer: ObservableObject {
             syncedMessagesJSON = d
         }
         notifyKeysChanged()
-        appendLog("LAN Sync: получены ключи и история с ПК")
-        handleSyncExport(on: connection)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { connection.cancel(); return }
+            if !incomingConvs.isEmpty || !incomingMsgs.isEmpty {
+                self.chatStore?.importFromLanSync(conversations: incomingConvs, messages: incomingMsgs)
+            }
+            self.appendLog("LAN Sync: получены ключи и \(incomingConvs.count) чатов с ПК")
+            self.handleSyncExport(on: connection)
+        }
     }
 
     private func sendHTTP(

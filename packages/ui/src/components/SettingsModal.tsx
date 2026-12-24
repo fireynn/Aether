@@ -12,8 +12,10 @@ import {
 import {
   DEFAULT_APP_PREFERENCES,
   SYSTEM_PROMPT_PRESETS,
+  type AetherThemeId,
   type AppPreferences,
   type GatewayConfigPayload,
+  type PromptTemplateItem,
   type ProviderId,
   type SystemPromptPresetId,
   type WebAccountProfile,
@@ -21,7 +23,7 @@ import {
 import type { AetherBridge } from '../adapters/bridge.js';
 import type { McpServerStatus, PhoneGatewayStatus } from '../desktopTypes.js';
 
-export type SettingsTabId = 'accounts' | 'keys' | 'agent' | 'model' | 'mcp' | 'system';
+export type SettingsTabId = 'accounts' | 'keys' | 'agent' | 'model' | 'prompts' | 'mcp' | 'system';
 
 interface SettingsModalProps {
   open: boolean;
@@ -71,11 +73,12 @@ const TOOL_LABELS: Array<{ id: string; title: string; desc: string }> = [
   { id: 'list_files', title: 'list_files', desc: 'Просмотр файлов и директорий проекта' },
   { id: 'read_file', title: 'read_file', desc: 'Чтение исходного кода и конфигов' },
   { id: 'search_files', title: 'search_files', desc: 'Поиск подстрок по всему проекту' },
-  { id: 'edit_file', title: 'edit_file', desc: 'Точечное редактирование файлов (diff)' },
-  { id: 'write_file', title: 'write_file', desc: 'Создание и перезапись файлов' },
+  { id: 'edit_file', title: 'edit_file', desc: 'Точечное редактирование файлов (с откатом)' },
+  { id: 'write_file', title: 'write_file', desc: 'Создание и перезапись файлов (с откатом)' },
   { id: 'delete_file', title: 'delete_file', desc: 'Удаление файлов внутри workspace' },
   { id: 'run_command', title: 'run_command', desc: 'Запуск команд сборки, тестов и git' },
-  { id: 'fetch_web_page', title: 'fetch_web_page', desc: 'Загрузка документации и страниц по URL' },
+  { id: 'fetch_web_page', title: 'fetch_web_page', desc: 'Быстрая HTTP-загрузка страниц и API' },
+  { id: 'browse_page', title: 'browse_page', desc: 'Встроенный headless-браузер для JS-страниц и доки' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -103,6 +106,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
 
   const [prefsDraft, setPrefsDraft] = useState<AppPreferences>(preferences);
+  const [newTplCmd, setNewTplCmd] = useState('');
+  const [newTplTitle, setNewTplTitle] = useState('');
+  const [newTplBody, setNewTplBody] = useState('');
 
   const [phoneHost, setPhoneHost] = useState(phoneStatus.host || '172.20.10.1');
   const [phoneApiPort, setPhoneApiPort] = useState(String(phoneStatus.apiPort || 8080));
@@ -177,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated = await bridge.saveWebAccount(profile);
     onAccountsUpdated(updated);
     await bridge.openAccountWindow(id);
-    setNotice(`Открыто окно входа для ${profile.label}. Войдите один раз — модели аккаунта появятся в чате.`);
+    setNotice(`Открыто окно входа для ${profile.label}. После входа закройте окно — статус обновится сам.`);
   };
 
   const handleSaveKeys = async () => {
@@ -200,7 +206,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       onConfigUpdated(updated);
       setKeyDrafts({});
-      setNotice('Подключения API сохранены. В списке чата видны только активные модели.');
+      setNotice('Подключения API сохранены. В выборе моделей видны только активные.');
     } catch (err) {
       setNotice(`Ошибка сохранения: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -218,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       );
       onConfigUpdated(updated);
       setExpandedProviders((prev) => prev.filter((x) => x !== pid));
-      setNotice(`Провайдер ${config?.providers[pid]?.name || pid} отключён и скрыт из списка моделей.`);
+      setNotice(`Провайдер ${config?.providers[pid]?.name || pid} отключён.`);
     } finally {
       setBusy(false);
     }
@@ -244,6 +250,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleAddTemplate = () => {
+    const rawCmd = newTplCmd.trim();
+    const title = newTplTitle.trim();
+    const content = newTplBody.trim();
+    if (!rawCmd || !content) return;
+    const cmd = rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`;
+    const item: PromptTemplateItem = {
+      id: `tpl_${Date.now().toString(36)}`,
+      command: cmd,
+      title: title || cmd,
+      content,
+    };
+    setPrefsDraft((p) => ({ ...p, promptTemplates: [...p.promptTemplates, item] }));
+    setNewTplCmd('');
+    setNewTplTitle('');
+    setNewTplBody('');
+    setNotice('Шаблон добавлен — нажмите «Сохранить параметры».');
+  };
+
   const handleApplyOllamaPreset = () => {
     if (!expandedProviders.includes('custom')) {
       setExpandedProviders((prev) => [...prev, 'custom']);
@@ -258,12 +283,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!tpl) return;
     try {
       const parsed = JSON.parse(mcpJson) as { mcpServers?: Record<string, unknown> };
-      const next = {
-        mcpServers: {
-          ...(parsed.mcpServers || {}),
-          [key]: tpl.entry,
-        },
-      };
+      const next = { mcpServers: { ...(parsed.mcpServers || {}), [key]: tpl.entry } };
       setMcpJson(JSON.stringify(next, null, 2));
     } catch {
       setMcpJson(JSON.stringify({ mcpServers: { [key]: tpl.entry } }, null, 2));
@@ -301,7 +321,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? st.connected
             ? 'Шлюз iPhone подключён!'
             : 'Включён (ожидание телефона)'
-          : 'Шлюз iPhone выключен (прямой интернет ПК).'
+          : 'Шлюз iPhone выключен.'
       );
     } catch (err) {
       setNotice(`Ошибка шлюза: ${err instanceof Error ? err.message : String(err)}`);
@@ -312,7 +332,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleLanSync = async (dir: 'both' | 'push' | 'pull') => {
     setBusy(true);
-    setNotice('Синхронизация по LAN...');
+    setNotice('Двусторонняя синхронизация ПК ↔ iPhone...');
     try {
       const res = await bridge.syncWithPhone(dir);
       setNotice(res.message);
@@ -345,7 +365,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <strong>Настройки Aether</strong>
-            <span className="mini-chip">v1.4</span>
+            <span className="mini-chip">v2.0</span>
           </div>
           <button type="button" className="btn-icon" onClick={onClose}>
             <X size={15} />
@@ -359,13 +379,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           )}
           <button type="button" className={`modal-tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-            API-провайдеры
+            API
           </button>
           <button type="button" className={`modal-tab ${tab === 'agent' ? 'active' : ''}`} onClick={() => setTab('agent')}>
-            Агент
+            Агент и Память
           </button>
           <button type="button" className={`modal-tab ${tab === 'model' ? 'active' : ''}`} onClick={() => setTab('model')}>
             Модель
+          </button>
+          <button type="button" className={`modal-tab ${tab === 'prompts' ? 'active' : ''}`} onClick={() => setTab('prompts')}>
+            Промпты
           </button>
           {bridge.isDesktop && (
             <button type="button" className={`modal-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
@@ -382,17 +405,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'accounts' && bridge.isDesktop && (
             <>
               <p className="settings-desc">
-                Подключите свои аккаунты <strong>Google (Gemini)</strong>, <strong>OpenAI (ChatGPT)</strong>, <strong>Anthropic (Claude)</strong> или <strong>DeepSeek</strong>. После входа все модели этого аккаунта сразу доступны в чате и в автономном Agent Mode.
+                Подключите <strong>Google (Gemini)</strong>, <strong>OpenAI (ChatGPT)</strong>, <strong>Anthropic (Claude)</strong> или <strong>DeepSeek</strong>. После закрытия окна входа Aether автоматически проверит сессию и считает доступные модели аккаунта.
               </p>
+
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Начинать новый веб-чат на сайте для каждого нового диалога</div>
+                  <div className="settings-row-sub">Если выключено — сообщения продолжают текущий открытый тред аккаунта.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefsDraft.accountNewChatMode}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, accountNewChatMode: e.target.checked }))}
+                />
+              </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {ACCOUNT_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.service}
-                    type="button"
-                    className="btn-ghost"
-                    onClick={() => void handleAddAccount(tpl)}
-                  >
+                  <button key={tpl.service} type="button" className="btn-ghost" onClick={() => void handleAddAccount(tpl)}>
                     <Plus size={12} />
                     {tpl.name}
                   </button>
@@ -405,27 +435,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                       <strong style={{ fontSize: 13 }}>{acc.label}</strong>
                       <span className={`mini-chip ${acc.signedIn ? 'green' : ''}`}>
-                        {acc.signedIn ? 'Активен' : 'Нужен вход'}
+                        {acc.signedIn ? 'Подтверждён' : 'Не выполнен вход'}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{acc.url}</div>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Моделей: {(acc.availableModels || []).length}
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, marginTop: 4, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn-primary"
-                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        style={{ padding: '4px 9px', fontSize: 11.5 }}
                         onClick={async () => {
                           await bridge.openAccountWindow(acc.id);
                           setNotice(`Открыто окно ${acc.label}. Войдите и закройте окно.`);
                         }}
                       >
                         <Globe size={11} />
-                        {acc.signedIn ? 'Открыть окно' : 'Войти'}
+                        {acc.signedIn ? 'Окно' : 'Войти'}
                       </button>
+                      {acc.signedIn && (
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{ padding: '4px 8px', fontSize: 11.5 }}
+                          onClick={async () => {
+                            setNotice(`Считываю модели из ${acc.label}...`);
+                            const list = await bridge.refreshAccountModels(acc.id);
+                            onAccountsUpdated(list);
+                            setNotice(`Модели ${acc.label} обновлены!`);
+                          }}
+                        >
+                          <RefreshCw size={11} />
+                          Модели
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn-ghost"
-                        style={{ padding: '4px 8px', fontSize: 11.5 }}
+                        style={{ padding: '4px 7px', fontSize: 11.5 }}
                         onClick={async () => {
                           const list = await bridge.clearAccountSession(acc.id);
                           onAccountsUpdated(list);
@@ -437,14 +485,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         className="btn-icon"
-                        style={{ width: 26, height: 26 }}
+                        style={{ width: 25, height: 25 }}
                         title="Удалить аккаунт"
                         onClick={async () => {
                           const list = await bridge.deleteWebAccount(acc.id);
                           onAccountsUpdated(list);
                         }}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={12} />
                       </button>
                     </div>
                   </div>
@@ -453,11 +501,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* TAB 2: API PROVIDERS (CLEAN: ONLY ADDED/CONFIGURED SHOWN) */}
+          {/* TAB 2: API PROVIDERS */}
           {tab === 'keys' && (
             <>
               <p className="settings-desc">
-                Добавляйте только те API-провайдеры, которыми реально пользуетесь — лишние сервисы скрыты и не засоряют выбор моделей в чате. Поддерживается несколько ключей через перенос строки (авторотация при 429).
+                Добавляйте только нужные API-провайдеры — неподключённые скрыты из списка моделей. Несколько ключей через перенос строки автоматически ротируются при лимите 429.
               </p>
 
               <div className="add-provider-bar">
@@ -485,7 +533,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                 >
                   <Plus size={13} />
-                  Добавить провайдер
+                  Добавить
                 </button>
                 <button type="button" className="btn-ghost" onClick={handleApplyOllamaPreset}>
                   + Local Ollama
@@ -507,7 +555,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {expandedProviders.length === 0 ? (
                 <div className="settings-empty-box">
-                  Пока нет добавленных API-провайдеров. Выберите нужный выше (например, Gemini, CloudCompute, OpenAI/Custom или Local Ollama) и нажмите «Добавить провайдер».
+                  Пока нет добавленных API-провайдеров. Выберите сервис выше и нажмите «Добавить».
                 </div>
               ) : (
                 <div className="keys-grid">
@@ -520,22 +568,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <strong style={{ fontSize: 12.5 }}>{st?.name ?? pid}</strong>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                             {st?.signupURL && (
-                              <a
-                                href={st.signupURL}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{ color: 'var(--text-secondary)', fontSize: 11, textDecoration: 'underline' }}
-                              >
+                              <a href={st.signupURL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', fontSize: 11, textDecoration: 'underline' }}>
                                 Ключ ↗
                               </a>
                             )}
-                            <button
-                              type="button"
-                              className="btn-icon"
-                              style={{ width: 22, height: 22 }}
-                              title="Отключить и скрыть провайдер"
-                              onClick={() => void handleRemoveProvider(pid)}
-                            >
+                            <button type="button" className="btn-icon" style={{ width: 22, height: 22 }} onClick={() => void handleRemoveProvider(pid)}>
                               <Trash2 size={12} />
                             </button>
                           </div>
@@ -553,14 +590,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <>
                             <input
                               type="url"
-                              placeholder="Base URL (напр. https://api.openai.com/v1 или http://localhost:11434/v1)"
+                              placeholder="Base URL (https://api.openai.com/v1 или http://localhost:11434/v1)"
                               value={customBaseURL}
                               onChange={(e) => setCustomBaseURL(e.target.value)}
                               style={{ padding: '5px 8px', fontSize: 11.5 }}
                             />
                             <input
                               type="text"
-                              placeholder="Модель (напр. gpt-4o / llama3.2)"
+                              placeholder="Модель (gpt-4o / llama3.2)"
                               value={customDefaultModel}
                               onChange={(e) => setCustomDefaultModel(e.target.value)}
                               style={{ padding: '5px 8px', fontSize: 11.5 }}
@@ -579,20 +616,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         {st?.configured && (
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                            <button
-                              type="button"
-                              className="btn-ghost"
-                              style={{ padding: '3px 8px', fontSize: 11 }}
-                              onClick={() => void handleTestProvider(pid)}
-                            >
+                            <button type="button" className="btn-ghost" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => void handleTestProvider(pid)}>
                               <Zap size={10} />
                               Тест
                             </button>
-                            {tr && (
-                              <span style={{ fontSize: 10.5, color: tr.ok ? 'var(--green)' : 'var(--red)' }}>
-                                {tr.msg}
-                              </span>
-                            )}
+                            {tr && <span style={{ fontSize: 10.5, color: tr.ok ? 'var(--green)' : 'var(--red)' }}>{tr.msg}</span>}
                           </div>
                         )}
                       </div>
@@ -603,14 +631,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* TAB 3: HARDCORE AGENT SETTINGS */}
+          {/* TAB 3: AGENT & MEMORY */}
           {tab === 'agent' && (
             <>
               <div className="settings-row-card">
                 <div>
                   <div className="settings-row-title">Автономный Agent Mode для аккаунтов подписок</div>
                   <div className="settings-row-sub">
-                    Позволяет запускать файловые инструменты, терминал и MCP даже через подписки Google / ChatGPT / Claude без API-ключей.
+                    Запуск файловых инструментов, браузера, терминала и MCP прямо через подписки Google / ChatGPT / Claude.
                   </div>
                 </div>
                 <input
@@ -623,11 +651,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-row-card">
                 <div style={{ flex: 1 }}>
                   <div className="settings-row-title">
-                    Максимум автономных шагов агента: <span className="mono">{prefsDraft.maxAgentSteps}</span>
+                    Максимум автономных шагов: <span className="mono">{prefsDraft.maxAgentSteps}</span>
                   </div>
-                  <div className="settings-row-sub">
-                    Сколько последовательных вызовов инструментов агент может сделать за один запуск (от 5 до 35).
-                  </div>
+                  <div className="settings-row-sub">Лимит цепочки вызовов инструментов за один запуск (5–35).</div>
                 </div>
                 <input
                   type="range"
@@ -637,6 +663,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={prefsDraft.maxAgentSteps}
                   onChange={(e) => setPrefsDraft((p) => ({ ...p, maxAgentSteps: Number(e.target.value) }))}
                   style={{ width: 140 }}
+                />
+              </div>
+
+              <div className="key-card">
+                <div className="settings-row-title">Память агента (Memory) + авто-чтение .aetherrules</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  Добавляется во все диалоги и задачи агента. Если в корне проекта есть файл <code>.aetherrules</code> или <code>AGENTS.md</code>, агент читает его автоматически.
+                </div>
+                <textarea
+                  rows={3}
+                  placeholder="Например: Всегда пиши на TypeScript strict, отвечай кратко на русском, после правок запускай npm run typecheck..."
+                  value={prefsDraft.userMemory}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, userMemory: e.target.value }))}
+                  style={{ padding: 8, fontSize: 12 }}
                 />
               </div>
 
@@ -667,14 +707,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={() => setPrefsDraft((p) => ({ ...p, systemPromptPreset: 'custom' }))}
                   >
                     <div style={{ fontWeight: 600, fontSize: 12 }}>Свой промпт</div>
-                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Задайте собственные инструкции</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Свои инструкции</div>
                   </button>
                 </div>
 
                 {prefsDraft.systemPromptPreset === 'custom' && (
                   <textarea
                     rows={3}
-                    placeholder="Введите системные инструкции для всех чатов и агента..."
+                    placeholder="Введите системные инструкции..."
                     value={prefsDraft.customSystemPrompt}
                     onChange={(e) => setPrefsDraft((p) => ({ ...p, customSystemPrompt: e.target.value }))}
                     style={{ padding: 8, fontSize: 12, marginTop: 4 }}
@@ -683,7 +723,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="key-card">
-                <div className="settings-row-title">Разрешённые встроенные инструменты</div>
+                <div className="settings-row-title">Встроенные инструменты агента</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8, marginTop: 4 }}>
                   {TOOL_LABELS.map((t) => (
                     <label key={t.id} className="tool-toggle-card">
@@ -708,15 +748,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* TAB 4: MODEL PARAMETERS */}
+          {/* TAB 4: MODEL */}
           {tab === 'model' && (
             <>
               <div className="settings-row-card">
                 <div>
                   <div className="settings-row-title">
-                    Температура (креативность): <span className="mono">{prefsDraft.temperature.toFixed(1)}</span>
+                    Температура: <span className="mono">{prefsDraft.temperature.toFixed(1)}</span>
                   </div>
-                  <div className="settings-row-sub">0.0 — максимально точный код, 0.7 — баланс, 1.2+ — креатив.</div>
+                  <div className="settings-row-sub">0.0 — строгий код, 0.4 — баланс, 1.0+ — креатив.</div>
                 </div>
                 <input
                   type="range"
@@ -731,7 +771,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="settings-row-card">
                 <div>
-                  <div className="settings-row-title">Максимум токенов в ответе (Max Tokens)</div>
+                  <div className="settings-row-title">Максимум токенов (Max Tokens)</div>
                   <div className="settings-row-sub">Ограничение длины ответа API-модели.</div>
                 </div>
                 <select
@@ -741,7 +781,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   <option value={2048}>2 048</option>
                   <option value={4096}>4 096 (Стандарт)</option>
-                  <option value={8192}>8 192 (Большие ответы)</option>
+                  <option value={8192}>8 192</option>
                   <option value={16384}>16 384 (Максимум)</option>
                 </select>
               </div>
@@ -749,7 +789,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-row-card">
                 <div>
                   <div className="settings-row-title">Глубина контекста истории</div>
-                  <div className="settings-row-sub">Сколько последних сообщений передавать модели (экономит токены и ускоряет ответы).</div>
+                  <div className="settings-row-sub">Сколько последних сообщений отправлять в контекст.</div>
                 </div>
                 <select
                   value={prefsDraft.historyLimit}
@@ -766,7 +806,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-row-card">
                 <div>
                   <div className="settings-row-title">Потоковый вывод (Streaming)</div>
-                  <div className="settings-row-sub">Отображать текст ответа по мере генерации.</div>
+                  <div className="settings-row-sub">Выводить ответ слово за словом в реальном времени.</div>
                 </div>
                 <input
                   type="checkbox"
@@ -777,8 +817,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="settings-row-card">
                 <div>
-                  <div className="settings-row-title">Раскрывать блок «Размышления» автоматически</div>
-                  <div className="settings-row-sub">Показывать цепочку рассуждений Thinking-моделей сразу открытой.</div>
+                  <div className="settings-row-title">Авто-раскрытие блока «Размышления»</div>
+                  <div className="settings-row-sub">Показывать Thinking-цепочку сразу открытой.</div>
                 </div>
                 <input
                   type="checkbox"
@@ -789,22 +829,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* TAB 5: MCP SERVERS */}
+          {/* TAB 5: PROMPT LIBRARY */}
+          {tab === 'prompts' && (
+            <>
+              <p className="settings-desc">
+                Библиотека ваших шаблонов промптов. Любой шаблон можно мгновенно вставить в чате через слэш-команду (например <code>/fix</code> или <code>/refactor</code>).
+              </p>
+
+              <div className="key-card">
+                <div className="settings-row-title">Добавить шаблон</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+                  <input
+                    placeholder="/команда (напр. /refactor)"
+                    value={newTplCmd}
+                    onChange={(e) => setNewTplCmd(e.target.value)}
+                    style={{ padding: '6px 8px', fontSize: 12 }}
+                    className="mono"
+                  />
+                  <input
+                    placeholder="Краткое название"
+                    value={newTplTitle}
+                    onChange={(e) => setNewTplTitle(e.target.value)}
+                    style={{ padding: '6px 8px', fontSize: 12 }}
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Текст шаблона, который подставится в поле ввода..."
+                  value={newTplBody}
+                  onChange={(e) => setNewTplBody(e.target.value)}
+                  style={{ padding: '6px 8px', fontSize: 12 }}
+                />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ alignSelf: 'flex-start' }}
+                  disabled={!newTplCmd.trim() || !newTplBody.trim()}
+                  onClick={handleAddTemplate}
+                >
+                  <Plus size={12} />
+                  Добавить шаблон
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {prefsDraft.promptTemplates.map((tpl) => (
+                  <div key={tpl.id} className="settings-row-card">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="mini-chip mono">{tpl.command}</span>
+                        <strong style={{ fontSize: 12.5 }}>{tpl.title}</strong>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>{tpl.content}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      title="Удалить шаблон"
+                      onClick={() =>
+                        setPrefsDraft((p) => ({
+                          ...p,
+                          promptTemplates: p.promptTemplates.filter((x) => x.id !== tpl.id),
+                        }))
+                      }
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* TAB 6: MCP */}
           {tab === 'mcp' && bridge.isDesktop && (
             <>
               <p className="settings-desc">
-                Подключайте внешние MCP-серверы (Filesystem, GitHub, Google Drive, Browser, SQLite). Все их инструменты автоматически появятся в Agent Mode и Инспекторе.
+                Подключайте MCP-серверы (`npx` / `uvx` на Windows теперь работают напрямую через shell). Все инструменты автоматически появятся в Agent Mode и Инспекторе.
               </p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {Object.entries(MCP_TEMPLATES).map(([k, v]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className="btn-ghost"
-                    style={{ fontSize: 11.5 }}
-                    onClick={() => handleInsertMcpTemplate(k)}
-                  >
+                  <button key={k} type="button" className="btn-ghost" style={{ fontSize: 11.5 }} onClick={() => handleInsertMcpTemplate(k)}>
                     {v.label}
                   </button>
                 ))}
@@ -830,13 +936,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* TAB 6: SYSTEM, EXPORT & OPTIONAL IPHONE SYNC */}
+          {/* TAB 7: SYSTEM, THEMES & IPHONE SYNC */}
           {tab === 'system' && (
             <>
               <div className="settings-row-card">
                 <div>
+                  <div className="settings-row-title">Тема оформления</div>
+                  <div className="settings-row-sub">Переключение палитры интерфейса в реальном времени.</div>
+                </div>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {(
+                    [
+                      ['carbon', 'Карбон'],
+                      ['graphite', 'Графит'],
+                      ['oled', 'OLED'],
+                    ] as Array<[AetherThemeId, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={prefsDraft.theme === id ? 'btn-primary' : 'btn-ghost'}
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      onClick={() => setPrefsDraft((p) => ({ ...p, theme: id }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="settings-row-card">
+                <div>
                   <div className="settings-row-title">Размер шрифта в чате</div>
-                  <div className="settings-row-sub">Настройте плотность текста под ваш экран.</div>
+                  <div className="settings-row-sub">Комфортная плотность текста.</div>
                 </div>
                 <div style={{ display: 'flex', gap: 4 }}>
                   {(['sm', 'md', 'lg'] as const).map((sz) => (
@@ -856,7 +988,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-row-card">
                 <div>
                   <div className="settings-row-title">Отправка по клавише Enter</div>
-                  <div className="settings-row-sub">Если выключено — Enter переносит строку, а отправка по Ctrl+Enter.</div>
+                  <div className="settings-row-sub">Если выключено — отправка по Ctrl+Enter.</div>
                 </div>
                 <input
                   type="checkbox"
@@ -866,7 +998,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="key-card">
-                <div className="settings-row-title">Данные и резервное копирование</div>
+                <div className="settings-row-title">Резервное копирование и очистка</div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                   <button type="button" className="btn-ghost" onClick={() => void handleExportJson()}>
                     Экспорт всех чатов (JSON)
@@ -879,7 +1011,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ...DEFAULT_APP_PREFERENCES,
                         enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools },
                       });
-                      setNotice('Параметры сброшены по умолчанию — нажмите «Сохранить».');
+                      setNotice('Сброшено — нажмите «Сохранить параметры».');
                     }}
                   >
                     Сбросить настройки
@@ -887,14 +1019,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     className="btn-ghost"
-                    style={{ color: 'var(--red)', borderColor: 'rgba(248,113,113,0.35)' }}
+                    style={{ color: 'var(--red)', borderColor: 'rgba(239,68,68,0.35)' }}
                     onClick={async () => {
                       await bridge.clearAllConversations();
                       onConversationsCleared();
-                      setNotice('История чатов очищена.');
+                      setNotice('Все чаты очищены.');
                     }}
                   >
-                    Очистить все чаты
+                    Очистить чаты
                   </button>
                 </div>
               </div>
@@ -902,13 +1034,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {bridge.isDesktop && (
                 <div className="key-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div className="settings-row-title">Дополнительно: Связь с iPhone (Aether iOS / LAN Sync)</div>
+                    <div className="settings-row-title">Двусторонняя синхронизация ПК ↔ iPhone (LAN Sync / VPN)</div>
                     <span className={`mini-chip ${phoneStatus.enabled ? 'green' : ''}`}>
                       {phoneStatus.enabled ? (phoneStatus.connected ? 'Подключён' : 'Включён') : 'Выключен'}
                     </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                    Необязательная функция: синхронизация чатов/ключей с приложением на iPhone или маршрутизация через VPN телефона.
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8, marginTop: 4 }}>
                     <input value={phoneHost} onChange={(e) => setPhoneHost(e.target.value)} placeholder="IP iPhone" style={{ padding: '5px 8px', fontSize: 12 }} />
@@ -943,7 +1072,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       Выключить
                     </button>
                     <button type="button" className="btn-ghost" style={{ fontSize: 11.5 }} disabled={busy} onClick={() => void handleLanSync('both')}>
-                      Синхронизация ↔
+                      Синхронизация чатов и ключей ↔
                     </button>
                   </div>
                 </div>
@@ -966,7 +1095,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Сохранить API
               </button>
             )}
-            {(tab === 'agent' || tab === 'model' || tab === 'system') && (
+            {(tab === 'accounts' || tab === 'agent' || tab === 'model' || tab === 'prompts' || tab === 'system') && (
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSavePreferences()}>
                 <Check size={12} />
                 Сохранить параметры

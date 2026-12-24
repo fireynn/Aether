@@ -3,6 +3,7 @@ import type {
   AppPreferences,
   ChatMessageRecord,
   ConversationRecord,
+  FileRollbackSnapshot,
   GatewayConfigPayload,
   ImageAttachment,
   ProviderId,
@@ -64,6 +65,29 @@ export interface TerminalCommandResult {
   durationMs: number;
 }
 
+export interface TerminalChunkEvent {
+  runId: string;
+  stream: 'stdout' | 'stderr' | 'done';
+  data?: string;
+  exitCode?: number;
+  durationMs?: number;
+}
+
+export interface ArenaTarget {
+  provider: SelectableProvider;
+  model: string;
+  label: string;
+}
+
+export interface ArenaCompareResult {
+  label: string;
+  provider: SelectableProvider;
+  model: string;
+  content: string;
+  durationMs: number;
+  error?: string;
+}
+
 export interface AetherDesktopAPI {
   isDesktop: true;
   getConfig(): Promise<GatewayConfigPayload>;
@@ -79,6 +103,7 @@ export interface AetherDesktopAPI {
   deleteConversation(id: string): Promise<void>;
   listMessages(conversationId: string): Promise<ChatMessageRecord[]>;
   deleteMessage(id: string): Promise<void>;
+  deleteMessagesFrom(conversationId: string, createdAt: number): Promise<void>;
   addManualMessage(message: Omit<ChatMessageRecord, 'id' | 'createdAt'>): Promise<ChatMessageRecord>;
   sendMessage(params: {
     conversationId: string;
@@ -91,22 +116,26 @@ export interface AetherDesktopAPI {
   }): Promise<{ userMessageId: string; assistantMessageId: string }>;
   abortGeneration(conversationId: string): Promise<void>;
   resolveToolApproval(requestId: string, approved: boolean): Promise<void>;
+  rollbackFile(workspaceRoot: string, snapshot: FileRollbackSnapshot): Promise<{ ok: boolean; message: string }>;
   pickWorkspaceFolder(): Promise<string | null>;
   readWorkspaceTree(rootPath: string): Promise<WorkspaceTreeNode[]>;
   readWorkspaceFile(rootPath: string, relativePath: string): Promise<string>;
   writeWorkspaceFile(rootPath: string, relativePath: string, content: string): Promise<{ ok: boolean }>;
   runTerminalCommand(cwd: string, command: string): Promise<TerminalCommandResult>;
+  spawnTerminalCommand(runId: string, cwd: string, command: string): Promise<{ started: boolean }>;
+  killTerminalCommand(runId: string): Promise<void>;
+  runArenaCompare(prompt: string, targets: ArenaTarget[]): Promise<ArenaCompareResult[]>;
 
   getPhoneStatus(): Promise<PhoneGatewayStatus>;
   setPhoneGateway(config: { enabled: boolean; host?: string; apiPort?: number; proxyPort?: number; pin?: string }): Promise<PhoneGatewayStatus>;
   scanPhoneDevices(): Promise<PhoneGatewayStatus>;
   syncWithPhone(direction: 'push' | 'pull' | 'both'): Promise<{ ok: boolean; message: string }>;
 
-  // Web Subscription Accounts
   listWebAccounts(): Promise<WebAccountProfile[]>;
   saveWebAccount(profile: WebAccountProfile): Promise<WebAccountProfile[]>;
   deleteWebAccount(id: string): Promise<WebAccountProfile[]>;
   openAccountWindow(id: string): Promise<void>;
+  refreshAccountModels(id: string): Promise<WebAccountProfile[]>;
   clearAccountSession(id: string): Promise<WebAccountProfile[]>;
   configureAccountProxy(partition: string, usePhoneProxy: boolean): Promise<void>;
   getDomBridgeScript(service: WebAccountProfile['service'], text: string): Promise<string>;
@@ -124,4 +153,6 @@ export interface AetherDesktopAPI {
   onStreamEvent(handler: (event: StreamEvent) => void): () => void;
   onToolApprovalRequest(handler: (req: AgentApprovalRequest) => void): () => void;
   onPhoneStatusChange(handler: (status: PhoneGatewayStatus) => void): () => void;
+  onTerminalChunk(handler: (chunk: TerminalChunkEvent) => void): () => void;
+  onAccountsChanged(handler: (accounts: WebAccountProfile[]) => void): () => void;
 }
