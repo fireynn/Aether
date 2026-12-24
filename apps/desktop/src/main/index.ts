@@ -551,6 +551,8 @@ function registerIpc(): void {
       promptTemplates: Array.isArray(prefs.promptTemplates)
         ? prefs.promptTemplates
         : [...DEFAULT_APP_PREFERENCES.promptTemplates],
+      skills: Array.isArray(prefs.skills) ? prefs.skills : [...DEFAULT_APP_PREFERENCES.skills],
+      plugins: Array.isArray(prefs.plugins) ? prefs.plugins : [...DEFAULT_APP_PREFERENCES.plugins],
     };
     db.setSetting('app.preferences', JSON.stringify(merged));
     return merged;

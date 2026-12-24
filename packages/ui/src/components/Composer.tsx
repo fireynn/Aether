@@ -2,22 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileCode,
   Image as ImageIcon,
+  Layers,
   Mic,
   MicOff,
   Plus,
   Send,
   Square,
   X,
-  Zap,
 } from 'lucide-react';
-import type { ImageAttachment, PromptTemplateItem } from '@aether/ai-core';
+import type { ImageAttachment, PluginDefinition, PromptTemplateItem, SkillDefinition } from '@aether/ai-core';
 
 interface SlashEntry {
   cmd: string;
   label: string;
   desc: string;
   insertText?: string;
-  action?: 'agent' | 'clear' | 'settings' | 'models' | 'arena';
+  action?: 'agent' | 'clear' | 'settings' | 'models' | 'arena' | 'plugins';
 }
 
 interface SpeechRecognitionLike {
@@ -42,10 +42,14 @@ interface ComposerProps {
   attachedFiles: string[];
   droppedImages: ImageAttachment[];
   promptTemplates: PromptTemplateItem[];
+  skills: SkillDefinition[];
+  plugins: PluginDefinition[];
+  externalInsertText?: string;
+  onConsumeExternalInsert?: () => void;
   onConsumeDroppedImages: () => void;
   onRemoveAttachedFile: (relPath: string) => void;
   onOpenFilesSidebar: () => void;
-  onOpenMcpSettings: () => void;
+  onOpenPlugins: () => void;
   onOpenSettings: () => void;
   onOpenCatalog: () => void;
   onOpenArena: () => void;
@@ -66,10 +70,14 @@ export const Composer: React.FC<ComposerProps> = ({
   attachedFiles,
   droppedImages,
   promptTemplates,
+  skills,
+  plugins,
+  externalInsertText,
+  onConsumeExternalInsert,
   onConsumeDroppedImages,
   onRemoveAttachedFile,
   onOpenFilesSidebar,
-  onOpenMcpSettings,
+  onOpenPlugins,
   onOpenSettings,
   onOpenCatalog,
   onOpenArena,
@@ -94,6 +102,14 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [droppedImages, onConsumeDroppedImages]);
 
   useEffect(() => {
+    if (externalInsertText) {
+      setText((prev) => (prev.trim() ? `${externalInsertText} ${prev}` : `${externalInsertText} `));
+      onConsumeExternalInsert?.();
+      textareaRef.current?.focus();
+    }
+  }, [externalInsertText, onConsumeExternalInsert]);
+
+  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
@@ -111,6 +127,22 @@ export const Composer: React.FC<ComposerProps> = ({
   }, []);
 
   const allSlashCommands = useMemo<SlashEntry[]>(() => {
+    const fromSkills: SlashEntry[] = (skills || []).map((s) => ({
+      cmd: `/${s.slug.toLowerCase()}`,
+      label: `/${s.slug}`,
+      desc: `Скилл: ${s.name}`,
+      insertText: `/${s.slug} `,
+    }));
+    const fromPluginSkills: SlashEntry[] = (plugins || [])
+      .filter((p) => p.enabled)
+      .flatMap((p) =>
+        (p.skills || []).map((s) => ({
+          cmd: `/${s.slug.toLowerCase()}`,
+          label: `/${s.slug}`,
+          desc: `${p.name}: ${s.name}`,
+          insertText: `/${s.slug} `,
+        }))
+      );
     const fromTemplates: SlashEntry[] = promptTemplates.map((t) => ({
       cmd: t.command.startsWith('/') ? t.command.toLowerCase() : `/${t.command.toLowerCase()}`,
       label: t.command.startsWith('/') ? t.command : `/${t.command}`,
@@ -120,13 +152,15 @@ export const Composer: React.FC<ComposerProps> = ({
 
     const builtins: SlashEntry[] = [
       { cmd: '/models', label: '/models', desc: 'Открыть каталог «Все модели»', action: 'models' },
-      { cmd: '/arena', label: '/arena', desc: 'Сравнить 2–3 модели рядом (Arena)', action: 'arena' },
-      { cmd: '/agent', label: '/agent', desc: 'Переключить Autonomous Agent Mode', action: 'agent' },
-      { cmd: '/clear', label: '/clear', desc: 'Создать новый чистый чат', action: 'clear' },
-      { cmd: '/settings', label: '/settings', desc: 'Открыть настройки Aether', action: 'settings' },
+      { cmd: '/plugins', label: '/plugins', desc: 'Открыть Плагины и Скиллы', action: 'plugins' },
+      { cmd: '/skills', label: '/skills', desc: 'Открыть Плагины и Скиллы', action: 'plugins' },
+      { cmd: '/arena', label: '/arena', desc: 'Сравнить 2–3 модели рядом (Арена)', action: 'arena' },
+      { cmd: '/agent', label: '/agent', desc: 'Переключить режим Агента', action: 'agent' },
+      { cmd: '/clear', label: '/clear', desc: 'Создать новый чат', action: 'clear' },
+      { cmd: '/settings', label: '/settings', desc: 'Открыть настройки', action: 'settings' },
     ];
-    return [...fromTemplates, ...builtins];
-  }, [promptTemplates]);
+    return [...fromSkills, ...fromPluginSkills, ...fromTemplates, ...builtins];
+  }, [promptTemplates, skills, plugins]);
 
   const slashMatches = useMemo(() => {
     if (!text.startsWith('/') || text.includes('\n') || text.includes(' ')) return [];
@@ -240,6 +274,11 @@ export const Composer: React.FC<ComposerProps> = ({
       setText('');
       return;
     }
+    if (entry.action === 'plugins') {
+      onOpenPlugins();
+      setText('');
+      return;
+    }
     setText(entry.insertText || `${entry.label} `);
     textareaRef.current?.focus();
   };
@@ -260,14 +299,18 @@ export const Composer: React.FC<ComposerProps> = ({
     setImages([]);
   };
 
+  const activeSkillsCount =
+    (skills || []).filter((s) => s.enabled).length +
+    (plugins || []).filter((p) => p.enabled).length;
+
   return (
     <div className="composer-dock">
       <div className="composer-shell">
         {slashMatches.length > 0 && (
           <div className="slash-popover">
-            {slashMatches.map((item, idx) => (
+            {slashMatches.slice(0, 10).map((item, idx) => (
               <button
-                key={item.cmd}
+                key={`${item.cmd}_${idx}`}
                 type="button"
                 className={`slash-item ${idx === slashIdx ? 'active' : ''}`}
                 onMouseEnter={() => setSlashIdx(idx)}
@@ -281,69 +324,19 @@ export const Composer: React.FC<ComposerProps> = ({
         )}
 
         <div className="composer-box">
-          <div className="composer-action-strip">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              hidden
-              onChange={(e) => {
-                const files = e.target.files;
-                if (!files) return;
-                for (let i = 0; i < files.length; i++) attachFile(files[i]);
-                e.target.value = '';
-              }}
-            />
-
-            {isDesktop && (
-              <button
-                type="button"
-                className="composer-chip-btn"
-                onClick={onOpenFilesSidebar}
-                title={workspacePath ? 'Прикрепить @файл из проекта' : 'Открыть папку проекта'}
-              >
-                <Plus size={12} />
-                <span>Контекст / Файл</span>
-              </button>
-            )}
-
-            {isDesktop && (
-              <button
-                type="button"
-                className="composer-chip-btn"
-                onClick={onOpenMcpSettings}
-                title="Управление MCP-инструментами"
-              >
-                <Zap size={12} />
-                <span>MCP ({mcpToolCount})</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="composer-chip-btn"
-              onClick={() => fileInputRef.current?.click()}
-              title="Прикрепить скриншот или перетащить файл (Drag & Drop / Ctrl+V)"
-            >
-              <ImageIcon size={12} />
-              <span>Фото / Drop</span>
-            </button>
-
-            <button
-              type="button"
-              className={`composer-chip-btn ${listening ? 'recording' : ''}`}
-              onClick={toggleVoiceInput}
-              title="Голосовой ввод (диктовка)"
-            >
-              {listening ? <MicOff size={12} /> : <Mic size={12} />}
-              <span>{listening ? 'Слушаю...' : 'Голос'}</span>
-            </button>
-
-            <span className="composer-hint-right">
-              {enterToSend ? 'Enter — отправка · / шаблоны' : 'Ctrl+Enter — отправка'}
-            </span>
-          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = e.target.files;
+              if (!files) return;
+              for (let i = 0; i < files.length; i++) attachFile(files[i]);
+              e.target.value = '';
+            }}
+          />
 
           {(attachedFiles.length > 0 || images.length > 0) && (
             <div className="composer-attachments">
@@ -382,8 +375,8 @@ export const Composer: React.FC<ComposerProps> = ({
               className="composer-textarea"
               placeholder={
                 agentMode
-                  ? `Инструкция для Aether Agent (${activeLabel})...`
-                  : `Написать в ${activeLabel} (/ шаблоны, Ctrl+V — фото)...`
+                  ? `Задача для агента (${activeLabel})...`
+                  : `Спросите что угодно у ${activeLabel} (/ скиллы, Ctrl+V — фото)...`
               }
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -392,7 +385,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 if (slashMatches.length > 0) {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    setSlashIdx((i) => Math.min(slashMatches.length - 1, i + 1));
+                    setSlashIdx((i) => Math.min(Math.min(slashMatches.length, 10) - 1, i + 1));
                     return;
                   }
                   if (e.key === 'ArrowUp') {
@@ -422,28 +415,82 @@ export const Composer: React.FC<ComposerProps> = ({
                 }
               }}
             />
+          </div>
 
-            {isStreaming ? (
+          <div className="composer-bottom-bar">
+            <div className="composer-bottom-left">
+              {isDesktop && (
+                <button
+                  type="button"
+                  className="composer-chip-btn"
+                  onClick={onOpenFilesSidebar}
+                  title={workspacePath ? 'Прикрепить файл из проекта' : 'Открыть папку проекта'}
+                >
+                  <Plus size={13} />
+                  <span>Файл</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                className="composer-deploy-btn stop"
-                onClick={onAbort}
-                title="Остановить выполнение"
+                className="composer-chip-btn"
+                onClick={() => fileInputRef.current?.click()}
+                title="Прикрепить изображение (или Ctrl+V / Drag & Drop)"
               >
-                <Square size={11} fill="currentColor" />
-                <span>Стоп</span>
+                <ImageIcon size={13} />
+                <span>Фото</span>
               </button>
-            ) : (
+
               <button
                 type="button"
-                className="composer-deploy-btn"
-                onClick={submit}
-                disabled={!text.trim() && images.length === 0 && attachedFiles.length === 0}
+                className={`composer-chip-btn ${activeSkillsCount > 0 ? 'has-active' : ''}`}
+                onClick={onOpenPlugins}
+                title="Плагины и скиллы (/команды)"
               >
-                <span>{agentMode ? 'Запустить' : 'Отправить'}</span>
-                <Send size={12} />
+                <Layers size={13} />
+                <span>
+                  Скиллы{activeSkillsCount > 0 ? ` (${activeSkillsCount})` : ''}
+                </span>
               </button>
-            )}
+
+              {isDesktop && mcpToolCount > 0 && (
+                <span className="composer-subtle-tag" title="Подключённые MCP инструменты">
+                  MCP · {mcpToolCount}
+                </span>
+              )}
+            </div>
+
+            <div className="composer-bottom-right">
+              <button
+                type="button"
+                className={`composer-icon-btn ${listening ? 'recording' : ''}`}
+                onClick={toggleVoiceInput}
+                title="Голосовой ввод"
+              >
+                {listening ? <MicOff size={14} /> : <Mic size={14} />}
+              </button>
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  className="composer-send-circle stop"
+                  onClick={onAbort}
+                  title="Остановить"
+                >
+                  <Square size={12} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="composer-send-circle"
+                  onClick={submit}
+                  disabled={!text.trim() && images.length === 0 && attachedFiles.length === 0}
+                  title={enterToSend ? 'Отправить (Enter)' : 'Отправить (Ctrl+Enter)'}
+                >
+                  <Send size={13} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

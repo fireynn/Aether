@@ -76,6 +76,36 @@ function parseAccountToolCalls(text: string): ParsedAccountToolCall[] {
   return out;
 }
 
+function readWorkspaceSkills(workspaceRoot: string): string {
+  if (!workspaceRoot) return '';
+  const sections: string[] = [];
+  const candidateDirs = [
+    path.join(workspaceRoot, '.aether', 'skills'),
+    path.join(workspaceRoot, '.agents', 'skills'),
+  ];
+  for (const dir of candidateDirs) {
+    try {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (sections.length >= 6) break;
+        if (entry.isFile() && entry.name.endsWith('.md')) {
+          const raw = fs.readFileSync(path.join(dir, entry.name), 'utf8').trim();
+          if (raw) sections.push(`### Workspace Skill: ${entry.name}\n${raw.slice(0, 2500)}`);
+        } else if (entry.isDirectory()) {
+          const skillMd = path.join(dir, entry.name, 'SKILL.md');
+          if (fs.existsSync(skillMd) && fs.statSync(skillMd).isFile()) {
+            const raw = fs.readFileSync(skillMd, 'utf8').trim();
+            if (raw) sections.push(`### Workspace Skill: ${entry.name}\n${raw.slice(0, 2500)}`);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return sections.length > 0 ? `[Скиллы проекта]\n${sections.join('\n\n')}` : '';
+}
+
 function readWorkspaceRules(workspaceRoot: string): string {
   if (!workspaceRoot) return '';
   for (const name of ['.aetherrules', 'AGENTS.md', '.cursorrules']) {
@@ -134,6 +164,8 @@ export class AgentRunner {
         enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools },
         favoriteModels: [...DEFAULT_APP_PREFERENCES.favoriteModels],
         promptTemplates: [...DEFAULT_APP_PREFERENCES.promptTemplates],
+        skills: [...DEFAULT_APP_PREFERENCES.skills],
+        plugins: [...DEFAULT_APP_PREFERENCES.plugins],
       };
     }
     try {
@@ -149,6 +181,14 @@ export class AgentRunner {
         promptTemplates: Array.isArray(parsed.promptTemplates)
           ? parsed.promptTemplates
           : [...DEFAULT_APP_PREFERENCES.promptTemplates],
+        skills:
+          Array.isArray(parsed.skills) && parsed.skills.length > 0
+            ? parsed.skills
+            : [...DEFAULT_APP_PREFERENCES.skills],
+        plugins:
+          Array.isArray(parsed.plugins) && parsed.plugins.length > 0
+            ? parsed.plugins
+            : [...DEFAULT_APP_PREFERENCES.plugins],
       };
     } catch {
       return {
@@ -158,7 +198,12 @@ export class AgentRunner {
     }
   }
 
-  private resolveSystemPrompt(convPrompt: string, prefs: AppPreferences, workspaceRoot: string): string {
+  private resolveSystemPrompt(
+    convPrompt: string,
+    prefs: AppPreferences,
+    workspaceRoot: string,
+    userText: string = ''
+  ): string {
     const base = convPrompt.trim()
       ? convPrompt.trim()
       : prefs.systemPromptPreset === 'custom'
@@ -169,9 +214,40 @@ export class AgentRunner {
     if (prefs.userMemory?.trim()) {
       parts.push(`[Память о пользователе]\n${prefs.userMemory.trim()}`);
     }
+
+    const lowUser = userText.toLowerCase();
+    const activePlugins = (prefs.plugins || []).filter((p) => p.enabled);
+    if (activePlugins.length > 0) {
+      const pluginBlocks = activePlugins
+        .map((p) => {
+          const lines = [`- Плагин «${p.name}»`];
+          if (p.rulesPrompt) lines.push(`  Правило: ${p.rulesPrompt}`);
+          for (const sk of p.skills || []) {
+            lines.push(`  Скилл /${sk.slug} (${sk.name}): ${sk.instructions}`);
+          }
+          return lines.join('\n');
+        })
+        .join('\n');
+      parts.push(`[Активные плагины]\n${pluginBlocks}`);
+    }
+
+    const activeSkills = (prefs.skills || []).filter(
+      (s) => s.enabled || (s.slug && lowUser.includes(`/${s.slug.toLowerCase()}`))
+    );
+    if (activeSkills.length > 0) {
+      const skillBlocks = activeSkills
+        .map((s) => `- /${s.slug} (${s.name}): ${s.instructions}`)
+        .join('\n');
+      parts.push(`[Активные скиллы]\n${skillBlocks}`);
+    }
+
     const rules = readWorkspaceRules(workspaceRoot);
     if (rules) {
       parts.push(rules);
+    }
+    const wsSkills = readWorkspaceSkills(workspaceRoot);
+    if (wsSkills) {
+      parts.push(wsSkills);
     }
     return parts.filter(Boolean).join('\n\n');
   }
@@ -243,7 +319,7 @@ export class AgentRunner {
       conversationId: params.conversationId,
       assistantMessageId: assistantMsg.id,
       history,
-      systemPrompt: this.resolveSystemPrompt(conv?.systemPrompt || '', prefs, workspaceRoot),
+      systemPrompt: this.resolveSystemPrompt(conv?.systemPrompt || '', prefs, workspaceRoot, params.content),
       provider: params.provider,
       model: params.model,
       agentMode: params.agentMode,

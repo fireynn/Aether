@@ -3,6 +3,36 @@ import SwiftUI
 import UIKit
 import WebKit
 
+private func mobileModelPriceBadge(provider: String, modelId: String) -> (badge: String, isFree: Bool) {
+    let p = provider.lowercased()
+    let m = modelId.lowercased()
+    let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
+    if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
+        return ("Бесплатно", true)
+    }
+    if m.contains("opus") { return ("~$15/$75", false) }
+    if m.contains("sonnet") { return ("~$3/$15", false) }
+    if m.contains("haiku") { return ("~$0.80/$4", false) }
+    if m.contains("gpt-4o-mini") { return ("~$0.15/$0.60", false) }
+    if m.contains("gpt-4.1-mini") || m.contains("o4-mini") { return ("~$0.40/$1.60", false) }
+    if m.contains("gpt-4.1") { return ("~$2/$8", false) }
+    if m.contains("gpt-4o") { return ("~$2.50/$10", false) }
+    if m.contains("gemini") && m.contains("pro") { return ("~$1.25/$10", false) }
+    if m.contains("gemini") && m.contains("lite") { return ("~$0.08/$0.30", false) }
+    if m.contains("gemini") { return ("~$0.15/$0.60", false) }
+    if m.contains("deepseek") && m.contains("r1") { return ("~$0.55/$2.19", false) }
+    if m.contains("deepseek") { return ("~$0.27/$1.10", false) }
+    if m.contains("mistral-large") || m.contains("pixtral-large") { return ("~$2/$6", false) }
+    if m.contains("mistral") || m.contains("codestral") { return ("~$0.20/$0.60", false) }
+    if p == "custom" { return ("Custom", true) }
+    return ("~$0.50/$1.50", false)
+}
+
+private func mobileApproxTokens(_ text: String) -> Int {
+    guard !text.isEmpty else { return 0 }
+    return max(1, Int(ceil(Double(text.count) / 3.6)))
+}
+
 private struct AetherTheme {
     let oled: Bool
 
@@ -154,7 +184,7 @@ struct MobileChatTabView: View {
 
     @StateObject private var voice = MobileVoiceManager()
     @State private var inputText = ""
-    @State private var showChatsSheet = false
+    @State private var showRightDrawer = false
     @State private var showModelSheet = false
     @State private var showKeysSheet = false
     @State private var showCameraPicker = false
@@ -176,54 +206,103 @@ struct MobileChatTabView: View {
         let conv = chatStore.activeConversation
         let ready = chatStore.readyProviders(using: gateway.router)
 
-        VStack(spacing: 0) {
-            topHeaderBar(conv: conv, ready: ready)
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 0) {
+                topHeaderBar(conv: conv, ready: ready)
 
-            Divider().background(theme.border)
+                Divider().background(theme.border)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if let messages = conv?.messages, !messages.isEmpty {
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
-                                MobileMessageRow(
-                                    message: msg,
-                                    theme: theme,
-                                    fontSizeKey: chatStore.preferences.fontSize,
-                                    isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
-                                    canRegenerate: isLastAssistant,
-                                    isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
-                                    onToggleSpeak: {
-                                        voice.toggleSpeak(messageId: msg.id, text: msg.content)
-                                    },
-                                    onRegenerate: { chatStore.regenerateLast(router: gateway.router) }
-                                )
-                                .id(msg.id)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            if let messages = conv?.messages, !messages.isEmpty {
+                                ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                                    let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
+                                    MobileMessageRow(
+                                        message: msg,
+                                        theme: theme,
+                                        fontSizeKey: chatStore.preferences.fontSize,
+                                        isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
+                                        canRegenerate: isLastAssistant,
+                                        isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
+                                        onToggleSpeak: {
+                                            voice.toggleSpeak(messageId: msg.id, text: msg.content)
+                                        },
+                                        onRegenerate: { chatStore.regenerateLast(router: gateway.router) }
+                                    )
+                                    .id(msg.id)
+                                }
+                            } else {
+                                emptyChatHero(readyCount: ready.count, conv: conv)
                             }
-                        } else {
-                            emptyChatHero(readyCount: ready.count, conv: conv)
+                            Color.clear.frame(height: 8).id("chat_bottom")
                         }
-                        Color.clear.frame(height: 6).id("chat_bottom")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 16)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: conv?.messages.last?.content ?? "") { _ in
-                    if chatStore.preferences.autoScroll {
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            proxy.scrollTo("chat_bottom", anchor: .bottom)
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: conv?.messages.last?.content ?? "") { _ in
+                        if chatStore.preferences.autoScroll {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                proxy.scrollTo("chat_bottom", anchor: .bottom)
+                            }
                         }
                     }
                 }
+
+                composerDock(conv: conv, ready: ready)
             }
+            .background(theme.root.ignoresSafeArea())
+            .gesture(
+                DragGesture(minimumDistance: 28, coordinateSpace: .local)
+                    .onEnded { value in
+                        // Swipe left from right side to open the Antigravity/Gemini right chat panel
+                        if value.translation.width < -55 && abs(value.translation.height) < 60 && !showRightDrawer {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                                showRightDrawer = true
+                            }
+                        }
+                    }
+            )
 
-            Divider().background(theme.border)
+            if showRightDrawer {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            showRightDrawer = false
+                        }
+                    }
+                    .transition(.opacity)
 
-            composerDock(conv: conv, ready: ready)
+                MobileRightChatDrawer(
+                    chatStore: chatStore,
+                    gateway: gateway,
+                    theme: theme,
+                    onClose: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            showRightDrawer = false
+                        }
+                    },
+                    onOpenModels: {
+                        showRightDrawer = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showModelSheet = true
+                        }
+                    },
+                    onOpenAccounts: {
+                        showRightDrawer = false
+                        onOpenAccountsTab()
+                    },
+                    onOpenSettings: {
+                        showRightDrawer = false
+                        onOpenSettingsTab()
+                    }
+                )
+                .transition(.move(edge: .trailing))
+                .zIndex(10)
+            }
         }
-        .background(theme.root.ignoresSafeArea())
         .onAppear {
             chatStore.onAssistantCompleted = { msgId, text in
                 voice.speak(messageId: msgId, text: text)
@@ -231,9 +310,6 @@ struct MobileChatTabView: View {
         }
         .onDisappear {
             voice.stopListening()
-        }
-        .sheet(isPresented: $showChatsSheet) {
-            MobileChatsSheet(chatStore: chatStore, router: gateway.router)
         }
         .sheet(isPresented: $showModelSheet) {
             MobileModelPickerSheet(
@@ -275,43 +351,27 @@ struct MobileChatTabView: View {
     }
 
     private func topHeaderBar(conv: MobileConversation?, ready: [AetherProvider]) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                showChatsSheet = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("\(chatStore.conversations.count)")
-                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                        .foregroundColor(theme.muted)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-
+        HStack(spacing: 8) {
             Button {
                 showModelSheet = true
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(ready.isEmpty ? Color.gray : Color.green)
                         .frame(width: 6, height: 6)
                     Text(activeModelLabel(conv: conv, ready: ready))
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(theme.muted)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
             Button {
@@ -319,7 +379,7 @@ struct MobileChatTabView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text("Все")
                         .font(.caption2.weight(.bold))
                 }
@@ -327,7 +387,7 @@ struct MobileChatTabView: View {
                 .padding(.vertical, 7)
                 .background(Color.white)
                 .foregroundColor(.black)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
             Spacer(minLength: 2)
@@ -336,61 +396,35 @@ struct MobileChatTabView: View {
                 chatStore.createNewChat(router: gateway.router)
             } label: {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 31, height: 31)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
                     .background(theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
-            Menu {
-                Section("Персона чата") {
-                    ForEach(MobilePersona.all) { persona in
-                        Button {
-                            chatStore.updateActivePersona(persona.id)
-                        } label: {
-                            Label(
-                                persona.name,
-                                systemImage: conv?.personaId == persona.id ? "checkmark" : persona.icon
-                            )
-                        }
-                    }
-                }
-                Button {
-                    showModelSheet = true
-                } label: {
-                    Label("Каталог всех моделей", systemImage: "square.grid.2x2")
-                }
-                if let conv = conv, !conv.messages.isEmpty {
-                    ShareLink(item: chatStore.exportActiveMarkdown()) {
-                        Label("Поделиться чатом", systemImage: "square.and.arrow.up")
-                    }
-                    Button(role: .destructive) {
-                        chatStore.clearActiveMessages()
-                    } label: {
-                        Label("Очистить сообщения", systemImage: "trash")
-                    }
-                }
-                Button {
-                    onOpenSettingsTab()
-                } label: {
-                    Label("Все настройки и Шлюз", systemImage: "slider.horizontal.3")
-                }
-                Button {
-                    showKeysSheet = true
-                } label: {
-                    Label("Подключить API-ключи", systemImage: "key")
+            // Right side slide-over chat panel button (Gemini / Antigravity style)
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+                    showRightDrawer.toggle()
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 31, height: 31)
-                    .background(theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 4) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(chatStore.conversations.count)")
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundColor(theme.muted)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 34)
+                .background(theme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(theme.chrome)
     }
@@ -895,6 +929,13 @@ private struct MobileMessageRow: View {
                             .background(theme.panel)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
+                    if !isStreaming && !message.content.isEmpty {
+                        let toks = mobileApproxTokens(message.content + (message.reasoning ?? ""))
+                        let priceInfo = mobileModelPriceBadge(provider: message.provider ?? "", modelId: message.model ?? "")
+                        Text("~\(toks) ток. · \(priceInfo.isFree ? "$0" : priceInfo.badge)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(theme.muted)
+                    }
                     if isStreaming {
                         ProgressView()
                             .scaleEffect(0.65)
@@ -991,10 +1032,7 @@ private struct MobileMessageRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(theme.panel.opacity(0.8))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.vertical, 4)
         }
     }
 
@@ -1007,6 +1045,265 @@ private struct MobileMessageRow: View {
             Text(attr)
         } else {
             Text(raw)
+        }
+    }
+}
+
+// MARK: - Right Side Slide-Over Chat Panel (Gemini / Antigravity style)
+
+private struct MobileRightChatDrawer: View {
+    @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var gateway: LocalGatewayServer
+    let theme: AetherTheme
+    let onClose: () -> Void
+    let onOpenModels: () -> Void
+    let onOpenAccounts: () -> Void
+    let onOpenSettings: () -> Void
+
+    @State private var searchText = ""
+    @State private var renamingConv: MobileConversation?
+    @State private var renameDraft = ""
+
+    private var filtered: [MobileConversation] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let list = chatStore.sortedConversations
+        guard !q.isEmpty else { return list }
+        return list.filter {
+            $0.title.lowercased().contains(q) ||
+            $0.messages.contains(where: { $0.content.lowercased().contains(q) })
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Drawer Header
+            HStack {
+                HStack(spacing: 8) {
+                    Circle()
+                        .stroke(Color.white.opacity(0.85), lineWidth: 1.8)
+                        .frame(width: 16, height: 16)
+                        .overlay(Circle().fill(Color.white).frame(width: 5, height: 5))
+                    Text("Aether")
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(.white)
+                }
+                Spacer()
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(theme.muted)
+                        .frame(width: 30, height: 30)
+                        .background(theme.panel)
+                        .clipShape(Circle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            // New Chat + Search
+            VStack(spacing: 8) {
+                Button {
+                    chatStore.createNewChat(router: gateway.router)
+                    onClose()
+                } label: {
+                    HStack {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.bold))
+                        Text("Новый чат")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white)
+                    .foregroundColor(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundColor(theme.muted)
+                    TextField("Поиск по чатам...", text: $searchText)
+                        .font(.callout)
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(theme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+
+            // Quick Actions (Gemini / Antigravity style)
+            VStack(spacing: 2) {
+                drawerNavButton(icon: "square.grid.2x2", title: "Все модели", action: onOpenModels)
+                drawerNavButton(icon: "globe", title: "Аккаунты (Google / ChatGPT)", action: onOpenAccounts)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+
+            Divider().background(theme.border)
+
+            // Conversations List
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    let pinned = filtered.filter(\.pinned)
+                    let regular = filtered.filter { !$0.pinned }
+
+                    if !pinned.isEmpty {
+                        Text("ЗАКРЕПЛЁННЫЕ")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(theme.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                        ForEach(pinned) { conv in
+                            drawerChatRow(conv)
+                        }
+                    }
+
+                    Text(pinned.isEmpty ? "ЧАТЫ (\(filtered.count))" : "НЕДАВНИЕ")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(theme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 8)
+
+                    ForEach(regular) { conv in
+                        drawerChatRow(conv)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 16)
+            }
+
+            Divider().background(theme.border)
+
+            // Footer
+            HStack {
+                Button {
+                    onOpenSettings()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.callout)
+                        Text("Настройки и Шлюз")
+                            .font(.callout.weight(.medium))
+                    }
+                    .foregroundColor(.white)
+                }
+                Spacer()
+                Circle()
+                    .fill(gateway.isRunning ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(theme.chrome)
+        }
+        .frame(maxWidth: 320, maxHeight: .infinity)
+        .background(theme.chrome.ignoresSafeArea())
+        .overlay(
+            Rectangle()
+                .fill(theme.borderStrong)
+                .frame(width: 1),
+            alignment: .leading
+        )
+        .shadow(color: .black.opacity(0.6), radius: 22, x: -6, y: 0)
+        .gesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    if value.translation.width > 55 {
+                        onClose()
+                    }
+                }
+        )
+        .alert("Переименовать чат", isPresented: Binding(
+            get: { renamingConv != nil },
+            set: { if !$0 { renamingConv = nil } }
+        )) {
+            TextField("Название", text: $renameDraft)
+            Button("Отмена", role: .cancel) { renamingConv = nil }
+            Button("Сохранить") {
+                if let c = renamingConv {
+                    chatStore.renameChat(c.id, title: renameDraft)
+                }
+                renamingConv = nil
+            }
+        }
+    }
+
+    private func drawerNavButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.callout)
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundColor(theme.muted)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+    }
+
+    private func drawerChatRow(_ conv: MobileConversation) -> some View {
+        let isActive = chatStore.activeConversationId == conv.id
+        return Button {
+            chatStore.selectChat(conv.id)
+            onClose()
+        } label: {
+            HStack(spacing: 8) {
+                if conv.pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.8))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(conv.title)
+                        .font(.subheadline.weight(isActive ? .semibold : .regular))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text("\(conv.model.isEmpty ? conv.provider : conv.model) · \(conv.messages.count)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(theme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(isActive ? theme.elevated : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .contextMenu {
+            Button {
+                chatStore.togglePin(conv.id)
+            } label: {
+                Label(conv.pinned ? "Открепить" : "Закрепить", systemImage: conv.pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                renameDraft = conv.title
+                renamingConv = conv
+            } label: {
+                Label("Переименовать", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                chatStore.deleteChat(conv.id)
+            } label: {
+                Label("Удалить", systemImage: "trash")
+            }
         }
     }
 }
@@ -1293,6 +1590,14 @@ struct MobileModelPickerSheet: View {
                                                             .foregroundColor(.secondary)
                                                     }
                                                     Spacer()
+                                                    let price = mobileModelPriceBadge(provider: provider.rawValue, modelId: m.id)
+                                                    Text(price.badge)
+                                                        .font(.system(.caption2, design: .monospaced))
+                                                        .foregroundColor(price.isFree ? .green : .secondary)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.white.opacity(0.06))
+                                                        .clipShape(Capsule())
                                                     if m.supportsVision {
                                                         Text("Фото")
                                                             .font(.caption2)
@@ -1388,7 +1693,7 @@ struct MobileWebChatsTabView: View {
     let oledTheme: Bool
 
     private let sites: [(String, String)] = [
-        ("Google Gemini", "https://gemini.google.com"),
+        ("Google", "https://accounts.google.com/ServiceLogin?hl=ru&passive=true&continue=https%3A%2F%2Fgemini.google.com%2Fapp"),
         ("ChatGPT", "https://chatgpt.com"),
         ("Claude", "https://claude.ai"),
         ("DeepSeek", "https://chat.deepseek.com"),
@@ -1396,8 +1701,8 @@ struct MobileWebChatsTabView: View {
         ("Le Chat", "https://chat.mistral.ai")
     ]
 
-    @State private var activeName = "Google Gemini"
-    @State private var loadedSites: Set<String> = ["Google Gemini"]
+    @State private var activeName = "Google"
+    @State private var loadedSites: Set<String> = ["Google"]
     @StateObject private var pool = MobileWebPool()
 
     private var theme: AetherTheme { AetherTheme(oled: oledTheme) }
@@ -1474,6 +1779,8 @@ final class MobileWebPool: ObservableObject {
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         let wv = WKWebView(frame: .zero, configuration: cfg)
+        // Standard Mobile Safari UA so Google Accounts (accounts.google.com) permits sign-in cleanly
+        wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
         wv.allowsBackForwardNavigationGestures = true
         wv.isOpaque = false
         wv.backgroundColor = .black

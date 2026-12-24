@@ -6,21 +6,21 @@ import {
   Globe,
   Layers,
   Lock,
-  MessageSquare,
   PanelLeft,
   PanelRight,
-  Plus,
   Search,
   Settings,
-  Smartphone,
   Sparkles,
   Star,
-  Terminal,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_APP_PREFERENCES,
+  estimateCostUsd,
+  estimateTokens,
+  formatTokenCount,
+  formatUsd,
+  getModelPricing,
   type AIModelInfo,
   type AppPreferences,
   type ChatMessageRecord,
@@ -50,6 +50,7 @@ import { InspectorPanel } from './components/InspectorPanel.js';
 import { ModelPickerPopover } from './components/ModelPickerPopover.js';
 import { ModelsCatalogModal } from './components/ModelsCatalogModal.js';
 import { ArenaModal } from './components/ArenaModal.js';
+import { PluginsSkillsModal } from './components/PluginsSkillsModal.js';
 
 const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -88,6 +89,8 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [composerInsertText, setComposerInsertText] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const [pinLocked, setPinLocked] = useState(false);
@@ -725,15 +728,6 @@ export const App: React.FC = () => {
     setMessages(fresh);
   };
 
-  const handleActivitySelect = (nextMode: SidebarMode) => {
-    if (sidebarOpen && sidebarMode === nextMode) {
-      setSidebarOpen(false);
-    } else {
-      setSidebarMode(nextMode);
-      setSidebarOpen(true);
-    }
-  };
-
   const allToolCalls = useMemo<ToolCallRecord[]>(() => {
     const out: ToolCallRecord[] = [];
     for (const msg of messages) {
@@ -742,10 +736,46 @@ export const App: React.FC = () => {
     return out;
   }, [messages]);
 
-  const estimatedTokens = useMemo(() => {
-    const chars = messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0);
-    return Math.round(chars / 3.6);
-  }, [messages]);
+  const chatUsage = useMemo(() => {
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let costUsd = 0;
+    let runningPromptTokens = 0;
+
+    for (const m of messages) {
+      const toks = estimateTokens((m.content || '') + (m.reasoning || ''));
+      if (m.role === 'user') {
+        runningPromptTokens += toks;
+        inputTokens += toks;
+      } else if (m.role === 'assistant') {
+        outputTokens += toks;
+        costUsd += estimateCostUsd(m.provider || provider, m.model || model, runningPromptTokens, toks);
+        runningPromptTokens += toks;
+      }
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      costUsd,
+    };
+  }, [messages, provider, model]);
+
+  const estimatedTokens = chatUsage.totalTokens;
+
+  const activeExtensionsCount =
+    (preferences.plugins || []).filter((p) => p.enabled).length +
+    (preferences.skills || []).filter((s) => s.enabled).length;
+
+  const activeModelPricing = useMemo(
+    () => getModelPricing(provider, model),
+    [provider, model]
+  );
+
+  const unsignedAccounts = useMemo(
+    () => webAccounts.filter((a) => !a.signedIn),
+    [webAccounts]
+  );
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
@@ -865,19 +895,17 @@ export const App: React.FC = () => {
         bridge.isDesktop ? 'desktop-shell' : 'web-shell'
       }`}
     >
-      {/* Custom Frameless Monochrome Titlebar */}
+      {/* Clean Frameless Monochrome Titlebar (ChatGPT + Antigravity style) */}
       <header className="ide-titlebar">
         <div className="titlebar-left">
-          {!bridge.isDesktop && (
-            <button
-              type="button"
-              className="titlebar-icon-btn"
-              onClick={() => setSidebarOpen((v) => !v)}
-              title="Меню чатов"
-            >
-              <PanelLeft size={15} />
-            </button>
-          )}
+          <button
+            type="button"
+            className={`titlebar-icon-btn ${sidebarOpen ? 'active' : ''}`}
+            onClick={() => setSidebarOpen((v) => !v)}
+            title="Скрыть / показать панель (Ctrl+B)"
+          >
+            <PanelLeft size={15} />
+          </button>
 
           <div className="titlebar-brand">
             <AetherGlyph size={18} />
@@ -885,37 +913,15 @@ export const App: React.FC = () => {
           </div>
 
           {bridge.isDesktop && (
-            <>
-              <button
-                type="button"
-                className="titlebar-pill-btn"
-                onClick={() => void handlePickWorkspace()}
-                title={workspacePath || 'Выбрать рабочую папку проекта'}
-              >
-                <FolderOpen size={11} />
-                <span>{workspaceShort ? `Workspace: ${workspaceShort}` : 'Workspace: Выбрать'}</span>
-              </button>
-
-              <button
-                type="button"
-                className="titlebar-pill-btn"
-                onClick={() => setCatalogOpen(true)}
-                title="Открыть каталог всех доступных моделей (Ctrl+M)"
-              >
-                <Sparkles size={11} />
-                <span>Все модели</span>
-              </button>
-
-              <button
-                type="button"
-                className="titlebar-pill-btn"
-                onClick={() => void handleNewChat()}
-                title="Новый чат / агент (Ctrl+N)"
-              >
-                <Plus size={11} />
-                <span>Новый поток</span>
-              </button>
-            </>
+            <button
+              type="button"
+              className="titlebar-pill-btn"
+              onClick={() => void handlePickWorkspace()}
+              title={workspacePath || 'Выбрать рабочую папку проекта'}
+            >
+              <FolderOpen size={12} />
+              <span>{workspaceShort || 'Открыть папку'}</span>
+            </button>
           )}
         </div>
 
@@ -923,35 +929,33 @@ export const App: React.FC = () => {
           type="button"
           className="titlebar-cmd-bar"
           onClick={() => setPaletteOpen(true)}
-          title="Палитра команд (Ctrl+K)"
+          title="Поиск и команды (Ctrl+K)"
         >
           <Search size={12} />
           <span className="titlebar-cmd-text">
-            {activeConversation ? activeConversation.title : 'Выполнить, переключить или найти...'}
+            {activeConversation ? activeConversation.title : 'Поиск чатов, моделей, скиллов...'}
           </span>
           <span className="kbd-chip">Ctrl+K</span>
         </button>
 
         <div className="titlebar-right">
+          {preferences.showCostBadges && chatUsage.totalTokens > 0 && (
+            <span
+              className="titlebar-cost-pill mono"
+              title={`Токенов в чате: ~${chatUsage.totalTokens} (~${chatUsage.inputTokens} вход / ~${chatUsage.outputTokens} выход)`}
+            >
+              ~{formatTokenCount(chatUsage.totalTokens)} · {activeModelPricing.isSubscription ? 'Подписка' : formatUsd(chatUsage.costUsd)}
+            </span>
+          )}
           {bridge.isDesktop && (
-            <>
-              <button
-                type="button"
-                className={`titlebar-icon-btn ${sidebarOpen ? 'active' : ''}`}
-                onClick={() => setSidebarOpen((v) => !v)}
-                title="Левая панель (Ctrl+B)"
-              >
-                <PanelLeft size={14} />
-              </button>
-              <button
-                type="button"
-                className={`titlebar-icon-btn ${inspectorOpen ? 'active' : ''}`}
-                onClick={() => setInspectorOpen((v) => !v)}
-                title="Agent Inspector / Код / Терминал (Ctrl+J)"
-              >
-                <PanelRight size={14} />
-              </button>
-            </>
+            <button
+              type="button"
+              className={`titlebar-icon-btn ${inspectorOpen ? 'active' : ''}`}
+              onClick={() => setInspectorOpen((v) => !v)}
+              title="Инспектор / Код / Терминал (Ctrl+J)"
+            >
+              <PanelRight size={15} />
+            </button>
           )}
           <button
             type="button"
@@ -960,91 +964,15 @@ export const App: React.FC = () => {
               setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
               setSettingsOpen(true);
             }}
-            title="Настройки Aether"
+            title="Настройки"
           >
-            <Settings size={14} />
+            <Settings size={15} />
           </button>
         </div>
       </header>
 
-      {/* Main 3-Column Workbench */}
+      {/* Main Clean 2-Column (+ optional Inspector) Workspace */}
       <div className="ide-workbench">
-        {bridge.isDesktop && (
-          <nav className="activity-bar" aria-label="Навигация">
-            <div className="activity-bar-top">
-              <button
-                type="button"
-                className={`activity-btn ${sidebarOpen && sidebarMode === 'chats' ? 'active' : ''}`}
-                onClick={() => handleActivitySelect('chats')}
-                title="Чаты и потоки"
-              >
-                <MessageSquare size={17} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${catalogOpen ? 'active' : ''}`}
-                onClick={() => setCatalogOpen(true)}
-                title="Все модели — Каталог (Ctrl+M)"
-              >
-                <Sparkles size={17} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${sidebarOpen && sidebarMode === 'providers' ? 'active' : ''}`}
-                onClick={() => handleActivitySelect('providers')}
-                title="Аккаунты, API и MCP"
-              >
-                <Globe size={17} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${sidebarOpen && sidebarMode === 'files' ? 'active' : ''}`}
-                onClick={() => handleActivitySelect('files')}
-                title="Проводник проекта"
-              >
-                <FolderOpen size={17} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${arenaOpen ? 'active' : ''}`}
-                onClick={() => setArenaOpen(true)}
-                title="Arena Mode — сравнить модели"
-              >
-                <Layers size={17} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${inspectorOpen && inspectorTab === 'terminal' ? 'active' : ''}`}
-                onClick={() => {
-                  if (inspectorOpen && inspectorTab === 'terminal') {
-                    setInspectorOpen(false);
-                  } else {
-                    setInspectorTab('terminal');
-                    setInspectorOpen(true);
-                  }
-                }}
-                title="Живой терминал (Ctrl+J)"
-              >
-                <Terminal size={17} />
-              </button>
-            </div>
-
-            <div className="activity-bar-bottom">
-              <button
-                type="button"
-                className="activity-btn"
-                onClick={() => {
-                  setSettingsTab('accounts');
-                  setSettingsOpen(true);
-                }}
-                title="Настройки"
-              >
-                <Settings size={17} />
-              </button>
-            </div>
-          </nav>
-        )}
-
         <Sidebar
           open={sidebarOpen}
           isDesktop={bridge.isDesktop}
@@ -1080,6 +1008,9 @@ export const App: React.FC = () => {
           }}
           onOpenCatalog={() => setCatalogOpen(true)}
           onOpenArena={() => setArenaOpen(true)}
+          onOpenPlugins={() => setPluginsOpen(true)}
+          activeExtensionsCount={activeExtensionsCount}
+          todayCostLabel={activeModelPricing.isSubscription ? 'Подписка · $0' : `~${formatUsd(chatUsage.costUsd)}`}
           phoneStatus={phoneStatus}
           onOpenSettings={(tab = 'accounts') => {
             setSettingsTab(tab);
@@ -1109,8 +1040,8 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Top Model & Autonomous Agent Control Strip */}
-          <div className="workspace-control-strip">
+          {/* Clean Single-Row Chat Header (ChatGPT + Antigravity style) */}
+          <div className="workspace-control-strip clean">
             <div className="control-strip-row">
               <div className="control-strip-left">
                 <ModelPickerPopover
@@ -1130,24 +1061,23 @@ export const App: React.FC = () => {
                   }}
                 />
 
+                {preferences.showCostBadges && (
+                  <span
+                    className={`mini-chip mono ${activeModelPricing.isFree ? 'green' : ''}`}
+                    title="Примерная цена выбранной модели за 1M токенов (вход / выход)"
+                  >
+                    {activeModelPricing.badge}
+                  </span>
+                )}
+
                 <button
                   type="button"
                   className="strip-catalog-btn"
                   onClick={() => setCatalogOpen(true)}
-                  title="Открыть полный каталог всех доступных моделей с фильтрами и Избранным (Ctrl+M)"
+                  title="Все доступные модели (Ctrl+M)"
                 >
                   <Sparkles size={11} />
                   <span>Все модели</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="strip-mini-btn"
-                  onClick={() => setArenaOpen(true)}
-                  title="Arena Mode: отправить промпт сразу в 2–3 модели и сравнить ответы"
-                >
-                  <Layers size={11} />
-                  <span>Arena</span>
                 </button>
 
                 {activeAccountObj && (
@@ -1160,32 +1090,48 @@ export const App: React.FC = () => {
                         setWebAccounts(refreshed);
                       });
                     }}
-                    title="Открыть окно браузера аккаунта"
                   >
                     <Globe size={11} />
-                    <span>{activeAccountObj.signedIn ? 'Окно' : 'Войти'}</span>
+                    <span>
+                      {activeAccountObj.signedIn
+                        ? 'Окно'
+                        : activeAccountObj.service === 'gemini'
+                          ? 'Войти в Google'
+                          : 'Войти'}
+                    </span>
                   </button>
                 )}
               </div>
 
               {bridge.isDesktop && (
                 <div className="control-strip-right">
-                  <button
-                    type="button"
-                    className={`agent-mode-pill ${agentMode ? 'on' : ''}`}
-                    onClick={handleToggleAgentMode}
-                    title="Переключить автономный Agent Mode (файлы, браузер, терминал, MCP)"
-                  >
-                    <Zap size={11} />
-                    <span>AGENT MODE: {agentMode ? 'AUTONOMOUS (ON)' : 'CHAT ONLY (OFF)'}</span>
-                  </button>
+                  <div className="mode-segment" role="group" aria-label="Режим работы">
+                    <button
+                      type="button"
+                      className={!agentMode ? 'active' : ''}
+                      onClick={() => {
+                        if (agentMode) handleToggleAgentMode();
+                      }}
+                    >
+                      Чат
+                    </button>
+                    <button
+                      type="button"
+                      className={agentMode ? 'active' : ''}
+                      onClick={() => {
+                        if (!agentMode) handleToggleAgentMode();
+                      }}
+                    >
+                      <Bot size={11} /> Агент
+                    </button>
+                  </div>
 
                   {agentMode && (
                     <button
                       type="button"
                       className="strip-mini-btn mono"
                       onClick={() => setApprovalPolicy(APPROVAL_NEXT[approvalPolicy])}
-                      title="Политика подтверждения действий агента"
+                      title="Подтверждение действий агента"
                     >
                       {APPROVAL_LABELS[approvalPolicy]}
                     </button>
@@ -1194,46 +1140,26 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            {(quickSwitchItems.length > 0 || bridge.isDesktop) && (
+            {quickSwitchItems.some((i) => i.fav) && (
               <div className="control-strip-subrow">
                 <div className="quick-switch-pills">
-                  {quickSwitchItems.map((item) => {
-                    const active = provider === item.provider && (item.fav ? (model || '') === item.model : true);
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        className={`quick-model-pill ${active ? 'active' : ''}`}
-                        onClick={() => handleSelectProviderAndModel(item.provider, item.model)}
-                      >
-                        {item.fav ? (
+                  {quickSwitchItems
+                    .filter((i) => i.fav)
+                    .map((item) => {
+                      const active = provider === item.provider && (model || '') === item.model;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          className={`quick-model-pill ${active ? 'active' : ''}`}
+                          onClick={() => handleSelectProviderAndModel(item.provider, item.model)}
+                        >
                           <Star size={9} fill="currentColor" />
-                        ) : (
-                          <span className="status-dot green" style={{ width: 5, height: 5 }} />
-                        )}
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    className="quick-model-pill add"
-                    onClick={() => {
-                      setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
-                      setSettingsOpen(true);
-                    }}
-                  >
-                    <Plus size={10} />
-                    <span>Подключить</span>
-                  </button>
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
                 </div>
-
-                {bridge.isDesktop && (
-                  <div className="telemetry-badges mono">
-                    <span>[MCP Tools: {connectedMcpTools}]</span>
-                    <span>[Max Steps: {preferences.maxAgentSteps}]</span>
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -1241,79 +1167,69 @@ export const App: React.FC = () => {
           <div className="chat-scroll">
             <div className="chat-container">
               {messages.length === 0 ? (
-                <div className="empty-state">
-                  <div className="empty-emblem">
-                    <AetherGlyph size={44} />
-                  </div>
-                  <h1>Aether v2.0 · Agent &amp; Chat</h1>
-                  <p>
-                    Универсальный чат-бот и автономный агент: только ваши подключённые модели, каталог «Все модели», Arena Mode и полный контроль над проектом.
+                <div className="empty-state clean-hero">
+                  <h1>Чем займёмся?</h1>
+                  <p className="empty-sub">
+                    {activeModelSummary} · {activeModelPricing.badge}
                   </p>
-                  <div className="quick-cards">
-                    <button type="button" className="quick-card" onClick={() => setCatalogOpen(true)}>
-                      <div className="quick-card-head">
-                        <Sparkles size={13} />
-                        <strong>Каталог «Все модели» (Ctrl+M)</strong>
-                      </div>
-                      <span>Группировка по задачам (Код / Фото / Думающие / Быстрые) и Избранное ⭐</span>
-                    </button>
-                    {bridge.isDesktop ? (
-                      <>
+
+                  {bridge.isDesktop && unsignedAccounts.length > 0 && (
+                    <div className="empty-google-cta">
+                      {unsignedAccounts.slice(0, 4).map((acc, idx) => (
                         <button
+                          key={acc.id}
                           type="button"
-                          className="quick-card"
+                          className={idx === 0 ? 'btn-primary' : 'btn-ghost'}
                           onClick={() => {
-                            setSettingsTab('accounts');
-                            setSettingsOpen(true);
+                            void bridge.openAccountWindow(acc.id).then(async () => {
+                              const refreshed = await bridge.listWebAccounts();
+                              setWebAccounts(refreshed);
+                            });
                           }}
                         >
-                          <div className="quick-card-head">
-                            <Globe size={13} />
-                            <strong>Войти в Google / ChatGPT / Claude</strong>
-                          </div>
-                          <span>Авто-обнаружение моделей и работа даже в автономном Agent Mode</span>
+                          <Globe size={13} />
+                          <span>
+                            Войти в {acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, '')}
+                          </span>
                         </button>
-                        <button type="button" className="quick-card" onClick={() => void handlePickWorkspace()}>
-                          <div className="quick-card-head">
-                            <FolderOpen size={13} />
-                            <strong>Открыть папку проекта</strong>
-                          </div>
-                          <span>Файлы, откат правок (Undo), .aetherrules, живой терминал и MCP</span>
-                        </button>
-                        <button type="button" className="quick-card" onClick={() => setArenaOpen(true)}>
-                          <div className="quick-card-head">
-                            <Layers size={13} />
-                            <strong>Arena Mode (Сравнить модели)</strong>
-                          </div>
-                          <span>Отправьте один промпт сразу в 2–3 модели и выберите лучший ответ</span>
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="quick-card"
-                        onClick={() => {
-                          setSettingsTab('keys');
-                          setSettingsOpen(true);
-                        }}
-                      >
-                        <div className="quick-card-head">
-                          <Settings size={13} />
-                          <strong>Подключить API-ключи</strong>
-                        </div>
-                        <span>В каталоге появятся только подключённые провайдеры</span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="clean-quick-chips">
+                    <button type="button" className="clean-chip" onClick={() => setCatalogOpen(true)}>
+                      <Sparkles size={13} />
+                      <span>Все модели</span>
+                    </button>
+                    <button type="button" className="clean-chip" onClick={() => setPluginsOpen(true)}>
+                      <Layers size={13} />
+                      <span>Плагины и скиллы</span>
+                    </button>
+                    {bridge.isDesktop && (
+                      <button type="button" className="clean-chip" onClick={() => void handlePickWorkspace()}>
+                        <FolderOpen size={13} />
+                        <span>{workspaceShort ? `Проект: ${workspaceShort}` : 'Открыть проект'}</span>
                       </button>
                     )}
+                    <button type="button" className="clean-chip" onClick={() => setArenaOpen(true)}>
+                      <Bot size={13} />
+                      <span>Сравнить в Арене</span>
+                    </button>
                   </div>
                 </div>
               ) : (
                 messages.map((m, idx) => {
                   const isLastAssistant =
                     m.role === 'assistant' && idx === messages.length - 1 && !streamingMessageId;
+                  const prevTokens = messages
+                    .slice(0, idx)
+                    .reduce((acc, item) => acc + estimateTokens(item.content || ''), 0);
                   return (
                     <MessageBubble
                       key={m.id}
                       message={m}
+                      promptTokensEstimate={prevTokens}
+                      showCost={preferences.showCostBadges}
                       isStreaming={m.id === streamingMessageId}
                       thinkingDefaultOpen={preferences.thinkingDefaultOpen}
                       canRegenerate={isLastAssistant}
@@ -1412,6 +1328,10 @@ export const App: React.FC = () => {
             attachedFiles={attachedFiles}
             droppedImages={droppedImages}
             promptTemplates={preferences.promptTemplates}
+            skills={preferences.skills || []}
+            plugins={preferences.plugins || []}
+            externalInsertText={composerInsertText}
+            onConsumeExternalInsert={() => setComposerInsertText('')}
             onConsumeDroppedImages={() => setDroppedImages([])}
             onRemoveAttachedFile={(rel) => {
               setAttachedFiles((prev) => prev.filter((item) => item !== rel));
@@ -1425,10 +1345,7 @@ export const App: React.FC = () => {
                 setSidebarOpen(true);
               }
             }}
-            onOpenMcpSettings={() => {
-              setSettingsTab('mcp');
-              setSettingsOpen(true);
-            }}
+            onOpenPlugins={() => setPluginsOpen(true)}
             onOpenSettings={() => {
               setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
               setSettingsOpen(true);
@@ -1479,69 +1396,16 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* Monochrome Bottom Status Bar */}
-      <footer className="ide-statusbar">
-        <div className="statusbar-left">
-          <span className="statusbar-item">
-            <span className={`status-dot ${streamingMessageId ? 'amber' : 'green'}`} style={{ width: 6, height: 6 }} />
-            <span>{streamingMessageId ? 'Выполняется...' : 'Активен'}</span>
-          </span>
-
-          {bridge.isDesktop && (
-            <>
-              <button type="button" className="statusbar-item clickable" onClick={() => void handlePickWorkspace()}>
-                <FolderOpen size={11} />
-                <span>{workspaceShort || 'Без папки'}</span>
-              </button>
-
-              <button
-                type="button"
-                className={`statusbar-item clickable ${agentMode ? 'highlight' : ''}`}
-                onClick={handleToggleAgentMode}
-              >
-                <Bot size={11} />
-                <span>{agentMode ? 'Autonomous Agent' : 'Chat Mode'}</span>
-              </button>
-
-              <button
-                type="button"
-                className="statusbar-item clickable"
-                onClick={() => {
-                  setSettingsTab('mcp');
-                  setSettingsOpen(true);
-                }}
-              >
-                <span className="mono">MCP:{connectedMcpTools}</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="statusbar-right">
-          {bridge.isDesktop && phoneStatus.enabled && (
-            <button
-              type="button"
-              className="statusbar-item clickable"
-              onClick={() => {
-                setSettingsTab('system');
-                setSettingsOpen(true);
-              }}
-            >
-              <Smartphone size={11} />
-              <span>{phoneStatus.connected ? 'iPhone онлайн' : 'iPhone офлайн'}</span>
-            </button>
-          )}
-
-          <button type="button" className="statusbar-item clickable mono" onClick={() => setCatalogOpen(true)}>
-            <Sparkles size={11} />
-            <span>{activeModelSummary}</span>
-          </button>
-
-          <button type="button" className="statusbar-item clickable mono" onClick={() => setPaletteOpen(true)}>
-            <span>Ctrl+K</span>
-          </button>
-        </div>
-      </footer>
+      <PluginsSkillsModal
+        open={pluginsOpen}
+        onClose={() => setPluginsOpen(false)}
+        preferences={preferences}
+        onSavePreferences={async (nextPrefs) => {
+          const saved = await bridge.savePreferences(nextPrefs);
+          setPreferences(saved);
+        }}
+        onInsertSlashCommand={(slug) => setComposerInsertText(`/${slug}`)}
+      />
 
       <ModelsCatalogModal
         open={catalogOpen}

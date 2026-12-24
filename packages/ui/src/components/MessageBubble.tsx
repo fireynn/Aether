@@ -13,11 +13,22 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { ChatMessageRecord, FileRollbackSnapshot, ToolCallRecord } from '@aether/ai-core';
+import {
+  estimateCostUsd,
+  estimateTokens,
+  formatTokenCount,
+  formatUsd,
+  getModelPricing,
+  type ChatMessageRecord,
+  type FileRollbackSnapshot,
+  type ToolCallRecord,
+} from '@aether/ai-core';
 import { hydrateMermaidBlocks, renderMarkdownHtml } from '../utils/markdown.js';
 
 interface MessageBubbleProps {
   message: ChatMessageRecord;
+  promptTokensEstimate?: number;
+  showCost?: boolean;
   isStreaming?: boolean;
   thinkingDefaultOpen?: boolean;
   canRegenerate?: boolean;
@@ -155,6 +166,8 @@ const AgentStepBox: React.FC<{
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
+  promptTokensEstimate = 0,
+  showCost = true,
   isStreaming,
   thinkingDefaultOpen = false,
   canRegenerate,
@@ -322,6 +335,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       ? `${message.provider} · ${message.model}`
       : message.provider || message.model || '';
 
+  const outTokens = estimateTokens(cleanAssistantContent + (message.reasoning || ''));
+  const totalMsgTokens = promptTokensEstimate + outTokens;
+  const pricing = getModelPricing(message.provider || '', message.model || '');
+  const msgCost = estimateCostUsd(message.provider || '', message.model || '', promptTokensEstimate, outTokens);
+
   return (
     <div className="msg-row assistant">
       <div className="assistant-avatar" aria-hidden="true">
@@ -332,6 +350,20 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         <div className="msg-meta">
           <span className="msg-author">Aether</span>
           {providerBadge && <span className="msg-model-tag">{providerBadge}</span>}
+          {showCost && !isStreaming && outTokens > 0 && (
+            <span
+              className="msg-cost-tag mono"
+              title={
+                pricing.isSubscription
+                  ? 'Подписка аккаунта ($0 API)'
+                  : pricing.isFree
+                    ? 'Бесплатная модель'
+                    : `~${promptTokensEstimate} вход + ~${outTokens} выход токенов (${pricing.badge} за 1M)`
+              }
+            >
+              ~{formatTokenCount(totalMsgTokens)} ток. · {pricing.isSubscription ? 'Подписка' : pricing.isFree ? '$0' : `~${formatUsd(msgCost)}`}
+            </span>
+          )}
           {isStreaming && <span className="streaming-dot" title="Выполнение..." />}
         </div>
 

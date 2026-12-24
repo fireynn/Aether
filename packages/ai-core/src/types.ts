@@ -138,6 +138,47 @@ export interface PromptTemplateItem {
   content: string;
 }
 
+export interface SkillDefinition {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: 'coding' | 'research' | 'writing' | 'agent' | 'custom';
+  instructions: string;
+  enabled: boolean;
+  source?: 'builtin' | 'user' | 'workspace' | 'plugin';
+  pluginId?: string;
+}
+
+export interface PluginDefinition {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  category: 'dev' | 'research' | 'productivity' | 'custom';
+  enabled: boolean;
+  builtin?: boolean;
+  rulesPrompt?: string;
+  skills: Array<{
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    category: SkillDefinition['category'];
+    instructions: string;
+  }>;
+}
+
+export interface UsageTotals {
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCostUsd: number;
+  requestCount: number;
+  todayDate: string;
+  todayCostUsd: number;
+  todayTokens: number;
+}
+
 export type SystemPromptPresetId =
   | 'hardcore_agent'
   | 'chatbot'
@@ -165,7 +206,155 @@ export interface AppPreferences {
   streamingEnabled: boolean;
   favoriteModels: string[];
   promptTemplates: PromptTemplateItem[];
+  skills: SkillDefinition[];
+  plugins: PluginDefinition[];
+  showCostBadges: boolean;
 }
+
+export const DEFAULT_SKILLS: SkillDefinition[] = [
+  {
+    id: 'skill_bug_hunter',
+    slug: 'bug-hunter',
+    name: 'Bug Hunter',
+    description: 'Поиск корневой причины багов, гонок и граничных случаев с минимальным точным фиксом.',
+    category: 'coding',
+    instructions:
+      'Сначала воспроизведи и докажи корневую причину ошибки, проверь смежные вызовы и граничные случаи, внеси минимальный чистый фикс и проверь результат сборкой/тестами.',
+    enabled: false,
+    source: 'builtin',
+  },
+  {
+    id: 'skill_ui_craft',
+    slug: 'ui-craft',
+    name: 'Clean UI Craft',
+    description: 'Строгий минималистичный дизайн интерфейсов без визуального шума и шаблонных градиентов.',
+    category: 'coding',
+    instructions:
+      'Проектируй интерфейсы чисто, минималистично и иерархично: без лишних рамок, кислотных градиентов и дублирующихся панелей; уделяй внимание типографике, отступам и контрасту.',
+    enabled: false,
+    source: 'builtin',
+  },
+  {
+    id: 'skill_architect',
+    slug: 'architect',
+    name: 'System Architect',
+    description: 'Проектирование архитектуры, оценка компромиссов и пошаговый план внедрения.',
+    category: 'agent',
+    instructions:
+      'Перед кодом сформулируй чёткую архитектуру, интерфейсы данных, риски и пошаговый план. Избегай избыточной абстракции.',
+    enabled: false,
+    source: 'builtin',
+  },
+  {
+    id: 'skill_deep_research',
+    slug: 'deep-research',
+    name: 'Deep Research',
+    description: 'Глубокий структурированный анализ с таблицами сравнения и чёткими выводами.',
+    category: 'research',
+    instructions:
+      'Разбирай тему глубоко: сравни альтернативы по критериям, указывай плюсы/минусы, факты и дай однозначную рекомендацию в конце.',
+    enabled: false,
+    source: 'builtin',
+  },
+  {
+    id: 'skill_test_writer',
+    slug: 'tests',
+    name: 'Test Engineer',
+    description: 'Написание надёжных unit и integration тестов для ключевых и граничных сценариев.',
+    category: 'coding',
+    instructions:
+      'Покрой тестами счастливый путь, граничные значения и обработку ошибок. Не тестируй внутренние детали реализации — тестируй поведение.',
+    enabled: false,
+    source: 'builtin',
+  },
+];
+
+export const DEFAULT_PLUGINS: PluginDefinition[] = [
+  {
+    id: 'plugin_git_toolkit',
+    name: 'Git & PR Toolkit',
+    version: '1.0.0',
+    description: 'Анализ git diff, генерация понятных коммитов и проверка кода перед push.',
+    category: 'dev',
+    enabled: false,
+    builtin: true,
+    rulesPrompt:
+      'При работе с git проверяй `git status` и `git diff` перед коммитом, пиши лаконичные сообщения коммитов и никогда не коммить секреты или ключи.',
+    skills: [
+      {
+        id: 'plg_git_review',
+        slug: 'pr-review',
+        name: 'PR & Diff Review',
+        description: 'Анализ изменений в ветке и поиск скрытых регрессий перед пушем.',
+        category: 'coding',
+        instructions: 'Изучи diff, выдели критичные риски, потенциальные баги и лишние правки; предложи точные улучшения.',
+      },
+    ],
+  },
+  {
+    id: 'plugin_frontend_pro',
+    name: 'Frontend & Design Studio',
+    version: '1.0.0',
+    description: 'Паттерны React/TypeScript/CSS, доступность, производительность и чистый UI.',
+    category: 'dev',
+    enabled: false,
+    builtin: true,
+    rulesPrompt:
+      'Пиши строго типизированный React + TypeScript без `any`, избегай лишних ререндеров и соблюдай чистую визуальную иерархию.',
+    skills: [
+      {
+        id: 'plg_fe_audit',
+        slug: 'ui-audit',
+        name: 'UI/UX Audit',
+        description: 'Аудит интерфейса: лишний шум, отступы, адаптивность и интуитивность.',
+        category: 'coding',
+        instructions: 'Проведи аудит UI: найди перегруженные элементы, дублирование действий, проблемы контраста и предложи упрощения.',
+      },
+    ],
+  },
+  {
+    id: 'plugin_web_research',
+    name: 'Web Research & Docs',
+    version: '1.0.0',
+    description: 'Интеллектуальный разбор веб-страниц и документации через встроенный браузер агента.',
+    category: 'research',
+    enabled: false,
+    builtin: true,
+    rulesPrompt:
+      'Когда задача касается актуальных API или документации, используй `browse_page` / `fetch_web_page` для проверки фактов и ссылайся на источник.',
+    skills: [
+      {
+        id: 'plg_docs_sum',
+        slug: 'docs-digest',
+        name: 'Docs Digest',
+        description: 'Выжимка сути из технической документации с рабочими примерами.',
+        category: 'research',
+        instructions: 'Извлеки ключевые эндпоинты, параметры, ограничения и приведи минимальный рабочий пример.',
+      },
+    ],
+  },
+  {
+    id: 'plugin_python_lab',
+    name: 'Python & Automation Lab',
+    version: '1.0.0',
+    description: 'Скрипты автоматизации, парсинг данных, pytest и чистый Python 3.11+.',
+    category: 'productivity',
+    enabled: false,
+    builtin: true,
+    rulesPrompt:
+      'Используй современный Python с type hints, `pathlib`, обработкой ошибок и понятным CLI-выводом.',
+    skills: [
+      {
+        id: 'plg_py_opt',
+        slug: 'py-script',
+        name: 'Automation Script',
+        description: 'Быстрый надёжный Python-скрипт с минимальными зависимостями.',
+        category: 'coding',
+        instructions: 'Напиши самодостаточный Python-скрипт, предпочитая стандартную библиотеку, с проверкой входных данных.',
+      },
+    ],
+  },
+];
 
 export const DEFAULT_PROMPT_TEMPLATES: PromptTemplateItem[] = [
   {
@@ -222,6 +411,9 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   streamingEnabled: true,
   favoriteModels: [],
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
+  skills: DEFAULT_SKILLS,
+  plugins: DEFAULT_PLUGINS,
+  showCostBadges: true,
 };
 
 export const ACCOUNT_MODEL_PRESETS: Record<WebAccountService, string[]> = {

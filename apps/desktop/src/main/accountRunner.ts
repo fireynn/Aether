@@ -103,8 +103,24 @@ const SERVICE_META: Record<
   },
 };
 
-function cleanUserAgent(raw: string): string {
-  return raw.replace(/Electron\/[^\s]+\s?/g, '').replace(/Aether\/[^\s]+\s?/g, '');
+const CHROME_DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+const CHROME_SEC_CH_UA = '"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"';
+
+function getDirectLoginUrl(profile: WebAccountProfile): string {
+  switch (profile.service) {
+    case 'gemini':
+      return 'https://accounts.google.com/ServiceLogin?hl=ru&passive=true&continue=https%3A%2F%2Fgemini.google.com%2Fapp';
+    case 'chatgpt':
+      return 'https://chatgpt.com/auth/login';
+    case 'claude':
+      return 'https://claude.ai/login';
+    case 'deepseek':
+      return 'https://chat.deepseek.com/sign_in';
+    default:
+      return profile.url;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -113,18 +129,46 @@ function sleep(ms: number): Promise<void> {
 
 export class AccountSessionManager {
   private windows = new Map<string, BrowserWindow>();
+  private configuredPartitions = new Set<string>();
   private lastConversationByAccount = new Map<string, string>();
   private discoveredModelsCache = new Map<string, string[]>();
   private onAccountsChanged?: () => void;
 
   constructor(private readonly phoneBridge: PhoneBridge) {}
 
+  private configureSessionForGoogleAuth(partition: string): void {
+    if (this.configuredPartitions.has(partition)) return;
+    this.configuredPartitions.add(partition);
+    const ses = session.fromPartition(partition);
+    ses.setUserAgent(CHROME_DESKTOP_UA);
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      const headers = { ...details.requestHeaders };
+      headers['User-Agent'] = CHROME_DESKTOP_UA;
+      if (headers['Sec-Ch-Ua'] !== undefined || headers['sec-ch-ua'] !== undefined) {
+        delete headers['sec-ch-ua'];
+        headers['Sec-Ch-Ua'] = CHROME_SEC_CH_UA;
+      }
+      if (headers['Sec-Ch-Ua-Platform'] !== undefined) {
+        headers['Sec-Ch-Ua-Platform'] = '"Windows"';
+      }
+      callback({ requestHeaders: headers });
+    });
+  }
+
   setOnAccountsChanged(cb: () => void): void {
     this.onAccountsChanged = cb;
   }
 
   async openAccountWindow(profile: WebAccountProfile): Promise<void> {
-    const win = await this.ensureWindow(profile, true);
+    const signed = await this.checkAccountSignedIn(profile);
+    const targetUrl = !signed ? getDirectLoginUrl(profile) : profile.url;
+    const win = await this.ensureWindow(profile, true, targetUrl);
+    if (!signed && profile.service === 'gemini') {
+      const current = win.webContents.getURL();
+      if (!current.includes('accounts.google.com') && !current.includes('gemini.google.com/app')) {
+        void win.loadURL(targetUrl);
+      }
+    }
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -239,7 +283,12 @@ export class AccountSessionManager {
     this.windows.clear();
   }
 
-  private async ensureWindow(profile: WebAccountProfile, show: boolean): Promise<BrowserWindow> {
+  private async ensureWindow(
+    profile: WebAccountProfile,
+    show: boolean,
+    initialUrl?: string
+  ): Promise<BrowserWindow> {
+    this.configureSessionForGoogleAuth(profile.partition);
     const phoneEnabled = this.phoneBridge.getStatus().enabled;
     await this.phoneBridge.applyPartitionProxy(profile.partition, phoneEnabled && profile.usePhoneProxy);
 
@@ -256,7 +305,7 @@ export class AccountSessionManager {
       width: 1120,
       height: 780,
       show,
-      title: `Aether — ${profile.label}`,
+      title: profile.service === 'gemini' ? 'Вход в Google — Aether' : `Aether — ${profile.label}`,
       backgroundColor: '#09090b',
       autoHideMenuBar: true,
       webPreferences: {
@@ -266,10 +315,39 @@ export class AccountSessionManager {
       },
     });
 
-    win.webContents.setUserAgent(cleanUserAgent(win.webContents.getUserAgent()));
+    win.webContents.setUserAgent(CHROME_DESKTOP_UA);
+
+    // Allow OAuth popups (e.g. "Continue with Google" in ChatGPT/Claude/Perplexity) inside the same partition
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (!url || url === 'about:blank') return { action: 'deny' };
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 560,
+          height: 700,
+          autoHideMenuBar: true,
+          backgroundColor: '#09090b',
+          webPreferences: {
+            partition: profile.partition,
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        },
+      };
+    });
+
+    win.webContents.on('did-create-window', (childWin) => {
+      childWin.webContents.setUserAgent(CHROME_DESKTOP_UA);
+      childWin.on('closed', () => {
+        this.onAccountsChanged?.();
+      });
+    });
 
     // Refresh sign-in status live whenever navigation finishes or user closes the login window
     win.webContents.on('did-finish-load', () => {
+      this.onAccountsChanged?.();
+    });
+    win.webContents.on('did-navigate', () => {
       this.onAccountsChanged?.();
     });
 
@@ -283,7 +361,7 @@ export class AccountSessionManager {
     });
 
     this.windows.set(profile.id, win);
-    await win.loadURL(profile.url);
+    await win.loadURL(initialUrl || profile.url);
     return win;
   }
 

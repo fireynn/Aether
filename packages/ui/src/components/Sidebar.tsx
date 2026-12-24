@@ -60,6 +60,9 @@ interface SidebarProps {
   onOpenAccountWindow: (accountId: string) => void;
   onOpenCatalog: () => void;
   onOpenArena: () => void;
+  onOpenPlugins: () => void;
+  activeExtensionsCount: number;
+  todayCostLabel: string;
   phoneStatus: PhoneGatewayStatus;
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
@@ -109,6 +112,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAccountWindow,
   onOpenCatalog,
   onOpenArena,
+  onOpenPlugins,
+  activeExtensionsCount,
+  todayCostLabel,
   phoneStatus,
   onOpenSettings,
 }) => {
@@ -298,19 +304,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="btn-new-chat"
               onClick={() => onNewChat(activeFolder === 'ALL' ? '' : activeFolder)}
             >
-              <Plus size={13} />
-              <span>Новый чат / агент</span>
+              <Plus size={14} />
+              <span>Новый чат</span>
               <span className="kbd-chip">Ctrl+N</span>
             </button>
 
-            <div style={{ display: 'flex', gap: 5 }}>
-              <button type="button" className="btn-ghost" style={{ flex: 1, fontSize: 11.5, padding: '5px 7px' }} onClick={onOpenCatalog}>
-                <Sparkles size={12} />
-                Все модели
+            <div className="sidebar-nav-list">
+              <button type="button" className="sidebar-nav-item" onClick={onOpenCatalog}>
+                <Sparkles size={14} />
+                <span>Все модели</span>
+                <span className="kbd-chip">Ctrl+M</span>
               </button>
-              <button type="button" className="btn-ghost" style={{ fontSize: 11.5, padding: '5px 8px' }} onClick={onOpenArena} title="Сравнить 2–3 модели">
-                <Layers size={12} />
-                Arena
+              <button type="button" className="sidebar-nav-item" onClick={onOpenPlugins}>
+                <Layers size={14} />
+                <span>Плагины и Скиллы</span>
+                {activeExtensionsCount > 0 && (
+                  <span className="mini-chip green">{activeExtensionsCount}</span>
+                )}
+              </button>
+              <button type="button" className="sidebar-nav-item" onClick={onOpenArena}>
+                <Bot size={14} />
+                <span>Арена моделей</span>
               </button>
             </div>
 
@@ -318,7 +332,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Search size={13} />
               <input
                 className="search-input"
-                placeholder="Поиск по чатам..."
+                placeholder="Поиск чатов..."
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
               />
@@ -579,6 +593,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </button>
         )}
+
+        <div className="sidebar-usage-strip" title="Примерный расход API за сегодня (подписки и бесплатные модели = $0)">
+          <span>Расход сегодня</span>
+          <strong className="mono">{todayCostLabel}</strong>
+        </div>
 
         <div className="sidebar-footer-row">
           <button

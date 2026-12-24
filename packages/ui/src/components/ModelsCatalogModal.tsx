@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   ACCOUNT_MODEL_PRESETS,
+  getModelPricing,
   type AIModelInfo,
   type GatewayConfigPayload,
   type ProviderId,
@@ -322,6 +323,7 @@ export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
               {filtered.map((item) => {
                 const isSelected = activeProvider === item.provider && (activeModel || '') === item.model;
                 const isFav = favSet.has(item.key);
+                const pricing = getModelPricing(item.provider, item.model || item.title);
                 return (
                   <div
                     key={item.key}
@@ -342,7 +344,21 @@ export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
                       </span>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        {item.contextLabel && <span className="mini-chip mono">{item.contextLabel}</span>}
+                        <span
+                          className={`mini-chip mono ${pricing.isFree ? 'green' : ''}`}
+                          title={
+                            pricing.isSubscription
+                              ? 'Входит в вашу подписку ($0 API)'
+                              : pricing.isFree
+                                ? 'Бесплатный тариф'
+                                : `Примерно $${pricing.inputPer1M} вход / $${pricing.outputPer1M} выход за 1M токенов`
+                          }
+                        >
+                          {pricing.badge}
+                        </span>
+                        {item.contextLabel && !item.isAccount && (
+                          <span className="mini-chip mono">{item.contextLabel}</span>
+                        )}
                         <button
                           type="button"
                           className={`star-btn ${isFav ? 'active' : ''}`}
