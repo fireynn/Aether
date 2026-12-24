@@ -13,7 +13,7 @@
     "build:ios-ui": "npm run build:core && npm run build:ui && node scripts/copy-ios-ui.mjs",
     "build:desktop": "npm run build:core && npm run build:ui && npm run build --workspace=@aether/desktop",
     "dist:win": "npm run build:desktop && npm run dist:win --workspace=@aether/desktop",
-    "typecheck": "npm run typecheck --workspace=@aether/ai-core && npm run typecheck --workspace=@aether/ui && npm run typecheck --workspace=@aether/desktop"
+    "typecheck": "npm run build:core && npm run typecheck --workspace=@aether/ui && npm run typecheck --workspace=@aether/desktop"
   },
   "engines": {
     "node": ">=20.0.0"

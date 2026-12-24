@@ -204,7 +204,7 @@ export const AccountWebWorkspace: React.FC<AccountWebWorkspaceProps> = ({
           }}
           src={account.url}
           partition={account.partition}
-          allowpopups="true"
+          allowpopups={true}
         />
       </div>
 

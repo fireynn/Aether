@@ -277,8 +277,10 @@ export const App: React.FC = () => {
   };
 
   const handleSend = async (text: string, images: ImageAttachment[]) => {
-    let convId = activeConversationId;
-    if (!convId) {
+    let convId: string;
+    if (activeConversationId) {
+      convId = activeConversationId;
+    } else {
       const conv = await bridge.createConversation({
         title: text.slice(0, 46) || 'Скриншот задачи',
         provider,
