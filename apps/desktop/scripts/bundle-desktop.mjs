@@ -44,4 +44,10 @@ if (!fs.existsSync(uiHtml)) {
 fs.mkdirSync(path.dirname(destHtml), { recursive: true });
 fs.copyFileSync(uiHtml, destHtml);
 
+const iconSrc = path.join(desktopDir, 'build-assets', 'icon.png');
+const iconDst = path.join(desktopDir, 'dist-electron', 'icon.png');
+if (fs.existsSync(iconSrc)) {
+  fs.copyFileSync(iconSrc, iconDst);
+}
+
 console.log(`Bundled Electron main + preload + sql-wasm.wasm + renderer -> ${desktopDir}`);

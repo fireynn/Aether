@@ -5,6 +5,7 @@ electronVersion: "33.2.1"
 npmRebuild: false
 directories:
   output: release
+  buildResources: build-assets
 files:
   - dist-electron/**/*
   - renderer/**/*
@@ -14,6 +15,7 @@ asar: true
 asarUnpack:
   - dist-electron/main/sql-wasm.wasm
 win:
+  icon: build-assets/icon.ico
   target:
     - target: nsis
       arch:
@@ -28,8 +30,10 @@ nsis:
 portable:
   artifactName: "Aether-${version}-Portable.${ext}"
 mac:
+  icon: build-assets/icon.png
   target:
     - dmg
 linux:
+  icon: build-assets/icon.png
   target:
     - AppImage

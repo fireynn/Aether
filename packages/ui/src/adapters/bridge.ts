@@ -13,6 +13,8 @@ import type {
   McpServerStatus,
   PhoneGatewayStatus,
   StreamEvent,
+  TerminalCommandResult,
+  WorkspaceTreeNode,
 } from '../desktopTypes.js';
 
 export interface AetherBridge {
@@ -32,6 +34,7 @@ export interface AetherBridge {
   updateConversation(id: string, patch: Partial<ConversationRecord>): Promise<ConversationRecord>;
   deleteConversation(id: string): Promise<void>;
   listMessages(conversationId: string): Promise<ChatMessageRecord[]>;
+  deleteMessage(id: string): Promise<void>;
   addManualMessage(message: Omit<ChatMessageRecord, 'id' | 'createdAt'>): Promise<ChatMessageRecord>;
   sendMessage(params: {
     conversationId: string;
@@ -45,6 +48,10 @@ export interface AetherBridge {
   abortGeneration(conversationId: string): Promise<void>;
   resolveToolApproval(requestId: string, approved: boolean): Promise<void>;
   pickWorkspaceFolder(): Promise<string | null>;
+  readWorkspaceTree(rootPath: string): Promise<WorkspaceTreeNode[]>;
+  readWorkspaceFile(rootPath: string, relativePath: string): Promise<string>;
+  writeWorkspaceFile(rootPath: string, relativePath: string, content: string): Promise<{ ok: boolean }>;
+  runTerminalCommand(cwd: string, command: string): Promise<TerminalCommandResult>;
 
   // Phone VPN Gateway & LAN Sync
   getPhoneStatus(): Promise<PhoneGatewayStatus>;

@@ -227,7 +227,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'accounts' && bridge.isDesktop && (
             <>
               <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Войдите в свои аккаунты **ChatGPT**, **Gemini Pro**, **Claude** или **DeepSeek** один раз — после этого их можно выбирать прямо в списке моделей в поле ввода чата наравне с API. Можно добавить несколько аккаунтов одного сервиса.
+                Войдите в свои аккаунты <strong>ChatGPT</strong>, <strong>Gemini Pro</strong>, <strong>Claude</strong> или <strong>DeepSeek</strong> один раз — после этого их можно выбирать прямо в списке моделей в поле ввода чата наравне с API. Можно добавить несколько аккаунтов одного сервиса.
               </p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

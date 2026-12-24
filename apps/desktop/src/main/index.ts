@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import { exec } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import {
   fetchProviderModels,
@@ -70,13 +72,21 @@ function buildLocalConfig(): GatewayConfigPayload {
 }
 
 function createWindow(): void {
+  const iconPath = path.join(__dirname, '..', 'icon.png');
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 920,
-    minHeight: 600,
-    backgroundColor: '#080b10',
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    backgroundColor: '#090c12',
     title: 'Aether',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#0b0e14',
+      symbolColor: '#94a3b8',
+      height: 38,
+    },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
@@ -88,6 +98,51 @@ function createWindow(): void {
 
   const rendererPath = path.join(__dirname, '..', '..', 'renderer', 'index.html');
   void mainWindow.loadFile(rendererPath);
+}
+
+interface WorkspaceNode {
+  name: string;
+  relativePath: string;
+  kind: 'file' | 'dir';
+  children?: WorkspaceNode[];
+}
+
+function scanWorkspaceTree(rootDir: string, currentDir: string, depth: number): WorkspaceNode[] {
+  if (depth > 4) return [];
+  const skip = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'build', 'release', '.next', '__pycache__']);
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+  const out: WorkspaceNode[] = [];
+  for (const entry of entries.slice(0, 120)) {
+    if (skip.has(entry.name)) continue;
+    const full = path.join(currentDir, entry.name);
+    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+    if (entry.isDirectory()) {
+      out.push({
+        name: entry.name,
+        relativePath: rel,
+        kind: 'dir',
+        children: scanWorkspaceTree(rootDir, full, depth + 1),
+      });
+    } else {
+      out.push({ name: entry.name, relativePath: rel, kind: 'file' });
+    }
+  }
+  return out;
+}
+
+function resolveInsideWorkspace(rootPath: string, relativePath: string): string {
+  const root = path.resolve(rootPath);
+  const full = path.resolve(root, relativePath);
+  if (full !== root && !full.startsWith(root + path.sep)) {
+    throw new Error('Путь выходит за пределы рабочей папки');
+  }
+  return full;
 }
 
 function registerIpc(): void {
@@ -146,6 +201,7 @@ function registerIpc(): void {
   );
   ipcMain.handle('aether:deleteConversation', (_, id: string) => db.deleteConversation(id));
   ipcMain.handle('aether:listMessages', (_, conversationId: string) => db.listMessages(conversationId));
+  ipcMain.handle('aether:deleteMessage', (_, id: string) => db.deleteMessage(id));
   ipcMain.handle('aether:addManualMessage', (_, msg: Omit<ChatMessageRecord, 'id' | 'createdAt'>) =>
     db.insertMessage(msg)
   );
@@ -178,9 +234,44 @@ function registerIpc(): void {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
-      title: 'Выберите рабочую папку (Workspace) для Agent Mode',
+      title: 'Выберите рабочую папку (Workspace)',
     });
     return res.canceled ? null : res.filePaths[0] || null;
+  });
+
+  ipcMain.handle('aether:readWorkspaceTree', (_, rootPath: string) => {
+    if (!rootPath || !fs.existsSync(rootPath)) return [];
+    return scanWorkspaceTree(rootPath, rootPath, 0);
+  });
+
+  ipcMain.handle('aether:readWorkspaceFile', (_, rootPath: string, relativePath: string) => {
+    const full = resolveInsideWorkspace(rootPath, relativePath);
+    const stat = fs.statSync(full);
+    if (stat.size > 300_000) {
+      return fs.readFileSync(full, 'utf8').slice(0, 300_000) + '\n/* ... truncated (file > 300 KB) */';
+    }
+    return fs.readFileSync(full, 'utf8');
+  });
+
+  ipcMain.handle('aether:writeWorkspaceFile', (_, rootPath: string, relativePath: string, content: string) => {
+    const full = resolveInsideWorkspace(rootPath, relativePath);
+    fs.writeFileSync(full, content, 'utf8');
+    return { ok: true };
+  });
+
+  ipcMain.handle('aether:runTerminalCommand', (_, cwd: string, command: string) => {
+    const targetCwd = cwd && fs.existsSync(cwd) ? cwd : app.getPath('home');
+    const started = Date.now();
+    return new Promise<{ exitCode: number; stdout: string; stderr: string; durationMs: number }>((resolve) => {
+      exec(command, { cwd: targetCwd, timeout: 45_000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+        resolve({
+          exitCode: typeof err?.code === 'number' ? err.code : err ? 1 : 0,
+          stdout: stdout || '',
+          stderr: stderr || (err && !stderr ? err.message : ''),
+          durationMs: Date.now() - started,
+        });
+      });
+    });
   });
 
   ipcMain.handle('aether:getPhoneStatus', () => phoneBridge.getStatus());

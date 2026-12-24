@@ -10,12 +10,20 @@ const api = {
   updateConversation: (id: string, patch: unknown) => ipcRenderer.invoke('aether:updateConversation', id, patch),
   deleteConversation: (id: string) => ipcRenderer.invoke('aether:deleteConversation', id),
   listMessages: (conversationId: string) => ipcRenderer.invoke('aether:listMessages', conversationId),
+  deleteMessage: (id: string) => ipcRenderer.invoke('aether:deleteMessage', id),
   addManualMessage: (msg: unknown) => ipcRenderer.invoke('aether:addManualMessage', msg),
   sendMessage: (params: unknown) => ipcRenderer.invoke('aether:sendMessage', params),
   abortGeneration: (conversationId: string) => ipcRenderer.invoke('aether:abortGeneration', conversationId),
   resolveToolApproval: (requestId: string, approved: boolean) =>
     ipcRenderer.invoke('aether:resolveToolApproval', requestId, approved),
   pickWorkspaceFolder: () => ipcRenderer.invoke('aether:pickWorkspaceFolder'),
+  readWorkspaceTree: (rootPath: string) => ipcRenderer.invoke('aether:readWorkspaceTree', rootPath),
+  readWorkspaceFile: (rootPath: string, relativePath: string) =>
+    ipcRenderer.invoke('aether:readWorkspaceFile', rootPath, relativePath),
+  writeWorkspaceFile: (rootPath: string, relativePath: string, content: string) =>
+    ipcRenderer.invoke('aether:writeWorkspaceFile', rootPath, relativePath, content),
+  runTerminalCommand: (cwd: string, command: string) =>
+    ipcRenderer.invoke('aether:runTerminalCommand', cwd, command),
 
   getPhoneStatus: () => ipcRenderer.invoke('aether:getPhoneStatus'),
   setPhoneGateway: (config: unknown) => ipcRenderer.invoke('aether:setPhoneGateway', config),

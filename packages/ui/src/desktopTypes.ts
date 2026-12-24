@@ -49,6 +49,20 @@ export interface StreamEvent {
   error?: string;
 }
 
+export interface WorkspaceTreeNode {
+  name: string;
+  relativePath: string;
+  kind: 'file' | 'dir';
+  children?: WorkspaceTreeNode[];
+}
+
+export interface TerminalCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
 export interface AetherDesktopAPI {
   isDesktop: true;
   getConfig(): Promise<GatewayConfigPayload>;
@@ -63,6 +77,7 @@ export interface AetherDesktopAPI {
   updateConversation(id: string, patch: Partial<ConversationRecord>): Promise<ConversationRecord>;
   deleteConversation(id: string): Promise<void>;
   listMessages(conversationId: string): Promise<ChatMessageRecord[]>;
+  deleteMessage(id: string): Promise<void>;
   addManualMessage(message: Omit<ChatMessageRecord, 'id' | 'createdAt'>): Promise<ChatMessageRecord>;
   sendMessage(params: {
     conversationId: string;
@@ -76,6 +91,10 @@ export interface AetherDesktopAPI {
   abortGeneration(conversationId: string): Promise<void>;
   resolveToolApproval(requestId: string, approved: boolean): Promise<void>;
   pickWorkspaceFolder(): Promise<string | null>;
+  readWorkspaceTree(rootPath: string): Promise<WorkspaceTreeNode[]>;
+  readWorkspaceFile(rootPath: string, relativePath: string): Promise<string>;
+  writeWorkspaceFile(rootPath: string, relativePath: string, content: string): Promise<{ ok: boolean }>;
+  runTerminalCommand(cwd: string, command: string): Promise<TerminalCommandResult>;
 
   getPhoneStatus(): Promise<PhoneGatewayStatus>;
   setPhoneGateway(config: { enabled: boolean; host?: string; apiPort?: number; proxyPort?: number; pin?: string }): Promise<PhoneGatewayStatus>;

@@ -3,9 +3,7 @@ import type {
   ChatMessageRecord,
   ConversationRecord,
   GatewayConfigPayload,
-  ImageAttachment,
   ProviderId,
-  SelectableProvider,
   WebAccountProfile,
 } from '@aether/ai-core';
 import type { StreamEvent } from '../desktopTypes.js';
@@ -179,6 +177,16 @@ export function createWebBridge(): AetherBridge {
 
     async listMessages(conversationId: string): Promise<ChatMessageRecord[]> {
       return loadMessages(conversationId);
+    },
+
+    async deleteMessage(id: string): Promise<void> {
+      for (const conv of loadConversations()) {
+        const msgs = loadMessages(conv.id);
+        const filtered = msgs.filter((m) => m.id !== id);
+        if (filtered.length !== msgs.length) {
+          saveMessages(conv.id, filtered);
+        }
+      }
     },
 
     async addManualMessage(message): Promise<ChatMessageRecord> {
@@ -416,6 +424,18 @@ export function createWebBridge(): AetherBridge {
     async resolveToolApproval(): Promise<void> {},
     async pickWorkspaceFolder(): Promise<null> {
       return null;
+    },
+    async readWorkspaceTree() {
+      return [];
+    },
+    async readWorkspaceFile() {
+      return '';
+    },
+    async writeWorkspaceFile() {
+      return { ok: false };
+    },
+    async runTerminalCommand() {
+      return { exitCode: 1, stdout: '', stderr: 'Терминал доступен в десктоп-версии Aether.', durationMs: 0 };
     },
 
     async getPhoneStatus() {
