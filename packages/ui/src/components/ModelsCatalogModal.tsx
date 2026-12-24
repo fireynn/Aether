@@ -107,31 +107,29 @@ export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
   const entries = useMemo<CatalogModelEntry[]>(() => {
     const out: CatalogModelEntry[] = [];
 
-    if (isDesktop) {
-      const signed = webAccounts.filter((a) => a.signedIn);
-      const list = signed.length > 0 ? signed : webAccounts;
-      for (const acc of list) {
-        const providerKey: SelectableProvider = `account:${acc.id}`;
-        const subModels =
-          acc.availableModels && acc.availableModels.length > 0
-            ? acc.availableModels
-            : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
-        for (const sub of subModels) {
-          const normalized = sub.toLowerCase().startsWith('auto') ? '' : sub;
-          out.push({
-            key: `${providerKey}::${normalized}`,
-            provider: providerKey,
-            model: normalized,
-            title: sub,
-            subtitle: acc.signedIn ? 'Подписка аккаунта · Активен' : 'Требуется вход в Настройках',
-            sourceLabel: acc.label.replace(/\s*\(Аккаунт.*\)$/i, ''),
-            isAccount: true,
-            accountId: acc.id,
-            signedIn: Boolean(acc.signedIn),
-            tags: inferTags(sub, acc.service, true, true),
-            contextLabel: 'Sub',
-          });
-        }
+    const signed = webAccounts.filter((a) => a.signedIn);
+    const accountList = isDesktop ? (signed.length > 0 ? signed : webAccounts) : signed;
+    for (const acc of accountList) {
+      const providerKey: SelectableProvider = `account:${acc.id}`;
+      const subModels =
+        acc.availableModels && acc.availableModels.length > 0
+          ? acc.availableModels
+          : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
+      for (const sub of subModels) {
+        const normalized = sub.toLowerCase().startsWith('auto') ? '' : sub;
+        out.push({
+          key: `${providerKey}::${normalized}`,
+          provider: providerKey,
+          model: normalized,
+          title: sub,
+          subtitle: acc.signedIn ? 'Подписка аккаунта · Активен' : 'Требуется вход в Настройках',
+          sourceLabel: acc.label.replace(/\s*\(Аккаунт.*\)$/i, ''),
+          isAccount: true,
+          accountId: acc.id,
+          signedIn: Boolean(acc.signedIn),
+          tags: inferTags(sub, acc.service, true, true),
+          contextLabel: 'Sub',
+        });
       }
     }
 

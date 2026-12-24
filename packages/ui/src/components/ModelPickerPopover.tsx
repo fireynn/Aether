@@ -86,30 +86,28 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   const groups = useMemo<AccordionGroup[]>(() => {
     const out: AccordionGroup[] = [];
 
-    if (isDesktop) {
-      const signed = webAccounts.filter((a) => a.signedIn);
-      const list = signed.length > 0 ? signed : webAccounts;
-      for (const acc of list) {
-        const providerKey: SelectableProvider = `account:${acc.id}`;
-        const subModels =
-          acc.availableModels && acc.availableModels.length > 0
-            ? acc.availableModels
-            : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
-        const pricing = getModelPricing(providerKey, '', currency);
-        out.push({
-          id: providerKey,
-          label: acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, ''),
-          kind: 'account',
-          providerKey,
-          signedIn: Boolean(acc.signedIn),
-          items: subModels.map((sub) => ({
-            id: sub.toLowerCase().startsWith('auto') ? '' : sub,
-            name: sub,
-            priceBadge: pricing.badge,
-            isFree: true,
-          })),
-        });
-      }
+    const signed = webAccounts.filter((a) => a.signedIn);
+    const accountList = isDesktop ? (signed.length > 0 ? signed : webAccounts) : signed;
+    for (const acc of accountList) {
+      const providerKey: SelectableProvider = `account:${acc.id}`;
+      const subModels =
+        acc.availableModels && acc.availableModels.length > 0
+          ? acc.availableModels
+          : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
+      const pricing = getModelPricing(providerKey, '', currency);
+      out.push({
+        id: providerKey,
+        label: acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, ''),
+        kind: 'account',
+        providerKey,
+        signedIn: Boolean(acc.signedIn),
+        items: subModels.map((sub) => ({
+          id: sub.toLowerCase().startsWith('auto') ? '' : sub,
+          name: sub,
+          priceBadge: pricing.badge,
+          isFree: true,
+        })),
+      });
     }
 
     if (config) {

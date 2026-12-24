@@ -290,6 +290,7 @@ export function createWebBridge(): AetherBridge {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders() },
             body: JSON.stringify({
+              conversationId: params.conversationId,
               provider: params.provider,
               model: params.model,
               systemPrompt: resolvedSystemPrompt,
@@ -524,12 +525,16 @@ export function createWebBridge(): AetherBridge {
     },
 
     async listWebAccounts(): Promise<WebAccountProfile[]> {
-      return [
-        { id: 'gemini', service: 'gemini', label: 'Gemini Pro', url: 'https://gemini.google.com', partition: 'web', usePhoneProxy: true, domBridgeEnabled: false },
-        { id: 'chatgpt', service: 'chatgpt', label: 'ChatGPT', url: 'https://chatgpt.com', partition: 'web', usePhoneProxy: true, domBridgeEnabled: false },
-        { id: 'claude', service: 'claude', label: 'Claude', url: 'https://claude.ai', partition: 'web', usePhoneProxy: true, domBridgeEnabled: false },
-        { id: 'deepseek', service: 'deepseek', label: 'DeepSeek', url: 'https://chat.deepseek.com', partition: 'web', usePhoneProxy: true, domBridgeEnabled: false },
-      ];
+      try {
+        const res = await fetch('/accounts', { headers: authHeaders() });
+        if (res.ok) {
+          const data = (await res.json()) as WebAccountProfile[];
+          if (Array.isArray(data)) return data;
+        }
+      } catch {
+        // fallback if older gateway
+      }
+      return [];
     },
 
     async saveWebAccount() {

@@ -8,6 +8,14 @@ struct GatewayLogItem: Identifiable {
     let message: String
 }
 
+struct LocalNetworkAddress: Identifiable, Hashable {
+    var id: String { "\(interface)_\(ip)" }
+    let interface: String
+    let label: String
+    let ip: String
+    let isWiFi: Bool
+}
+
 struct LocalMobileChatMessage: Codable, Identifiable {
     let id: String
     let role: String
@@ -55,6 +63,7 @@ final class LocalGatewayServer: ObservableObject {
     @Published var requestCount: Int = 0
     @Published var logs: [GatewayLogItem] = []
     @Published var localIPs: [String] = []
+    @Published var localAddresses: [LocalNetworkAddress] = []
     @Published var localNetStatus: LocalNetStatus = .unknown
     @Published var isLiveContainer: Bool = LocalGatewayServer.detectLiveContainer()
     @Published var keysRevision: Int = 0
@@ -86,6 +95,7 @@ final class LocalGatewayServer: ObservableObject {
     let router: ProviderRouter
     let backgroundKeeper = BackgroundKeeper()
     weak var chatStore: MobileChatStore?
+    weak var accountEngine: AccountWebEngine?
     private let proxyServer = ForwardProxyServer(port: 8081)
 
     private let bonjourType = "_aether._tcp"
@@ -105,7 +115,9 @@ final class LocalGatewayServer: ObservableObject {
 
     init() {
         self.router = ProviderRouter(keyStore: keyStore)
-        self.localIPs = Self.discoverIPv4()
+        let addrs = Self.discoverNetworkAddresses()
+        self.localAddresses = addrs
+        self.localIPs = addrs.map(\.ip)
         loadMobileMessages()
 
         proxyServer.onStateChange = { [weak self] running, text in
@@ -143,9 +155,16 @@ final class LocalGatewayServer: ObservableObject {
         DispatchQueue.main.async { self.keysRevision += 1 }
     }
 
+    var wifiAddress: LocalNetworkAddress? {
+        localAddresses.first(where: { $0.isWiFi })
+    }
+
     func refreshIPs() {
-        let ips = Self.discoverIPv4()
-        DispatchQueue.main.async { self.localIPs = ips }
+        let addrs = Self.discoverNetworkAddresses()
+        DispatchQueue.main.async {
+            self.localAddresses = addrs
+            self.localIPs = addrs.map(\.ip)
+        }
     }
 
     func requestLocalNetworkAccess() {
@@ -511,6 +530,15 @@ final class LocalGatewayServer: ObservableObject {
             let data = buildConfigJSON()
             sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
 
+        case ("GET", "/accounts"):
+            Task { @MainActor [weak self] in
+                guard let self = self else { connection.cancel(); return }
+                await self.accountEngine?.refreshSignInStatuses()
+                let arr = self.accountEngine?.exportAccountsPayload() ?? []
+                let data = (try? JSONSerialization.data(withJSONObject: arr)) ?? Data("[]".utf8)
+                self.sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
+            }
+
         case ("POST", "/settings"):
             handleSettings(req: req, on: connection)
 
@@ -651,6 +679,102 @@ final class LocalGatewayServer: ObservableObject {
         }
 
         appendLog("\(streamSSE ? "SSE" : "POST") /solve [\(providerRaw)\(model.isEmpty ? "" : " • \(model)")]")
+
+        // Bridge iPhone subscription accounts (Google, ChatGPT, Claude, DeepSeek, Perplexity) to :8080 Web UI
+        if let accService = MobileAccountService.fromProviderRaw(providerRaw) {
+            let promptText = wireMessages.last(where: { $0.role == "user" })?.content ?? (obj["text"] as? String) ?? ""
+            let convKey = (obj["conversationId"] as? String) ?? "web_\(accService.rawValue)"
+
+            if streamSSE {
+                let headers = [
+                    "HTTP/1.1 200 OK",
+                    "Content-Type: text/event-stream; charset=utf-8",
+                    "Cache-Control: no-cache",
+                    "Access-Control-Allow-Origin: *",
+                    "Access-Control-Allow-Headers: Content-Type, X-Aether-Pin",
+                    "Connection: close",
+                    "",
+                    ""
+                ].joined(separator: "\r\n")
+                connection.send(content: Data(headers.utf8), completion: .idempotent)
+
+                Task { @MainActor [weak self] in
+                    guard let self = self else { connection.cancel(); return }
+                    do {
+                        guard let engine = self.accountEngine else {
+                            throw AccountEngineError.notSignedIn(accService)
+                        }
+                        _ = try await engine.runChatTurn(
+                            service: accService,
+                            model: model,
+                            conversationId: convKey,
+                            prompt: promptText,
+                            onMeta: { p, m in
+                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "meta", "provider": p, "model": m]),
+                                   let str = String(data: json, encoding: .utf8) {
+                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
+                                }
+                            },
+                            onToken: { delta in
+                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "token", "delta": delta]),
+                                   let str = String(data: json, encoding: .utf8) {
+                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
+                                }
+                            }
+                        )
+                        self.appendLog("SSE Account OK [\(accService.shortName)]")
+                        connection.send(
+                            content: Data("data: [DONE]\n\n".utf8),
+                            contentContext: .finalMessage,
+                            isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() }
+                        )
+                    } catch {
+                        self.appendLog("SSE Account ошибка: \(error.localizedDescription)")
+                        let errPayload = (try? JSONSerialization.data(withJSONObject: ["type": "error", "error": error.localizedDescription]))
+                            .flatMap { String(data: $0, encoding: .utf8) } ?? #"{"type":"error","error":"failed"}"#
+                        connection.send(
+                            content: Data("data: \(errPayload)\n\ndata: [DONE]\n\n".utf8),
+                            contentContext: .finalMessage,
+                            isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() }
+                        )
+                    }
+                }
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self = self else { connection.cancel(); return }
+                do {
+                    guard let engine = self.accountEngine else {
+                        throw AccountEngineError.notSignedIn(accService)
+                    }
+                    let answer = try await engine.runChatTurn(
+                        service: accService,
+                        model: model,
+                        conversationId: convKey,
+                        prompt: promptText,
+                        onMeta: { _, _ in },
+                        onToken: { _ in }
+                    )
+                    self.sendHTTP(
+                        on: connection,
+                        status: 200,
+                        statusText: "OK",
+                        contentType: "text/plain; charset=utf-8",
+                        body: Data(answer.utf8),
+                        extraHeaders: [
+                            "X-Aether-Provider": accService.shortName,
+                            "X-Aether-Model": model.isEmpty ? "Auto" : model
+                        ]
+                    )
+                } catch {
+                    self.sendHTTP(on: connection, status: 502, statusText: "Bad Gateway", contentType: "text/plain; charset=utf-8", body: Data(error.localizedDescription.utf8))
+                }
+            }
+            return
+        }
 
         if streamSSE {
             let headers = [
@@ -820,8 +944,9 @@ final class LocalGatewayServer: ObservableObject {
         })
     }
 
-    private static func discoverIPv4() -> [String] {
-        var list: [String] = []
+    private static func discoverNetworkAddresses() -> [LocalNetworkAddress] {
+        var list: [LocalNetworkAddress] = []
+        var seenIPs: Set<String> = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return list }
         defer { freeifaddrs(ifaddr) }
@@ -831,17 +956,37 @@ final class LocalGatewayServer: ObservableObject {
             if (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
                let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
                 let name = String(cString: cur.pointee.ifa_name)
-                if name.hasPrefix("bridge") || name.hasPrefix("en") || name.hasPrefix("ap") {
+                if name.hasPrefix("en") || name.hasPrefix("bridge") || name.hasPrefix("ap") {
                     var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                     if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                         let ip = String(cString: host)
-                        if !ip.isEmpty && !list.contains(ip) { list.append(ip) }
+                        if !ip.isEmpty && !ip.hasPrefix("169.254.") && !seenIPs.contains(ip) {
+                            seenIPs.insert(ip)
+                            let isWiFi = name == "en0" || name == "en1"
+                            let label: String
+                            if isWiFi {
+                                label = "Wi-Fi (\(name))"
+                            } else if name.hasPrefix("bridge") || name.hasPrefix("ap") || ip.hasPrefix("172.20.10.") {
+                                label = "Точка доступа (\(name))"
+                            } else {
+                                label = "Локальная сеть (\(name))"
+                            }
+                            list.append(LocalNetworkAddress(interface: name, label: label, ip: ip, isWiFi: isWiFi))
+                        }
                     }
                 }
             }
             ptr = cur.pointee.ifa_next
         }
-        return list
+        // Sort Wi-Fi first, then Hotspot, then others
+        return list.sorted { lhs, rhs in
+            if lhs.isWiFi != rhs.isWiFi { return lhs.isWiFi }
+            return lhs.interface < rhs.interface
+        }
+    }
+
+    private static func discoverIPv4() -> [String] {
+        discoverNetworkAddresses().map(\.ip)
     }
 }
 

@@ -208,12 +208,36 @@ final class MobileChatStore: ObservableObject {
         haptic(.light)
     }
 
-    func syncDefaultSelection(router: ProviderRouter) {
+    @MainActor
+    func syncDefaultSelection(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
         let ready = readyProviders(using: router)
+        let signedAccounts = accountEngine?.signedInList ?? []
         guard let idx = activeIndex() else { return }
         let curProvider = conversations[idx].provider
+        if let accSvc = MobileAccountService.fromProviderRaw(curProvider) {
+            if signedAccounts.contains(accSvc) { return }
+            if let firstAcc = signedAccounts.first {
+                conversations[idx].provider = firstAcc.providerKey
+                conversations[idx].model = ""
+                saveConversations()
+                return
+            }
+            if let firstApi = ready.first {
+                conversations[idx].provider = firstApi.rawValue
+                conversations[idx].model = router.defaultModel(for: firstApi)
+                saveConversations()
+                return
+            }
+            return
+        }
         if curProvider == "auto" {
-            if ready.count == 1, let only = ready.first {
+            if ready.isEmpty, let firstAcc = signedAccounts.first {
+                conversations[idx].provider = firstAcc.providerKey
+                conversations[idx].model = ""
+                saveConversations()
+                return
+            }
+            if ready.count == 1 && signedAccounts.isEmpty, let only = ready.first {
                 conversations[idx].provider = only.rawValue
                 conversations[idx].model = router.defaultModel(for: only)
                 saveConversations()
@@ -221,7 +245,10 @@ final class MobileChatStore: ObservableObject {
             return
         }
         if let p = AetherProvider(rawValue: curProvider), !router.isReady(p) {
-            if ready.count >= 2 {
+            if let firstAcc = signedAccounts.first {
+                conversations[idx].provider = firstAcc.providerKey
+                conversations[idx].model = ""
+            } else if ready.count >= 2 {
                 conversations[idx].provider = "auto"
                 conversations[idx].model = ""
             } else if let first = ready.first {
@@ -232,17 +259,38 @@ final class MobileChatStore: ObservableObject {
         }
     }
 
-    func createNewChat(router: ProviderRouter) {
+    @MainActor
+    func createNewChat(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
         stopStreaming()
         let ready = readyProviders(using: router)
+        let signedAccounts = accountEngine?.signedInList ?? []
         let cur = activeConversation
         var p = cur?.provider ?? "auto"
         var m = cur?.model ?? ""
-        if p == "auto" && ready.count == 1, let only = ready.first {
+        if let accSvc = MobileAccountService.fromProviderRaw(p) {
+            if !signedAccounts.contains(accSvc) {
+                if let firstAcc = signedAccounts.first {
+                    p = firstAcc.providerKey
+                    m = ""
+                } else if let firstApi = ready.first {
+                    p = firstApi.rawValue
+                    m = router.defaultModel(for: firstApi)
+                } else {
+                    p = "auto"
+                    m = ""
+                }
+            }
+        } else if p == "auto" && ready.isEmpty, let firstAcc = signedAccounts.first {
+            p = firstAcc.providerKey
+            m = ""
+        } else if p == "auto" && ready.count == 1, let only = ready.first {
             p = only.rawValue
             m = router.defaultModel(for: only)
         } else if let existingP = AetherProvider(rawValue: p), !router.isReady(existingP) {
-            if let first = ready.first {
+            if let firstAcc = signedAccounts.first {
+                p = firstAcc.providerKey
+                m = ""
+            } else if let first = ready.first {
                 p = first.rawValue
                 m = router.defaultModel(for: first)
             } else {
@@ -323,7 +371,8 @@ final class MobileChatStore: ObservableObject {
         prompt: String,
         imageBase64: String? = nil,
         imageMimeType: String? = nil,
-        router: ProviderRouter
+        router: ProviderRouter,
+        accountEngine: AccountWebEngine? = nil
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || imageBase64 != nil), !isStreaming else { return }
@@ -385,24 +434,51 @@ final class MobileChatStore: ObservableObject {
             guard let self = self else { return }
             var finalText = ""
             do {
-                _ = try await router.streamCompletion(
-                    providerRaw: providerRaw,
-                    model: model,
-                    systemPrompt: systemPrompt,
-                    messages: wireMessages,
-                    temperature: temp
-                ) { event in
-                    DispatchQueue.main.async {
-                        guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                              let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                        switch event.kind {
-                        case .meta(let p, let m):
-                            self.conversations[cIdx].messages[mIdx].provider = p
-                            self.conversations[cIdx].messages[mIdx].model = m
-                        case .reasoning(let delta):
-                            self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
-                        case .token(let delta):
-                            self.conversations[cIdx].messages[mIdx].content += delta
+                if let accService = MobileAccountService.fromProviderRaw(providerRaw) {
+                    guard let engine = accountEngine else {
+                        throw AccountEngineError.notSignedIn(accService)
+                    }
+                    _ = try await engine.runChatTurn(
+                        service: accService,
+                        model: model,
+                        conversationId: convId,
+                        prompt: trimmed,
+                        onMeta: { p, m in
+                            DispatchQueue.main.async {
+                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                                self.conversations[cIdx].messages[mIdx].provider = p
+                                self.conversations[cIdx].messages[mIdx].model = m
+                            }
+                        },
+                        onToken: { delta in
+                            DispatchQueue.main.async {
+                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                                self.conversations[cIdx].messages[mIdx].content += delta
+                            }
+                        }
+                    )
+                } else {
+                    _ = try await router.streamCompletion(
+                        providerRaw: providerRaw,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: wireMessages,
+                        temperature: temp
+                    ) { event in
+                        DispatchQueue.main.async {
+                            guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                                  let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                            switch event.kind {
+                            case .meta(let p, let m):
+                                self.conversations[cIdx].messages[mIdx].provider = p
+                                self.conversations[cIdx].messages[mIdx].model = m
+                            case .reasoning(let delta):
+                                self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
+                            case .token(let delta):
+                                self.conversations[cIdx].messages[mIdx].content += delta
+                            }
                         }
                     }
                 }
@@ -430,7 +506,7 @@ final class MobileChatStore: ObservableObject {
         }
     }
 
-    func regenerateLast(router: ProviderRouter) {
+    func regenerateLast(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
         guard !isStreaming, let idx = activeIndex() else { return }
         let msgs = conversations[idx].messages
         guard msgs.count >= 2, msgs.last?.role == "assistant" else { return }
@@ -443,7 +519,8 @@ final class MobileChatStore: ObservableObject {
             prompt: lastUser.content,
             imageBase64: lastUser.imageBase64,
             imageMimeType: lastUser.imageMimeType,
-            router: router
+            router: router,
+            accountEngine: accountEngine
         )
     }
 
@@ -524,8 +601,9 @@ final class MobileChatStore: ObservableObject {
             let title = (item["title"] as? String) ?? "Чат с ПК"
             let pinned = (item["pinned"] as? Bool) ?? false
             let rawProvider = (item["provider"] as? String) ?? "auto"
-            let provider = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
-            let model = rawProvider.hasPrefix("account:") ? "" : ((item["model"] as? String) ?? "")
+            let validAccount = MobileAccountService.fromProviderRaw(rawProvider) != nil
+            let provider = (rawProvider.hasPrefix("account:") && !validAccount) ? "auto" : rawProvider
+            let model = (rawProvider.hasPrefix("account:") && !validAccount) ? "" : ((item["model"] as? String) ?? "")
             let createdAt = Self.parseInt64(item["createdAt"]) ?? nowMs()
             let updatedAt = Self.parseInt64(item["updatedAt"]) ?? createdAt
             let incomingMsgs = (msgsByConv[id] ?? []).sorted { $0.createdAt < $1.createdAt }
