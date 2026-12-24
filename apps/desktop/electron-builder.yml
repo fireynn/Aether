@@ -21,10 +21,12 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: "Aether-${version}-${os}-${arch}-${target}.${ext}"
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  artifactName: "Aether-${version}-Setup.${ext}"
+portable:
+  artifactName: "Aether-${version}-Portable.${ext}"
 mac:
   target:
     - dmg
