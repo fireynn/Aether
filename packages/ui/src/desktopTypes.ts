@@ -1,0 +1,98 @@
+import type {
+  AIModelInfo,
+  ChatMessageRecord,
+  ConversationRecord,
+  GatewayConfigPayload,
+  ImageAttachment,
+  ProviderId,
+  SelectableProvider,
+  ToolCallRecord,
+  WebAccountProfile,
+} from '@aether/ai-core';
+
+export interface PhoneGatewayStatus {
+  enabled: boolean;
+  connected: boolean;
+  host: string;
+  apiPort: number;
+  proxyPort: number;
+  discoveredDevices: Array<{ name: string; host: string; port: number }>;
+  pin?: string;
+}
+
+export interface AgentApprovalRequest {
+  requestId: string;
+  conversationId: string;
+  toolCallId: string;
+  toolName: string;
+  argumentsJson: string;
+  previewDiff?: string;
+  summary: string;
+}
+
+export interface McpServerStatus {
+  name: string;
+  transport: 'stdio' | 'http';
+  connected: boolean;
+  toolCount: number;
+  error?: string;
+}
+
+export interface StreamEvent {
+  conversationId: string;
+  messageId: string;
+  type: 'token' | 'reasoning' | 'meta' | 'tool_call' | 'tool_update' | 'done' | 'error';
+  delta?: string;
+  provider?: string;
+  model?: string;
+  toolCall?: ToolCallRecord;
+  error?: string;
+}
+
+export interface AetherDesktopAPI {
+  isDesktop: true;
+  getConfig(): Promise<GatewayConfigPayload>;
+  saveSettings(payload: {
+    keys?: Record<string, string>;
+    customBaseURL?: string;
+    customDefaultModel?: string;
+  }): Promise<GatewayConfigPayload>;
+  fetchModels(provider: ProviderId): Promise<{ source: string; models: AIModelInfo[]; warning?: string }>;
+  listConversations(search?: string): Promise<ConversationRecord[]>;
+  createConversation(input: Partial<ConversationRecord>): Promise<ConversationRecord>;
+  updateConversation(id: string, patch: Partial<ConversationRecord>): Promise<ConversationRecord>;
+  deleteConversation(id: string): Promise<void>;
+  listMessages(conversationId: string): Promise<ChatMessageRecord[]>;
+  addManualMessage(message: Omit<ChatMessageRecord, 'id' | 'createdAt'>): Promise<ChatMessageRecord>;
+  sendMessage(params: {
+    conversationId: string;
+    content: string;
+    images: ImageAttachment[];
+    provider: SelectableProvider;
+    model: string;
+    agentMode: boolean;
+    approvalPolicy: 'ask' | 'safe' | 'auto';
+  }): Promise<{ userMessageId: string; assistantMessageId: string }>;
+  abortGeneration(conversationId: string): Promise<void>;
+  resolveToolApproval(requestId: string, approved: boolean): Promise<void>;
+  pickWorkspaceFolder(): Promise<string | null>;
+
+  getPhoneStatus(): Promise<PhoneGatewayStatus>;
+  setPhoneGateway(config: { enabled: boolean; host?: string; apiPort?: number; proxyPort?: number; pin?: string }): Promise<PhoneGatewayStatus>;
+  scanPhoneDevices(): Promise<PhoneGatewayStatus>;
+  syncWithPhone(direction: 'push' | 'pull' | 'both'): Promise<{ ok: boolean; message: string }>;
+
+  listWebAccounts(): Promise<WebAccountProfile[]>;
+  saveWebAccount(profile: WebAccountProfile): Promise<WebAccountProfile[]>;
+  deleteWebAccount(id: string): Promise<WebAccountProfile[]>;
+  configureAccountProxy(partition: string, usePhoneProxy: boolean): Promise<void>;
+  getDomBridgeScript(service: WebAccountProfile['service'], text: string): Promise<string>;
+  getDomCaptureScript(service: WebAccountProfile['service']): Promise<string>;
+
+  getMcpConfig(): Promise<{ rawJson: string; servers: McpServerStatus[] }>;
+  saveMcpConfig(rawJson: string): Promise<{ ok: boolean; servers: McpServerStatus[]; error?: string }>;
+
+  onStreamEvent(handler: (event: StreamEvent) => void): () => void;
+  onToolApprovalRequest(handler: (req: AgentApprovalRequest) => void): () => void;
+  onPhoneStatusChange(handler: (status: PhoneGatewayStatus) => void): () => void;
+}

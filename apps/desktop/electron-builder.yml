@@ -1,0 +1,30 @@
+appId: com.local.aether.desktop
+productName: Aether
+copyright: Copyright © 2026 Aether
+directories:
+  output: release
+files:
+  - dist-electron/**/*
+  - renderer/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - "**/sql-wasm.wasm"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "Aether-${version}-${os}-${arch}-${target}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  target:
+    - dmg
+linux:
+  target:
+    - AppImage

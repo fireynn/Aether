@@ -1,0 +1,24 @@
+{
+  "name": "@aether/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aether Desktop — Windows/macOS/Linux AI Hub with Subscriptions, Agent Mode, MCP, and iPhone VPN Gateway",
+  "main": "./dist-electron/main/index.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
+    "dist:win": "electron-builder --win --config electron-builder.yml"
+  },
+  "dependencies": {
+    "@aether/ai-core": "*",
+    "bonjour-service": "^1.2.1",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/sql.js": "^1.4.9",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2"
+  }
+}

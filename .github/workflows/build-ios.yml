@@ -1,0 +1,123 @@
+name: Build Aether iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install JS dependencies and build embedded Antigravity Web UI
+        run: |
+          npm install
+          npm run build:ios-ui
+          ls -lh apps/ios/Resources/webui.html
+
+      - name: Inject optional AI provider API keys
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          CLOUDCOMPUTE_API_KEY: ${{ secrets.CLOUDCOMPUTE_API_KEY }}
+          GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_MODELS_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          TARGET="apps/ios/Sources/KeychainStore.swift"
+          inject_key() {
+            local env_name="$1"
+            local placeholder="$2"
+            local raw_val="${!env_name}"
+            local clean_val
+            clean_val=$(printf '%s' "$raw_val" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [ -n "$clean_val" ]; then
+              local escaped_val
+              escaped_val=$(printf '%s' "$clean_val" | sed 's/[&|\\]/\\&/g')
+              sed -i '' "s|${placeholder}|${escaped_val}|g" "$TARGET"
+              if grep -q "$placeholder" "$TARGET"; then
+                echo "::error::Failed to replace $placeholder in $TARGET"
+                exit 1
+              fi
+              echo "Injected $env_name"
+              INJECTED=$((INJECTED + 1))
+            fi
+          }
+
+          INJECTED=0
+          inject_key "OPENROUTER_API_KEY" "OPENROUTER_API_KEY_PLACEHOLDER"
+          inject_key "GROQ_API_KEY" "GROQ_API_KEY_PLACEHOLDER"
+          inject_key "MISTRAL_API_KEY" "MISTRAL_API_KEY_PLACEHOLDER"
+          inject_key "CLOUDCOMPUTE_API_KEY" "CLOUDCOMPUTE_API_KEY_PLACEHOLDER"
+          inject_key "GITHUB_MODELS_TOKEN" "GITHUB_MODELS_TOKEN_PLACEHOLDER"
+          inject_key "GEMINI_API_KEY" "GEMINI_API_KEY_PLACEHOLDER"
+          inject_key "CEREBRAS_API_KEY" "CEREBRAS_API_KEY_PLACEHOLDER"
+          inject_key "SAMBANOVA_API_KEY" "SAMBANOVA_API_KEY_PLACEHOLDER"
+          inject_key "HF_TOKEN" "HF_TOKEN_PLACEHOLDER"
+          inject_key "NVIDIA_API_KEY" "NVIDIA_API_KEY_PLACEHOLDER"
+          echo "Total build-time keys injected: $INJECTED (runtime Keychain entry also supported)"
+
+      - name: Install XcodeGen and generate iOS project
+        working-directory: apps/ios
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+          plutil -p Info.plist
+
+      - name: Build unsigned Aether iOS app
+        working-directory: apps/ios
+        run: |
+          xcodebuild \
+            -project Aether.xcodeproj \
+            -scheme Aether \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify bundle and package Aether.ipa
+        working-directory: apps/ios
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Aether.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Built app bundle not found at $APP_PATH"
+            find build -maxdepth 5 -name "*.app" || true
+            exit 1
+          fi
+          PLIST_DUMP=$(plutil -p "$APP_PATH/Info.plist")
+          echo "$PLIST_DUMP"
+          echo "$PLIST_DUMP" | grep -q "NSLocalNetworkUsageDescription" || { echo "::error::NSLocalNetworkUsageDescription missing"; exit 1; }
+          echo "$PLIST_DUMP" | grep -q "NSBonjourServices" || { echo "::error::NSBonjourServices missing"; exit 1; }
+          echo "$PLIST_DUMP" | grep -q "UIBackgroundModes" || { echo "::error::UIBackgroundModes missing"; exit 1; }
+          test -f "$APP_PATH/webui.html" || { echo "::error::webui.html missing from Aether.app"; exit 1; }
+
+          rm -rf Payload Aether.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -q Aether.ipa Payload
+          ls -lh Aether.ipa
+
+      - name: Upload Aether.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aether-iOS-IPA
+          path: apps/ios/Aether.ipa
+          if-no-files-found: error
