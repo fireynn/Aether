@@ -1,17 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot,
   Check,
   FolderOpen,
   Globe,
-  Layers,
   Lock,
   PanelLeft,
   PanelRight,
   Search,
   Settings,
   Sparkles,
-  Star,
   X,
   Zap,
 } from 'lucide-react';
@@ -19,8 +16,8 @@ import {
   DEFAULT_APP_PREFERENCES,
   estimateCostUsd,
   estimateTokens,
+  formatMoney,
   formatTokenCount,
-  formatUsd,
   getModelPricing,
   type AIModelInfo,
   type AppPreferences,
@@ -52,7 +49,6 @@ import { ModelPickerPopover } from './components/ModelPickerPopover.js';
 import { ModelsCatalogModal } from './components/ModelsCatalogModal.js';
 import { ArenaModal } from './components/ArenaModal.js';
 import { PluginsSkillsModal } from './components/PluginsSkillsModal.js';
-import { SkydiveModal } from './components/SkydiveModal.js';
 
 const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -61,18 +57,6 @@ const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
     <circle cx="32" cy="32" r="5" fill="#fafafa" />
   </svg>
 );
-
-const APPROVAL_LABELS: Record<'ask' | 'safe' | 'auto', string> = {
-  ask: 'Спрашивать',
-  safe: 'Авто-чтение',
-  auto: 'Полный авто',
-};
-
-const APPROVAL_NEXT: Record<'ask' | 'safe' | 'auto', 'ask' | 'safe' | 'auto'> = {
-  ask: 'safe',
-  safe: 'auto',
-  auto: 'ask',
-};
 
 export const App: React.FC = () => {
   const bridge = useMemo(
@@ -84,15 +68,12 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth > 860 : true
   );
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('chats');
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? Boolean(window.aetherDesktop) && window.innerWidth >= 1180 : false
-  );
-  const [inspectorTab, setInspectorTab] = useState<'inspector' | 'code' | 'terminal'>('inspector');
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [inspectorTab, setInspectorTab] = useState<'inspector' | 'code' | 'browser' | 'terminal'>('code');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
-  const [skydiveOpen, setSkydiveOpen] = useState(false);
   const [composerInsertText, setComposerInsertText] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -122,7 +103,7 @@ export const App: React.FC = () => {
   const [droppedContextFiles, setDroppedContextFiles] = useState<Array<{ name: string; content: string }>>([]);
   const [droppedImages, setDroppedImages] = useState<ImageAttachment[]>([]);
 
-  const [approvalPolicy, setApprovalPolicy] = useState<'ask' | 'safe' | 'auto'>('safe');
+  const [approvalPolicy, setApprovalPolicy] = useState<'ask' | 'safe' | 'auto'>('auto');
   const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
   const [accountAttention, setAccountAttention] = useState<{ accountId: string; message: string } | null>(null);
 
@@ -770,9 +751,10 @@ export const App: React.FC = () => {
     (preferences.plugins || []).filter((p) => p.enabled).length +
     (preferences.skills || []).filter((s) => s.enabled).length;
 
+  const currency = preferences.currency || 'RUB';
   const activeModelPricing = useMemo(
-    () => getModelPricing(provider, model),
-    [provider, model]
+    () => getModelPricing(provider, model, currency),
+    [provider, model, currency]
   );
 
   const unsignedAccounts = useMemo(
@@ -942,12 +924,23 @@ export const App: React.FC = () => {
         </button>
 
         <div className="titlebar-right">
+          {bridge.isDesktop && (
+            <button
+              type="button"
+              className="titlebar-skydive-btn"
+              onClick={() => void bridge.skydiveOpenWidget()}
+              title="Открыть плавающий виджет Skydive поверх всех окон (голос + управление экраном)"
+            >
+              <Zap size={12} />
+              <span>Skydive</span>
+            </button>
+          )}
           {preferences.showCostBadges && chatUsage.totalTokens > 0 && (
             <span
               className="titlebar-cost-pill mono"
-              title={`Токенов в чате: ~${chatUsage.totalTokens} (~${chatUsage.inputTokens} вход / ~${chatUsage.outputTokens} выход)`}
+              title={`Токенов в чате: ~${chatUsage.totalTokens}`}
             >
-              ~{formatTokenCount(chatUsage.totalTokens)} · {activeModelPricing.isSubscription ? 'Подписка' : formatUsd(chatUsage.costUsd)}
+              ~{formatTokenCount(chatUsage.totalTokens)} · {activeModelPricing.isSubscription ? 'Подписка' : formatMoney(chatUsage.costUsd, currency)}
             </span>
           )}
           {bridge.isDesktop && (
@@ -955,7 +948,7 @@ export const App: React.FC = () => {
               type="button"
               className={`titlebar-icon-btn ${inspectorOpen ? 'active' : ''}`}
               onClick={() => setInspectorOpen((v) => !v)}
-              title="Инспектор / Код / Терминал (Ctrl+J)"
+              title="Файлы, мини-браузер и терминал (Ctrl+J)"
             >
               <PanelRight size={15} />
             </button>
@@ -1012,9 +1005,9 @@ export const App: React.FC = () => {
           onOpenCatalog={() => setCatalogOpen(true)}
           onOpenArena={() => setArenaOpen(true)}
           onOpenPlugins={() => setPluginsOpen(true)}
-          onOpenSkydive={bridge.isDesktop ? () => setSkydiveOpen(true) : undefined}
+          onOpenSkydive={bridge.isDesktop ? () => void bridge.skydiveOpenWidget() : undefined}
           activeExtensionsCount={activeExtensionsCount}
-          todayCostLabel={activeModelPricing.isSubscription ? 'Подписка · $0' : `~${formatUsd(chatUsage.costUsd)}`}
+          todayCostLabel={activeModelPricing.isSubscription ? 'Подписка' : `~${formatMoney(chatUsage.costUsd, currency)}`}
           phoneStatus={phoneStatus}
           onOpenSettings={(tab = 'accounts') => {
             setSettingsTab(tab);
@@ -1044,135 +1037,11 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Clean Single-Row Chat Header (ChatGPT + Antigravity style) */}
-          <div className="workspace-control-strip clean">
-            <div className="control-strip-row">
-              <div className="control-strip-left">
-                <ModelPickerPopover
-                  isDesktop={bridge.isDesktop}
-                  placement="down"
-                  config={config}
-                  webAccounts={webAccounts}
-                  modelsByProvider={modelsByProvider}
-                  provider={provider}
-                  model={model}
-                  loadingModels={loadingModels}
-                  onSelect={handleSelectProviderAndModel}
-                  onRefreshProvider={(pid) => void refreshModelsFor(pid)}
-                  onOpenSettings={(t) => {
-                    setSettingsTab(t);
-                    setSettingsOpen(true);
-                  }}
-                />
-
-                {preferences.showCostBadges && (
-                  <span
-                    className={`mini-chip mono ${activeModelPricing.isFree ? 'green' : ''}`}
-                    title="Примерная цена выбранной модели за 1M токенов (вход / выход)"
-                  >
-                    {activeModelPricing.badge}
-                  </span>
-                )}
-
-                <button
-                  type="button"
-                  className="strip-catalog-btn"
-                  onClick={() => setCatalogOpen(true)}
-                  title="Все доступные модели (Ctrl+M)"
-                >
-                  <Sparkles size={11} />
-                  <span>Все модели</span>
-                </button>
-
-                {activeAccountObj && (
-                  <button
-                    type="button"
-                    className="strip-mini-btn"
-                    onClick={() => {
-                      void bridge.openAccountWindow(activeAccountObj.id).then(async () => {
-                        const refreshed = await bridge.listWebAccounts();
-                        setWebAccounts(refreshed);
-                      });
-                    }}
-                  >
-                    <Globe size={11} />
-                    <span>
-                      {activeAccountObj.signedIn
-                        ? 'Окно'
-                        : activeAccountObj.service === 'gemini'
-                          ? 'Войти в Google'
-                          : 'Войти'}
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {bridge.isDesktop && (
-                <div className="control-strip-right">
-                  <div className="mode-segment" role="group" aria-label="Режим работы">
-                    <button
-                      type="button"
-                      className={!agentMode ? 'active' : ''}
-                      onClick={() => {
-                        if (agentMode) handleToggleAgentMode();
-                      }}
-                    >
-                      Чат
-                    </button>
-                    <button
-                      type="button"
-                      className={agentMode ? 'active' : ''}
-                      onClick={() => {
-                        if (!agentMode) handleToggleAgentMode();
-                      }}
-                    >
-                      <Bot size={11} /> Агент
-                    </button>
-                  </div>
-
-                  {agentMode && (
-                    <button
-                      type="button"
-                      className="strip-mini-btn mono"
-                      onClick={() => setApprovalPolicy(APPROVAL_NEXT[approvalPolicy])}
-                      title="Подтверждение действий агента"
-                    >
-                      {APPROVAL_LABELS[approvalPolicy]}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {quickSwitchItems.some((i) => i.fav) && (
-              <div className="control-strip-subrow">
-                <div className="quick-switch-pills">
-                  {quickSwitchItems
-                    .filter((i) => i.fav)
-                    .map((item) => {
-                      const active = provider === item.provider && (model || '') === item.model;
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          className={`quick-model-pill ${active ? 'active' : ''}`}
-                          onClick={() => handleSelectProviderAndModel(item.provider, item.model)}
-                        >
-                          <Star size={9} fill="currentColor" />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
-          </div>
-
           <div className="chat-scroll">
             <div className="chat-container">
               {messages.length === 0 ? (
                 <div className="empty-state clean-hero">
-                  <h1>Чем займёмся?</h1>
+                  <h1>Чем помочь?</h1>
                   <p className="empty-sub">
                     {activeModelSummary} · {activeModelPricing.badge}
                   </p>
@@ -1199,33 +1068,6 @@ export const App: React.FC = () => {
                       ))}
                     </div>
                   )}
-
-                  <div className="clean-quick-chips">
-                    <button type="button" className="clean-chip" onClick={() => setCatalogOpen(true)}>
-                      <Sparkles size={13} />
-                      <span>Все модели</span>
-                    </button>
-                    <button type="button" className="clean-chip" onClick={() => setPluginsOpen(true)}>
-                      <Layers size={13} />
-                      <span>Плагины и скиллы</span>
-                    </button>
-                    {bridge.isDesktop && (
-                      <button type="button" className="clean-chip" onClick={() => void handlePickWorkspace()}>
-                        <FolderOpen size={13} />
-                        <span>{workspaceShort ? `Проект: ${workspaceShort}` : 'Открыть проект'}</span>
-                      </button>
-                    )}
-                    {bridge.isDesktop && (
-                      <button type="button" className="clean-chip" onClick={() => setSkydiveOpen(true)}>
-                        <Zap size={13} />
-                        <span>Skydive (Экран)</span>
-                      </button>
-                    )}
-                    <button type="button" className="clean-chip" onClick={() => setArenaOpen(true)}>
-                      <Bot size={13} />
-                      <span>Сравнить в Арене</span>
-                    </button>
-                  </div>
                 </div>
               ) : (
                 messages.map((m, idx) => {
@@ -1240,6 +1082,7 @@ export const App: React.FC = () => {
                       message={m}
                       promptTokensEstimate={prevTokens}
                       showCost={preferences.showCostBadges}
+                      currency={currency}
                       isStreaming={m.id === streamingMessageId}
                       thinkingDefaultOpen={preferences.thinkingDefaultOpen}
                       canRegenerate={isLastAssistant}
@@ -1331,10 +1174,30 @@ export const App: React.FC = () => {
             isDesktop={bridge.isDesktop}
             isStreaming={Boolean(streamingMessageId)}
             agentMode={bridge.isDesktop && agentMode}
+            approvalPolicy={approvalPolicy}
+            onChangeApprovalPolicy={setApprovalPolicy}
+            modelPickerSlot={
+              <ModelPickerPopover
+                isDesktop={bridge.isDesktop}
+                placement="up"
+                currency={currency}
+                config={config}
+                webAccounts={webAccounts}
+                modelsByProvider={modelsByProvider}
+                provider={provider}
+                model={model}
+                loadingModels={loadingModels}
+                onSelect={handleSelectProviderAndModel}
+                onRefreshProvider={(pid) => void refreshModelsFor(pid)}
+                onOpenSettings={(t) => {
+                  setSettingsTab(t);
+                  setSettingsOpen(true);
+                }}
+              />
+            }
             enterToSend={preferences.enterToSend}
             workspacePath={workspacePath}
             activeLabel={activeModelSummary}
-            mcpToolCount={connectedMcpTools}
             attachedFiles={attachedFiles}
             droppedImages={droppedImages}
             promptTemplates={preferences.promptTemplates}
@@ -1417,22 +1280,10 @@ export const App: React.FC = () => {
         onInsertSlashCommand={(slug) => setComposerInsertText(`/${slug}`)}
       />
 
-      {bridge.isDesktop && (
-        <SkydiveModal
-          open={skydiveOpen}
-          bridge={bridge}
-          config={config}
-          onClose={() => setSkydiveOpen(false)}
-          onOpenSettings={(tab) => {
-            setSettingsTab(tab);
-            setSettingsOpen(true);
-          }}
-        />
-      )}
-
       <ModelsCatalogModal
         open={catalogOpen}
         isDesktop={bridge.isDesktop}
+        currency={currency}
         config={config}
         webAccounts={webAccounts}
         modelsByProvider={modelsByProvider}

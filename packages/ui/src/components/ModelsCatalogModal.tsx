@@ -17,6 +17,7 @@ import {
   ACCOUNT_MODEL_PRESETS,
   getModelPricing,
   type AIModelInfo,
+  type CurrencyCode,
   type GatewayConfigPayload,
   type ProviderId,
   type SelectableProvider,
@@ -42,6 +43,7 @@ type TaskFilter = 'all' | 'favorites' | 'code' | 'vision' | 'thinking' | 'fast' 
 interface ModelsCatalogModalProps {
   open: boolean;
   isDesktop: boolean;
+  currency?: CurrencyCode;
   config: GatewayConfigPayload | null;
   webAccounts: WebAccountProfile[];
   modelsByProvider: Record<string, AIModelInfo[]>;
@@ -78,6 +80,7 @@ function inferTags(name: string, id: string, supportsVision: boolean, supportsTo
 export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
   open,
   isDesktop,
+  currency = 'RUB',
   config,
   webAccounts,
   modelsByProvider,
@@ -323,7 +326,7 @@ export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
               {filtered.map((item) => {
                 const isSelected = activeProvider === item.provider && (activeModel || '') === item.model;
                 const isFav = favSet.has(item.key);
-                const pricing = getModelPricing(item.provider, item.model || item.title);
+                const pricing = getModelPricing(item.provider, item.model || item.title, currency);
                 return (
                   <div
                     key={item.key}

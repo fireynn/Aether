@@ -16,10 +16,11 @@ import {
 import {
   estimateCostUsd,
   estimateTokens,
+  formatMoney,
   formatTokenCount,
-  formatUsd,
   getModelPricing,
   type ChatMessageRecord,
+  type CurrencyCode,
   type FileRollbackSnapshot,
   type ToolCallRecord,
 } from '@aether/ai-core';
@@ -29,6 +30,7 @@ interface MessageBubbleProps {
   message: ChatMessageRecord;
   promptTokensEstimate?: number;
   showCost?: boolean;
+  currency?: CurrencyCode;
   isStreaming?: boolean;
   thinkingDefaultOpen?: boolean;
   canRegenerate?: boolean;
@@ -168,6 +170,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
   promptTokensEstimate = 0,
   showCost = true,
+  currency = 'RUB',
   isStreaming,
   thinkingDefaultOpen = false,
   canRegenerate,
@@ -337,7 +340,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
   const outTokens = estimateTokens(cleanAssistantContent + (message.reasoning || ''));
   const totalMsgTokens = promptTokensEstimate + outTokens;
-  const pricing = getModelPricing(message.provider || '', message.model || '');
+  const pricing = getModelPricing(message.provider || '', message.model || '', currency);
   const msgCost = estimateCostUsd(message.provider || '', message.model || '', promptTokensEstimate, outTokens);
 
   return (
@@ -355,13 +358,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               className="msg-cost-tag mono"
               title={
                 pricing.isSubscription
-                  ? 'Подписка аккаунта ($0 API)'
+                  ? 'Подписка аккаунта'
                   : pricing.isFree
                     ? 'Бесплатная модель'
                     : `~${promptTokensEstimate} вход + ~${outTokens} выход токенов (${pricing.badge} за 1M)`
               }
             >
-              ~{formatTokenCount(totalMsgTokens)} ток. · {pricing.isSubscription ? 'Подписка' : pricing.isFree ? '$0' : `~${formatUsd(msgCost)}`}
+              ~{formatTokenCount(totalMsgTokens)} ток. · {pricing.isSubscription ? 'Подписка' : pricing.isFree ? (currency === 'RUB' ? '0 ₽' : '$0') : `~${formatMoney(msgCost, currency)}`}
             </span>
           )}
           {isStreaming && <span className="streaming-dot" title="Выполнение..." />}

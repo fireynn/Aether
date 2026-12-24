@@ -32,6 +32,7 @@ import { McpManager } from './agent/mcpClient';
 import { AgentRunner } from './agent/loop';
 import { applyRollbackSnapshot } from './agent/tools';
 import { SkydiveEngine, type SkydiveStartParams } from './skydive/skydiveEngine';
+import { SkydiveWidgetWindow } from './skydive/skydiveWidget';
 
 let mainWindow: BrowserWindow | null = null;
 let db: AetherDatabase;
@@ -41,6 +42,7 @@ let accountManager: AccountSessionManager;
 let mcpManager: McpManager;
 let agentRunner: AgentRunner;
 let skydive: SkydiveEngine | null = null;
+let skydiveWidget: SkydiveWidgetWindow | null = null;
 const runningTerminalProcs = new Map<string, ChildProcess>();
 
 async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
@@ -470,11 +472,20 @@ function registerIpc(): void {
     }
   );
 
+  ipcMain.handle('aether:skydiveOpenWidget', async () => {
+    if (!skydiveWidget) {
+      skydiveWidget = new SkydiveWidgetWindow(SkydiveWidgetWindow.resolvePreload(__dirname));
+    }
+    await skydiveWidget.open();
+    return { ok: true };
+  });
+  ipcMain.handle('aether:skydiveCloseWidget', () => {
+    skydive?.stop('Виджет закрыт');
+    skydiveWidget?.close();
+    return { ok: true };
+  });
   ipcMain.handle('aether:skydiveStart', async (_, params: SkydiveStartParams) => {
     if (!skydive) return { ok: false, message: 'Skydive не инициализирован' };
-    if (params.minimizeMainWindow !== false && params.mode === 'act') {
-      mainWindow?.minimize();
-    }
     void skydive.start(params);
     return { ok: true, message: 'Skydive запущен' };
   });
@@ -646,9 +657,7 @@ app.whenReady().then(async () => {
 
   skydive = new SkydiveEngine(vault, (ev) => {
     mainWindow?.webContents.send('aether:skydiveEvent', ev);
-    if ((ev.type === 'done' || ev.type === 'error' || (ev.type === 'status' && !ev.running)) && mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-    }
+    skydiveWidget?.sendEvent(ev);
   });
 
   phoneBridge.onChange((st) => {
@@ -679,6 +688,7 @@ app.on('will-quit', () => {
     }
   }
   runningTerminalProcs.clear();
+  skydiveWidget?.close();
   skydive?.dispose();
   accountManager?.destroyAll();
   phoneBridge?.stop();

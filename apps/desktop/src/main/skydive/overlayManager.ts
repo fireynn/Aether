@@ -21,24 +21,27 @@ const OVERLAY_HTML = `<!doctype html>
   }
   #border-glow {
     position: fixed; inset: 0;
-    border: 3px solid rgba(244, 244, 245, 0.72);
-    box-shadow: inset 0 0 26px rgba(244, 244, 245, 0.22);
+    border: 2.5px solid rgba(244, 244, 245, 0.55);
+    box-shadow: inset 0 0 22px rgba(244, 244, 245, 0.16);
     pointer-events: none;
     transition: opacity 0.2s ease, border-color 0.2s ease;
   }
   #border-glow.guide {
-    border-color: rgba(56, 189, 248, 0.85);
-    box-shadow: inset 0 0 28px rgba(56, 189, 248, 0.25);
+    border-color: rgba(56, 189, 248, 0.9);
+    box-shadow: inset 0 0 28px rgba(56, 189, 248, 0.28);
   }
   #status-pill {
-    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-    background: rgba(9, 9, 11, 0.92); color: #f4f4f5;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 999px; padding: 7px 16px;
-    display: flex; align-items: center; gap: 10px;
-    font-size: 12.5px; font-weight: 500;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(10px);
+    display: none;
+  }
+  .ann-box {
+    position: fixed; border: 3px solid #38bdf8;
+    background: rgba(56, 189, 248, 0.16); border-radius: 10px;
+    box-shadow: 0 0 0 2px rgba(9,9,11,0.65), 0 0 24px rgba(56, 189, 248, 0.55);
+    animation: annPulse 1.4s infinite ease-in-out;
+  }
+  @keyframes annPulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(9,9,11,0.65), 0 0 18px rgba(56, 189, 248, 0.45); }
+    50% { box-shadow: 0 0 0 2px rgba(9,9,11,0.65), 0 0 32px rgba(56, 189, 248, 0.85); }
   }
   .dot {
     width: 8px; height: 8px; border-radius: 999px; background: #22c55e;

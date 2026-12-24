@@ -126,6 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [folderEditId, setFolderEditId] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState('');
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
 
   const folders = useMemo(() => {
     const set = new Set<string>();
@@ -311,32 +312,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Новый чат</span>
               <span className="kbd-chip">Ctrl+N</span>
             </button>
-
-            <div className="sidebar-nav-list">
-              <button type="button" className="sidebar-nav-item" onClick={onOpenCatalog}>
-                <Sparkles size={14} />
-                <span>Все модели</span>
-                <span className="kbd-chip">Ctrl+M</span>
-              </button>
-              <button type="button" className="sidebar-nav-item" onClick={onOpenPlugins}>
-                <Layers size={14} />
-                <span>Плагины и Скиллы</span>
-                {activeExtensionsCount > 0 && (
-                  <span className="mini-chip green">{activeExtensionsCount}</span>
-                )}
-              </button>
-              {isDesktop && onOpenSkydive && (
-                <button type="button" className="sidebar-nav-item" onClick={onOpenSkydive}>
-                  <Zap size={14} />
-                  <span>Skydive (Экран)</span>
-                  <span className="mini-chip">AI</span>
-                </button>
-              )}
-              <button type="button" className="sidebar-nav-item" onClick={onOpenArena}>
-                <Bot size={14} />
-                <span>Арена моделей</span>
-              </button>
-            </div>
 
             <div className="search-wrap">
               <Search size={13} />
@@ -604,12 +579,73 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        <div className="sidebar-usage-strip" title="Примерный расход API за сегодня (подписки и бесплатные модели = $0)">
-          <span>Расход сегодня</span>
+        {toolsMenuOpen && (
+          <div className="sidebar-tools-popover">
+            <button
+              type="button"
+              className="sidebar-nav-item"
+              onClick={() => {
+                setToolsMenuOpen(false);
+                onOpenCatalog();
+              }}
+            >
+              <Sparkles size={13} />
+              <span>Все модели</span>
+              <span className="kbd-chip">Ctrl+M</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar-nav-item"
+              onClick={() => {
+                setToolsMenuOpen(false);
+                onOpenPlugins();
+              }}
+            >
+              <Layers size={13} />
+              <span>Плагины и Скиллы</span>
+              {activeExtensionsCount > 0 && <span className="mini-chip green">{activeExtensionsCount}</span>}
+            </button>
+            <button
+              type="button"
+              className="sidebar-nav-item"
+              onClick={() => {
+                setToolsMenuOpen(false);
+                onOpenArena();
+              }}
+            >
+              <Bot size={13} />
+              <span>Арена моделей</span>
+            </button>
+            {isDesktop && onOpenSkydive && (
+              <button
+                type="button"
+                className="sidebar-nav-item"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  onOpenSkydive();
+                }}
+              >
+                <Zap size={13} />
+                <span>Skydive (поверх экрана)</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="sidebar-usage-strip" title="Примерный расход в этом чате">
+          <span>Расход</span>
           <strong className="mono">{todayCostLabel}</strong>
         </div>
 
         <div className="sidebar-footer-row">
+          <button
+            type="button"
+            className={`sidebar-foot-btn ${toolsMenuOpen ? 'active' : ''}`}
+            onClick={() => setToolsMenuOpen((v) => !v)}
+          >
+            <Layers size={13} />
+            <span>Меню</span>
+          </button>
           <button
             type="button"
             className="sidebar-foot-btn"
@@ -618,17 +654,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Settings size={13} />
             <span>Настройки</span>
           </button>
-          {isDesktop && (
-            <button
-              type="button"
-              className="sidebar-foot-btn"
-              onClick={() => onOpenSettings('system')}
-              title="Синхронизация и шлюз iPhone (.ipa)"
-            >
-              <Smartphone size={13} />
-              <span>iOS Sync</span>
-            </button>
-          )}
         </div>
       </div>
     </aside>

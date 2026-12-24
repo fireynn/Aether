@@ -967,6 +967,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="settings-row-card">
                 <div>
+                  <div className="settings-row-title">Валюта цен и расходов</div>
+                  <div className="settings-row-sub">Отображение примерной стоимости моделей и трат в чате.</div>
+                </div>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {(
+                    [
+                      ['RUB', '₽ Рубли'],
+                      ['USD', '$ Доллары'],
+                    ] as const
+                  ).map(([code, label]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      className={(prefsDraft.currency || 'RUB') === code ? 'btn-primary' : 'btn-ghost'}
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      onClick={() => setPrefsDraft((p) => ({ ...p, currency: code }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="settings-row-card">
+                <div>
                   <div className="settings-row-title">Размер шрифта в чате</div>
                   <div className="settings-row-sub">Комфортная плотность текста.</div>
                 </div>

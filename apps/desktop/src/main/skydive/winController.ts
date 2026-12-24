@@ -11,9 +11,20 @@ export interface WinCursorPos {
   y: number;
 }
 
+export interface WinUiElement {
+  name: string;
+  controlType: string;
+  x: number; // 0..1000 center
+  y: number; // 0..1000 center
+  w: number; // 0..1000
+  h: number; // 0..1000
+}
+
 const PS_WORKER_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -190,6 +201,46 @@ while ($true) {
             'launch' {
                 $cmd = [string]$req.command
                 Start-Process $cmd
+            }
+            'ui_elements' {
+                $sw = [int]$req.screenW
+                $sh = [int]$req.screenH
+                if ($sw -le 0) { $sw = 1920 }
+                if ($sh -le 0) { $sh = 1080 }
+                $items = @()
+                try {
+                    $root = [System.Windows.Automation.AutomationElement]::FocusedElement
+                    if ($null -ne $root) {
+                        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+                        $top = $root
+                        for ($d = 0; $d -lt 12; $d++) {
+                            $p = $walker.GetParent($top)
+                            if ($null -eq $p -or $p.Current.ControlType.Id -eq 50032 -or $p.Current.Name -eq 'Desktop 1') { break }
+                            $top = $p
+                        }
+                        $cond = [System.Windows.Automation.Condition]::TrueCondition
+                        $all = $top.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+                        $count = [Math]::Min($all.Count, 220)
+                        for ($i = 0; $i -lt $count; $i++) {
+                            $el = $all.Item($i)
+                            if ($el.Current.IsOffscreen) { continue }
+                            $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                            if ($ct -notin @('Button','Edit','TabItem','MenuItem','Hyperlink','ListItem','CheckBox','ComboBox','Window')) { continue }
+                            $nm = ($el.Current.Name + '').Trim()
+                            if ([string]::IsNullOrWhiteSpace($nm)) { continue }
+                            $rect = $el.Current.BoundingRectangle
+                            if ([double]::IsInfinity($rect.Width) -or $rect.Width -lt 6 -or $rect.Height -lt 6) { continue }
+                            $cx = [int][Math]::Round((($rect.X + $rect.Width / 2.0) / $sw) * 1000.0)
+                            $cy = [int][Math]::Round((($rect.Y + $rect.Height / 2.0) / $sh) * 1000.0)
+                            $nw = [int][Math]::Round(($rect.Width / $sw) * 1000.0)
+                            $nh = [int][Math]::Round(($rect.Height / $sh) * 1000.0)
+                            if ($cx -lt 0 -or $cx -gt 1000 -or $cy -lt 0 -or $cy -gt 1000) { continue }
+                            $items += @{ name = $nm.Substring(0, [Math]::Min(48, $nm.Length)); controlType = $ct; x = $cx; y = $cy; w = $nw; h = $nh }
+                            if ($items.Count -ge 45) { break }
+                        }
+                    }
+                } catch {}
+                $res.elements = @($items)
             }
         }
         [Console]::Out.WriteLine(($res | ConvertTo-Json -Compress -Depth 4))
@@ -368,6 +419,17 @@ export class WindowsDesktopController {
 
   async launchApp(command: string): Promise<void> {
     await this.sendOp({ op: 'launch', command });
+  }
+
+  async getUiElements(): Promise<WinUiElement[]> {
+    const primary = screen.getPrimaryDisplay();
+    const sf = primary.scaleFactor || 1;
+    const res = await this.sendOp({
+      op: 'ui_elements',
+      screenW: Math.round(primary.size.width * sf),
+      screenH: Math.round(primary.size.height * sf),
+    });
+    return Array.isArray(res.elements) ? (res.elements as WinUiElement[]) : [];
   }
 
   dispose(): void {

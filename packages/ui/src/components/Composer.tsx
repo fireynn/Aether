@@ -9,6 +9,7 @@ import {
   Send,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ImageAttachment, PluginDefinition, PromptTemplateItem, SkillDefinition } from '@aether/ai-core';
 
@@ -35,10 +36,12 @@ interface ComposerProps {
   isDesktop: boolean;
   isStreaming: boolean;
   agentMode: boolean;
+  approvalPolicy: 'ask' | 'safe' | 'auto';
+  onChangeApprovalPolicy: (next: 'ask' | 'safe' | 'auto') => void;
+  modelPickerSlot: React.ReactNode;
   enterToSend: boolean;
   workspacePath: string;
   activeLabel: string;
-  mcpToolCount: number;
   attachedFiles: string[];
   droppedImages: ImageAttachment[];
   promptTemplates: PromptTemplateItem[];
@@ -63,10 +66,12 @@ export const Composer: React.FC<ComposerProps> = ({
   isDesktop,
   isStreaming,
   agentMode,
+  approvalPolicy,
+  onChangeApprovalPolicy,
+  modelPickerSlot,
   enterToSend,
   workspacePath,
   activeLabel,
-  mcpToolCount,
   attachedFiles,
   droppedImages,
   promptTemplates,
@@ -90,9 +95,22 @@ export const Composer: React.FC<ComposerProps> = ({
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [slashIdx, setSlashIdx] = useState(0);
   const [listening, setListening] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const plusRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (plusRef.current && !plusRef.current.contains(e.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [plusMenuOpen]);
 
   useEffect(() => {
     if (droppedImages.length > 0) {
@@ -151,13 +169,13 @@ export const Composer: React.FC<ComposerProps> = ({
     }));
 
     const builtins: SlashEntry[] = [
-      { cmd: '/models', label: '/models', desc: 'Открыть каталог «Все модели»', action: 'models' },
-      { cmd: '/plugins', label: '/plugins', desc: 'Открыть Плагины и Скиллы', action: 'plugins' },
-      { cmd: '/skills', label: '/skills', desc: 'Открыть Плагины и Скиллы', action: 'plugins' },
-      { cmd: '/arena', label: '/arena', desc: 'Сравнить 2–3 модели рядом (Арена)', action: 'arena' },
+      { cmd: '/models', label: '/models', desc: 'Все модели', action: 'models' },
+      { cmd: '/plugins', label: '/plugins', desc: 'Плагины и Скиллы', action: 'plugins' },
+      { cmd: '/skills', label: '/skills', desc: 'Плагины и Скиллы', action: 'plugins' },
+      { cmd: '/arena', label: '/arena', desc: 'Сравнить модели (Арена)', action: 'arena' },
       { cmd: '/agent', label: '/agent', desc: 'Переключить режим Агента', action: 'agent' },
-      { cmd: '/clear', label: '/clear', desc: 'Создать новый чат', action: 'clear' },
-      { cmd: '/settings', label: '/settings', desc: 'Открыть настройки', action: 'settings' },
+      { cmd: '/clear', label: '/clear', desc: 'Новый чат', action: 'clear' },
+      { cmd: '/settings', label: '/settings', desc: 'Настройки', action: 'settings' },
     ];
     return [...fromSkills, ...fromPluginSkills, ...fromTemplates, ...builtins];
   }, [promptTemplates, skills, plugins]);
@@ -299,9 +317,7 @@ export const Composer: React.FC<ComposerProps> = ({
     setImages([]);
   };
 
-  const activeSkillsCount =
-    (skills || []).filter((s) => s.enabled).length +
-    (plugins || []).filter((p) => p.enabled).length;
+  const isTurbo = approvalPolicy === 'auto';
 
   return (
     <div className="composer-dock">
@@ -347,7 +363,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     type="button"
                     onClick={() => onRemoveAttachedFile(relPath)}
-                    title="Убрать файл из контекста"
+                    title="Убрать файл"
                   >
                     <X size={11} />
                   </button>
@@ -359,7 +375,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     type="button"
                     onClick={() => setImages((prev) => prev.filter((x) => x.id !== img.id))}
-                    title="Удалить изображение"
+                    title="Удалить"
                   >
                     <X size={11} />
                   </button>
@@ -375,8 +391,8 @@ export const Composer: React.FC<ComposerProps> = ({
               className="composer-textarea"
               placeholder={
                 agentMode
-                  ? `Задача для агента (${activeLabel})...`
-                  : `Спросите что угодно у ${activeLabel} (/ скиллы, Ctrl+V — фото)...`
+                  ? `Написать в ${activeLabel}...`
+                  : `Спросите что угодно у ${activeLabel}...`
               }
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -418,56 +434,89 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           <div className="composer-bottom-bar">
+            {/* LEFT: + (files/images) & right next to it: Unified Accordion Model List */}
             <div className="composer-bottom-left">
-              {isDesktop && (
+              <div className="plus-menu-wrap" ref={plusRef}>
                 <button
                   type="button"
-                  className="composer-chip-btn"
-                  onClick={onOpenFilesSidebar}
-                  title={workspacePath ? 'Прикрепить файл из проекта' : 'Открыть папку проекта'}
+                  className="composer-icon-btn plus-btn"
+                  onClick={() => setPlusMenuOpen((v) => !v)}
+                  title="Добавить картинку, файл или скилл"
                 >
-                  <Plus size={13} />
-                  <span>Файл</span>
+                  <Plus size={16} />
                 </button>
-              )}
+                {plusMenuOpen && (
+                  <div className="plus-popover">
+                    <button
+                      type="button"
+                      className="plus-popover-item"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <ImageIcon size={13} />
+                      <span>Добавить картинку</span>
+                    </button>
+                    {isDesktop && (
+                      <button
+                        type="button"
+                        className="plus-popover-item"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onOpenFilesSidebar();
+                        }}
+                      >
+                        <FileCode size={13} />
+                        <span>{workspacePath ? 'Прикрепить файл проекта' : 'Открыть папку проекта'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="plus-popover-item"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        onOpenPlugins();
+                      }}
+                    >
+                      <Layers size={13} />
+                      <span>Плагины и Скиллы</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
-              <button
-                type="button"
-                className="composer-chip-btn"
-                onClick={() => fileInputRef.current?.click()}
-                title="Прикрепить изображение (или Ctrl+V / Drag & Drop)"
-              >
-                <ImageIcon size={13} />
-                <span>Фото</span>
-              </button>
-
-              <button
-                type="button"
-                className={`composer-chip-btn ${activeSkillsCount > 0 ? 'has-active' : ''}`}
-                onClick={onOpenPlugins}
-                title="Плагины и скиллы (/команды)"
-              >
-                <Layers size={13} />
-                <span>
-                  Скиллы{activeSkillsCount > 0 ? ` (${activeSkillsCount})` : ''}
-                </span>
-              </button>
-
-              {isDesktop && mcpToolCount > 0 && (
-                <span className="composer-subtle-tag" title="Подключённые MCP инструменты">
-                  MCP · {mcpToolCount}
-                </span>
-              )}
+              {modelPickerSlot}
             </div>
 
+            {/* RIGHT: Turbo / Approve selector + Microphone + Send */}
             <div className="composer-bottom-right">
+              {isDesktop && (
+                <div className="mode-segment compact" role="group" title="Турбо: агент делает всё автоматически. Принимать: спрашивает разрешение перед каждым действием.">
+                  <button
+                    type="button"
+                    className={isTurbo ? 'active' : ''}
+                    onClick={() => onChangeApprovalPolicy('auto')}
+                  >
+                    <Zap size={11} /> Турбо
+                  </button>
+                  <button
+                    type="button"
+                    className={!isTurbo ? 'active' : ''}
+                    onClick={() => onChangeApprovalPolicy('ask')}
+                  >
+                    Принимать
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 className={`composer-icon-btn ${listening ? 'recording' : ''}`}
                 onClick={toggleVoiceInput}
                 title="Голосовой ввод"
               >
-                {listening ? <MicOff size={14} /> : <Mic size={14} />}
+                {listening ? <MicOff size={15} /> : <Mic size={15} />}
               </button>
 
               {isStreaming ? (

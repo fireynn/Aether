@@ -1,4 +1,4 @@
-import { desktopCapturer, globalShortcut } from 'electron';
+import { desktopCapturer, globalShortcut, shell } from 'electron';
 import {
   estimateCostUsd,
   estimateTokens,
@@ -24,6 +24,7 @@ export interface SkydiveActionItem {
     | 'hotkey'
     | 'focus_window'
     | 'launch_app'
+    | 'open_url'
     | 'wait'
     | 'annotate';
   x?: number;
@@ -35,6 +36,7 @@ export interface SkydiveActionItem {
   keys?: string;
   title?: string;
   command?: string;
+  url?: string;
   ms?: number;
   kind?: 'box' | 'circle' | 'arrow' | 'label';
   width?: number;
@@ -66,47 +68,47 @@ export interface SkydiveStartParams {
 }
 
 const SYSTEM_PROMPT_ACT = `Ты — Aether Skydive, сверхбыстрый Windows Computer-Use агент.
-Ты видишь скриншот экрана (нормализованные координаты x: 0..1000 слева направо, y: 0..1000 сверху вниз) и список открытых окон.
-Отвечай СТРОГО одним JSON-объектом БЕЗ markdown-обёрток:
+Ты видишь скриншот экрана (координаты 0..1000) И точный список UI-элементов активного окна [name, type, x, y, w, h].
+Отвечай СТРОГО одним JSON-объектом БЕЗ markdown:
 {
-  "thought": "коротко что делаю (1 фраза)",
+  "thought": "коротко что делаю",
   "done": false,
-  "speak": "короткая фраза для озвучки (опционально)",
+  "speak": "короткая фраза голосом (1 предложение)",
   "actions": [
     {"type":"click","x":500,"y":300},
     {"type":"type","text":"привет"},
     {"type":"hotkey","keys":"enter"}
   ]
 }
-Доступные actions:
-- {"type":"click","x":0..1000,"y":0..1000}
-- {"type":"double_click","x":0..1000,"y":0..1000}
-- {"type":"right_click","x":0..1000,"y":0..1000}
+Actions:
+- {"type":"open_url","url":"https://..."} (МГНОВЕННО открывает любой сайт/YouTube/поиск в браузере!)
+- {"type":"launch_app","command":"steam://open/main"} (или notepad, calc, explorer, ms-settings:)
+- {"type":"focus_window","title":"часть заголовка"}
+- {"type":"click"|"double_click"|"right_click","x":0..1000,"y":0..1000}
 - {"type":"drag","x":..,"y":..,"x2":..,"y2":..}
-- {"type":"scroll","x":..,"y":..,"delta":-360} (минус=вниз, плюс=вверх)
-- {"type":"type","text":"..."} (вводит текст через буфер обмена, поддерживает русский)
-- {"type":"hotkey","keys":"ctrl+l"} (enter, tab, esc, win, alt+f4, ctrl+c, ctrl+v, ctrl+t и т.д.)
-- {"type":"focus_window","title":"часть заголовка окна"}
-- {"type":"launch_app","command":"notepad"} (или calc, chrome, msedge, explorer)
-- {"type":"wait","ms":500}
-- {"type":"annotate","kind":"box","x":..,"y":..,"width":120,"height":48,"label":"подпись"}
+- {"type":"scroll","x":..,"y":..,"delta":-360}
+- {"type":"type","text":"..."}
+- {"type":"hotkey","keys":"ctrl+l"}
+- {"type":"annotate","kind":"box","x":..,"y":..,"width":..,"height":..,"label":"подпись"}
+- {"type":"wait","ms":300}
 
-Правила скорости и безопасности:
-1. Объединяй логичные подряд идущие шаги в один массив actions (например click по полю -> type -> hotkey enter) чтобы работать максимально быстро!
-2. Когда задача полностью выполнена, верни "done": true, "actions": [] и короткий итог в "thought" и "speak".
-3. НИКОГДА не совершай необратимых действий (оплата, удаление важных файлов, отправка писем) без явного подтверждения — остановись с "done": true и предупреди пользователя.
-4. НИКОГДА не решай и не обходи CAPTCHA / антибот-проверки — остановись с "done": true и попроси пользователя пройти проверку вручную.`;
+Правила скорости и точности:
+1. Если нужно открыть сайт/сервис — используй open_url за 1 шаг вместо кликов по браузеру!
+2. Для кликов и подсветки БЕРИ ТОЧНЫЕ x,y,w,h из списка UI-элементов, если нужный элемент там есть!
+3. Объединяй подряд идущие шаги в один массив actions (click -> type -> hotkey enter).
+4. Когда задача выполнена — верни "done": true, "actions": [] и краткий ответ в "thought" и "speak".
+5. НИКОГДА не совершай оплату/удаление важных файлов/отправку писем без подтверждения и не обходи CAPTCHA.`;
 
 const SYSTEM_PROMPT_GUIDE = `Ты — Aether Skydive в режиме ПОКАЗАТЬ (Guide Mode).
-Ты НЕ кликаешь сам, а рисуешь на экране пользователя яркие подсказки (box/circle/label), показывая куда нажать или что сделать.
-Координаты нормализованы: x: 0..1000, y: 0..1000.
-Отвечай СТРОГО одним JSON-объектом:
+Ты НЕ кликаешь сам — ты подсвечиваешь точные элементы на экране (box/circle/label) и кратко объясняешь пользователю.
+ВСЕГДА бери точные координаты x, y, w, h из переданного списка UI-элементов активного окна (если элемент есть в списке), чтобы рамка легла пиксель-в-пиксель!
+Отвечай СТРОГО одним JSON-объектом БЕЗ markdown:
 {
-  "thought": "пошаговое объяснение пользователю",
+  "thought": "краткое объяснение куда нажать",
   "done": true,
-  "speak": "короткая голосовая подсказка куда нажать",
+  "speak": "короткая голосовая подсказка",
   "actions": [
-    {"type":"annotate","kind":"box","x":120,"y":85,"width":140,"height":44,"label":"1. Нажмите сюда"}
+    {"type":"annotate","kind":"box","x":420,"y":62,"width":140,"height":40,"label":"Нажмите сюда"}
   ]
 }`;
 
@@ -142,6 +144,48 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface FastPathMatch {
+  label: string;
+  url?: string;
+  launch?: string;
+}
+
+/** Instant local fast-path (~40ms, 0 cost) for common open/launch commands like "открой youtube", "открой steam" */
+function matchLocalFastPath(goal: string, mode: SkydiveMode): FastPathMatch | null {
+  if (mode === 'guide') return null;
+  const raw = goal.trim();
+  const low = raw.toLowerCase();
+
+  // Only trigger fast-path for clean direct open/launch intents (not multi-step tasks)
+  const isOpenVerb = /^(открой|включи|запусти|open|launch|start)\s+/i.test(low);
+  if (!isOpenVerb || low.includes(' и ') || low.includes(' and ') || raw.length > 68) {
+    return null;
+  }
+
+  const ytSearch = low.match(/(?:youtube|ютуб[еа]?)\s+(?:найди|поиск|поищи|включи)?\s*(.+)$/i);
+  if (ytSearch && ytSearch[1] && ytSearch[1].trim().length >= 2) {
+    const q = ytSearch[1].trim();
+    return {
+      label: `Открываю поиск на YouTube: ${q}`,
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+    };
+  }
+
+  if (/(youtube|ютуб)/i.test(low)) return { label: 'Открываю YouTube', url: 'https://www.youtube.com' };
+  if (/(steam|стим)/i.test(low)) return { label: 'Открываю Steam', url: 'steam://open/main' };
+  if (/(telegram|телеграм|телегу|\bтг\b)/i.test(low)) return { label: 'Открываю Telegram', url: 'tg://' };
+  if (/(discord|дискорд)/i.test(low)) return { label: 'Открываю Discord', url: 'discord://' };
+  if (/(twitch|твич)/i.test(low)) return { label: 'Открываю Twitch', url: 'https://www.twitch.tv' };
+  if (/(github|гитхаб)/i.test(low)) return { label: 'Открываю GitHub', url: 'https://github.com' };
+  if (/(гугл|google|браузер)/i.test(low)) return { label: 'Открываю браузер', url: 'https://www.google.com' };
+  if (/(блокнот|notepad)/i.test(low)) return { label: 'Открываю Блокнот', launch: 'notepad' };
+  if (/(калькулятор|calc)/i.test(low)) return { label: 'Открываю Калькулятор', launch: 'calc' };
+  if (/(проводник|explorer)/i.test(low)) return { label: 'Открываю Проводник', launch: 'explorer' };
+  if (/(настройки|параметры|settings)/i.test(low)) return { label: 'Открываю Настройки Windows', url: 'ms-settings:' };
+
+  return null;
+}
+
 export class SkydiveEngine {
   private readonly controller = new WindowsDesktopController();
   private readonly overlay = new SkydiveOverlayManager();
@@ -158,7 +202,12 @@ export class SkydiveEngine {
     return this.running;
   }
 
-  stop(reason = 'Остановлено пользователем'): void {
+  clearAnnotations(): void {
+    void this.overlay.setAnnotations([]);
+    this.overlay.hide();
+  }
+
+  stop(reason = 'Остановлено'): void {
     if (!this.running) {
       this.overlay.hide();
       return;
@@ -184,12 +233,11 @@ export class SkydiveEngine {
   private async captureScreenJpegBase64(): Promise<string> {
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
+      thumbnailSize: { width: 960, height: 540 },
     });
     const primary = sources[0];
     if (!primary) throw new Error('Не удалось захватить экран (desktopCapturer)');
-    const jpegBuf = primary.thumbnail.toJPEG(62);
-    return jpegBuf.toString('base64');
+    return primary.thumbnail.toJPEG(56).toString('base64');
   }
 
   private async checkFailSafe(): Promise<boolean> {
@@ -203,32 +251,63 @@ export class SkydiveEngine {
 
   async start(params: SkydiveStartParams): Promise<void> {
     if (this.running) {
-      this.stop('Перезапуск Skydive');
+      this.stop('Новая команда');
     }
+
+    // 1. Instant local Fast-Path (~40ms, zero cloud latency, zero cost!)
+    const fast = matchLocalFastPath(params.goal, params.mode);
+    if (fast) {
+      const t0 = Date.now();
+      try {
+        if (fast.url) {
+          await shell.openExternal(fast.url);
+        } else if (fast.launch) {
+          await this.controller.launchApp(fast.launch);
+        }
+        const durationMs = Date.now() - t0;
+        this.emit({
+          type: 'step',
+          running: false,
+          step: 1,
+          maxSteps: 1,
+          thought: fast.label,
+          actionsSummary: fast.url ? `open_url(${fast.url})` : `launch(${fast.launch})`,
+          durationMs,
+          costUsd: 0,
+          totalCostUsd: 0,
+        });
+        this.emit({ type: 'speak', speakText: fast.label });
+        this.emit({ type: 'done', running: false, message: fast.label, totalCostUsd: 0 });
+        return;
+      } catch {
+        // fall through to Vision loop if fast-path failed
+      }
+    }
+
     this.running = true;
     this.abortCtrl = new AbortController();
     this.totalCostUsd = 0;
 
-    const maxSteps = Math.max(1, Math.min(25, params.maxSteps ?? (params.mode === 'guide' ? 1 : 12)));
+    const maxSteps = Math.max(1, Math.min(20, params.maxSteps ?? (params.mode === 'guide' ? 1 : 10)));
 
     try {
       globalShortcut.register('CommandOrControl+Shift+X', () => {
-        this.stop('Мгновенная остановка (Ctrl+Shift+X)');
+        this.stop('Остановлено (Ctrl+Shift+X)');
       });
     } catch {
-      // ignore shortcut collision
+      // ignore
     }
 
     this.emit({
       type: 'status',
       running: true,
-      message: `Skydive запущен (${params.mode === 'guide' ? 'Режим «Показать»' : 'Режим «Действовать»'})`,
+      message: params.mode === 'guide' ? 'Ищу элемент на экране...' : 'Выполняю...',
       totalCostUsd: 0,
     });
 
     try {
       await this.controller.ensureStarted();
-      await this.overlay.show(`Skydive: ${params.goal.slice(0, 48)}`, params.mode);
+      await this.overlay.show(params.goal.slice(0, 48), params.mode);
       await this.overlay.setAnnotations([]);
 
       const historySummary: string[] = [];
@@ -241,25 +320,31 @@ export class SkydiveEngine {
         }
 
         const t0 = Date.now();
-        await this.overlay.setStatus(`Шаг ${step}/${maxSteps}: анализирую экран...`, params.mode);
 
-        const [screenshotB64, windows] = await Promise.all([
+        const [screenshotB64, windows, uiElements] = await Promise.all([
           this.captureScreenJpegBase64(),
           this.controller.listWindows().catch(() => []),
+          this.controller.getUiElements().catch(() => []),
         ]);
 
         if (!this.running || this.abortCtrl?.signal.aborted) break;
 
         const winListText = windows
-          .slice(0, 12)
+          .slice(0, 10)
           .map((w) => `- ${w.processName}: ${w.title}`)
           .join('\n');
 
+        const uiListText = uiElements
+          .slice(0, 38)
+          .map((el, i) => `[${i + 1}] ${el.controlType} "${el.name}" (x=${el.x},y=${el.y},w=${el.w},h=${el.h})`)
+          .join('\n');
+
         const userPrompt = [
-          `Цель пользователя: ${params.goal}`,
-          historySummary.length > 0 ? `Уже сделано:\n${historySummary.slice(-5).join('\n')}` : '',
-          winListText ? `Открытые окна:\n${winListText}` : '',
-          `Шаг ${step}/${maxSteps}. Верни следующий JSON.`,
+          `Задача: ${params.goal}`,
+          historySummary.length > 0 ? `Сделано:\n${historySummary.slice(-4).join('\n')}` : '',
+          winListText ? `Окна:\n${winListText}` : '',
+          uiListText ? `UI-элементы активного окна (точные координаты 0..1000):\n${uiListText}` : '',
+          `Шаг ${step}/${maxSteps}. Верни JSON.`,
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -286,8 +371,8 @@ export class SkydiveEngine {
             provider: params.provider,
             model: params.model,
             messages: payloadMessages,
-            temperature: 0.15,
-            maxTokens: 700,
+            temperature: 0.1,
+            maxTokens: 550,
             stream: false,
             signal: this.abortCtrl?.signal,
           },
@@ -296,8 +381,7 @@ export class SkydiveEngine {
 
         if (!this.running || this.abortCtrl?.signal.aborted) break;
 
-        // ~650 tokens for 1280x720 JPEG + prompt tokens
-        const inTokens = 650 + estimateTokens(userPrompt) + 320;
+        const inTokens = 420 + estimateTokens(userPrompt) + 280;
         const outTokens = estimateTokens(completion.content);
         const stepCost = estimateCostUsd(completion.provider, completion.model, inTokens, outTokens);
         this.totalCostUsd += stepCost;
@@ -323,15 +407,22 @@ export class SkydiveEngine {
               kind: act.kind || 'box',
               x: act.x ?? 500,
               y: act.y ?? 500,
-              width: act.width,
-              height: act.height,
+              width: act.width ?? 140,
+              height: act.height ?? 46,
               label: act.label || plan.thought,
             });
-            actionLogs.push(`annotate(${act.x ?? 500},${act.y ?? 500})`);
+            actionLogs.push(`highlight(${act.x ?? 500},${act.y ?? 500})`);
             continue;
           }
 
           switch (act.type) {
+            case 'open_url': {
+              if (act.url) {
+                await shell.openExternal(act.url);
+                actionLogs.push(`open_url(${act.url.slice(0, 32)})`);
+              }
+              break;
+            }
             case 'move': {
               const nx = act.x ?? 500;
               const ny = act.y ?? 500;
@@ -356,7 +447,7 @@ export class SkydiveEngine {
               const { dipX, dipY } = this.controller.toPhysicalPixels(nx, ny);
               await this.overlay.moveCursor(dipX, dipY, true);
               await this.controller.doubleClick(nx, ny);
-              actionLogs.push(`double_click(${nx},${ny})`);
+              actionLogs.push(`dblclick(${nx},${ny})`);
               break;
             }
             case 'right_click': {
@@ -365,12 +456,12 @@ export class SkydiveEngine {
               const { dipX, dipY } = this.controller.toPhysicalPixels(nx, ny);
               await this.overlay.moveCursor(dipX, dipY, true);
               await this.controller.rightClick(nx, ny);
-              actionLogs.push(`right_click(${nx},${ny})`);
+              actionLogs.push(`rclick(${nx},${ny})`);
               break;
             }
             case 'drag': {
               await this.controller.drag(act.x ?? 500, act.y ?? 500, act.x2 ?? 500, act.y2 ?? 500);
-              actionLogs.push(`drag(${act.x},${act.y}->${act.x2},${act.y2})`);
+              actionLogs.push(`drag`);
               break;
             }
             case 'scroll': {
@@ -381,14 +472,14 @@ export class SkydiveEngine {
             case 'type': {
               if (act.text) {
                 await this.controller.typeText(act.text);
-                actionLogs.push(`type("${act.text.slice(0, 24)}")`);
+                actionLogs.push(`type("${act.text.slice(0, 22)}")`);
               }
               break;
             }
             case 'hotkey': {
               if (act.keys) {
                 await this.controller.hotkey(act.keys);
-                actionLogs.push(`hotkey(${act.keys})`);
+                actionLogs.push(`key(${act.keys})`);
               }
               break;
             }
@@ -407,12 +498,11 @@ export class SkydiveEngine {
               break;
             }
             case 'wait': {
-              await sleep(Math.min(3000, Math.max(100, act.ms ?? 400)));
-              actionLogs.push(`wait(${act.ms ?? 400}ms)`);
+              await sleep(Math.min(2000, Math.max(50, act.ms ?? 250)));
               break;
             }
           }
-          await sleep(45);
+          await sleep(18);
         }
 
         if (annotations.length > 0) {
@@ -436,12 +526,10 @@ export class SkydiveEngine {
         });
 
         if (plan.done) {
-          await this.overlay.setStatus(plan.thought || 'Готово!', params.mode);
           if (params.mode === 'guide') {
-            // Keep annotations visible for 6 seconds so user can see where to click
             setTimeout(() => {
               if (!this.running) this.overlay.hide();
-            }, 6000);
+            }, 8000);
           } else {
             this.overlay.hide();
           }
@@ -454,13 +542,13 @@ export class SkydiveEngine {
           this.emit({
             type: 'done',
             running: false,
-            message: plan.thought || 'Задача выполнена',
+            message: plan.thought || 'Готово',
             totalCostUsd: this.totalCostUsd,
           });
           return;
         }
 
-        await sleep(220);
+        await sleep(90);
       }
 
       if (this.running) {

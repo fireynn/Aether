@@ -209,6 +209,7 @@ export interface AppPreferences {
   skills: SkillDefinition[];
   plugins: PluginDefinition[];
   showCostBadges: boolean;
+  currency: 'RUB' | 'USD';
 }
 
 export const DEFAULT_SKILLS: SkillDefinition[] = [
@@ -414,6 +415,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   skills: DEFAULT_SKILLS,
   plugins: DEFAULT_PLUGINS,
   showCostBadges: true,
+  currency: 'RUB',
 };
 
 export const ACCOUNT_MODEL_PRESETS: Record<WebAccountService, string[]> = {

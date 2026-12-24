@@ -86,6 +86,8 @@ const api = {
     ipcRenderer.on('aether:accountsChanged', listener);
     return () => ipcRenderer.removeListener('aether:accountsChanged', listener);
   },
+  skydiveOpenWidget: () => ipcRenderer.invoke('aether:skydiveOpenWidget'),
+  skydiveCloseWidget: () => ipcRenderer.invoke('aether:skydiveCloseWidget'),
   skydiveStart: (params: unknown) => ipcRenderer.invoke('aether:skydiveStart', params),
   skydiveStop: () => ipcRenderer.invoke('aether:skydiveStop'),
   onSkydiveEvent: (handler: (ev: unknown) => void) => {

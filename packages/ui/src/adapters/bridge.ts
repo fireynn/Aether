@@ -94,6 +94,8 @@ export interface AetherBridge {
   onPhoneStatusChange(handler: (status: PhoneGatewayStatus) => void): () => void;
   onTerminalChunk(handler: (chunk: TerminalChunkEvent) => void): () => void;
   onAccountsChanged(handler: (accounts: WebAccountProfile[]) => void): () => void;
+  skydiveOpenWidget(): Promise<{ ok: boolean }>;
+  skydiveCloseWidget(): Promise<{ ok: boolean }>;
   skydiveStart(params: SkydiveStartPayload): Promise<{ ok: boolean; message: string }>;
   skydiveStop(): Promise<{ ok: boolean }>;
   onSkydiveEvent(handler: (ev: SkydiveEventPayload) => void): () => void;

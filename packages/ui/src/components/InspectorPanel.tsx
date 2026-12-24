@@ -3,8 +3,11 @@ import {
   Bot,
   Check,
   FileCode,
+  Globe,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Sparkles,
   Square,
   Terminal,
@@ -38,8 +41,8 @@ const TOOL_ITEMS: Array<{ id: string; label: string }> = [
 
 interface InspectorPanelProps {
   bridge: AetherBridge;
-  activeTab: 'inspector' | 'code' | 'terminal';
-  onTabChange: (t: 'inspector' | 'code' | 'terminal') => void;
+  activeTab: 'inspector' | 'code' | 'browser' | 'terminal';
+  onTabChange: (t: 'inspector' | 'code' | 'browser' | 'terminal') => void;
   agentMode: boolean;
   isStreaming: boolean;
   activeModelSummary: string;
@@ -91,7 +94,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [savedFlag, setSavedFlag] = useState(false);
+  const [browserUrlInput, setBrowserUrlInput] = useState('https://www.google.com');
+  const [browserCurrentUrl, setBrowserCurrentUrl] = useState('https://www.google.com');
   const termEndRef = useRef<HTMLDivElement>(null);
+  const webviewRef = useRef<HTMLElement | null>(null);
+
+  const navigateBrowser = (raw: string) => {
+    let target = raw.trim();
+    if (!target) return;
+    if (!/^https?:\/\//i.test(target)) {
+      target = target.includes('.') && !target.includes(' ')
+        ? `https://${target}`
+        : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
+    }
+    setBrowserUrlInput(target);
+    setBrowserCurrentUrl(target);
+  };
 
   useEffect(() => {
     const off = bridge.onTerminalChunk((chunk) => {
@@ -186,23 +204,86 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     <aside className="inspector-panel">
       <div className="inspector-header">
         <div className="inspector-tabs">
-          <button type="button" className={activeTab === 'inspector' ? 'active' : ''} onClick={() => onTabChange('inspector')}>
-            <Bot size={12} />
-            Инспектор
-          </button>
           <button type="button" className={activeTab === 'code' ? 'active' : ''} onClick={() => onTabChange('code')}>
             <FileCode size={12} />
-            Код
+            Файлы
+          </button>
+          <button type="button" className={activeTab === 'browser' ? 'active' : ''} onClick={() => onTabChange('browser')}>
+            <Globe size={12} />
+            Браузер
           </button>
           <button type="button" className={activeTab === 'terminal' ? 'active' : ''} onClick={() => onTabChange('terminal')}>
             <Terminal size={12} />
             Терминал
+          </button>
+          <button type="button" className={activeTab === 'inspector' ? 'active' : ''} onClick={() => onTabChange('inspector')}>
+            <Bot size={12} />
+            Агент
           </button>
         </div>
         <button type="button" className="btn-icon" style={{ width: 24, height: 24 }} onClick={onClose}>
           <X size={13} />
         </button>
       </div>
+
+      {activeTab === 'browser' && (
+        <div className="inspector-body" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+          <div className="mini-browser-bar">
+            <button
+              type="button"
+              className="btn-icon-sm"
+              title="Назад"
+              onClick={() => {
+                const wv = webviewRef.current as unknown as { goBack?: () => void } | null;
+                wv?.goBack?.();
+              }}
+            >
+              <RotateCcw size={12} />
+            </button>
+            <button
+              type="button"
+              className="btn-icon-sm"
+              title="Обновить"
+              onClick={() => {
+                const wv = webviewRef.current as unknown as { reload?: () => void } | null;
+                wv?.reload?.();
+              }}
+            >
+              <RefreshCw size={12} />
+            </button>
+            <input
+              className="mini-browser-input"
+              value={browserUrlInput}
+              onChange={(e) => setBrowserUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') navigateBrowser(browserUrlInput);
+              }}
+              placeholder="URL или поиск в Google..."
+            />
+          </div>
+          <div className="mini-browser-bookmarks">
+            {[
+              ['Google', 'https://www.google.com'],
+              ['YouTube', 'https://www.youtube.com'],
+              ['GitHub', 'https://github.com'],
+            ].map(([name, url]) => (
+              <button key={name} type="button" className="ext-skill-chip" onClick={() => navigateBrowser(url)}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <div style={{ flex: 1, minHeight: 0, background: '#09090b' }}>
+            {React.createElement('webview', {
+              ref: (el: HTMLElement | null) => {
+                webviewRef.current = el;
+              },
+              src: browserCurrentUrl,
+              partition: 'persist:aether_mini_browser',
+              style: { width: '100%', height: '100%', border: 'none' },
+            })}
+          </div>
+        </div>
+      )}
 
       {activeTab === 'inspector' && (
         <div className="inspector-body inspector-scroll">

@@ -57,6 +57,8 @@ export function createDesktopBridge(api: AetherDesktopAPI): AetherBridge {
     onPhoneStatusChange: (handler) => api.onPhoneStatusChange(handler),
     onTerminalChunk: (handler) => api.onTerminalChunk(handler),
     onAccountsChanged: (handler) => api.onAccountsChanged(handler),
+    skydiveOpenWidget: () => api.skydiveOpenWidget(),
+    skydiveCloseWidget: () => api.skydiveCloseWidget(),
     skydiveStart: (params) => api.skydiveStart(params),
     skydiveStop: () => api.skydiveStop(),
     onSkydiveEvent: (handler) => api.onSkydiveEvent(handler),

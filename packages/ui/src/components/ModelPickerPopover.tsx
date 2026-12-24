@@ -2,16 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Globe,
   Plus,
   RefreshCw,
   Search,
   Sparkles,
-  Zap,
 } from 'lucide-react';
 import {
   ACCOUNT_MODEL_PRESETS,
+  getModelPricing,
   type AIModelInfo,
+  type CurrencyCode,
   type GatewayConfigPayload,
   type ProviderId,
   type SelectableProvider,
@@ -21,6 +23,7 @@ import {
 interface ModelPickerPopoverProps {
   isDesktop: boolean;
   placement?: 'up' | 'down';
+  currency?: CurrencyCode;
   config: GatewayConfigPayload | null;
   webAccounts: WebAccountProfile[];
   modelsByProvider: Record<string, AIModelInfo[]>;
@@ -32,16 +35,20 @@ interface ModelPickerPopoverProps {
   onOpenSettings: (tab: 'accounts' | 'keys') => void;
 }
 
-function fmtCtx(ctx?: number | null): string {
-  if (!ctx) return '';
-  if (ctx >= 1_000_000) return `${(ctx / 1_000_000).toFixed(ctx % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (ctx >= 1_000) return `${Math.round(ctx / 1_000)}K`;
-  return String(ctx);
+interface AccordionGroup {
+  id: string;
+  label: string;
+  kind: 'account' | 'api';
+  providerKey: SelectableProvider;
+  apiId?: ProviderId;
+  signedIn: boolean;
+  items: Array<{ id: string; name: string; priceBadge: string; isFree: boolean }>;
 }
 
 export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   isDesktop,
-  placement = 'down',
+  placement = 'up',
+  currency = 'RUB',
   config,
   webAccounts,
   modelsByProvider,
@@ -54,8 +61,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'accounts' | 'api'>('all');
-  const [customModelInput, setCustomModelInput] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -76,349 +82,247 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
     };
   }, [open]);
 
-  // ONLY configured API providers! Zero unconfigured clutter.
-  const configuredProviders = useMemo<ProviderId[]>(() => {
-    if (!config) return [];
-    return config.providerOrder.filter((pid) => Boolean(config.providers[pid]?.configured));
-  }, [config]);
+  // Unified list of ALL connected sources (accounts + configured APIs) — zero separate tabs!
+  const groups = useMemo<AccordionGroup[]>(() => {
+    const out: AccordionGroup[] = [];
 
-  // Show signed-in accounts first (or all added accounts if user hasn't signed in yet so they can manage them)
-  const signedInAccounts = useMemo(
-    () => (isDesktop ? webAccounts.filter((a) => a.signedIn) : []),
-    [isDesktop, webAccounts]
-  );
-  const visibleAccounts = useMemo(() => {
-    if (!isDesktop) return [];
-    return signedInAccounts.length > 0 ? signedInAccounts : webAccounts;
-  }, [isDesktop, signedInAccounts, webAccounts]);
+    if (isDesktop) {
+      const signed = webAccounts.filter((a) => a.signedIn);
+      const list = signed.length > 0 ? signed : webAccounts;
+      for (const acc of list) {
+        const providerKey: SelectableProvider = `account:${acc.id}`;
+        const subModels =
+          acc.availableModels && acc.availableModels.length > 0
+            ? acc.availableModels
+            : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
+        const pricing = getModelPricing(providerKey, '', currency);
+        out.push({
+          id: providerKey,
+          label: acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, ''),
+          kind: 'account',
+          providerKey,
+          signedIn: Boolean(acc.signedIn),
+          items: subModels.map((sub) => ({
+            id: sub.toLowerCase().startsWith('auto') ? '' : sub,
+            name: sub,
+            priceBadge: pricing.badge,
+            isFree: true,
+          })),
+        });
+      }
+    }
+
+    if (config) {
+      for (const pid of config.providerOrder) {
+        const info = config.providers[pid];
+        if (!info?.configured) continue;
+        const models = modelsByProvider[pid] || info.models || [];
+        out.push({
+          id: pid,
+          label: info.name,
+          kind: 'api',
+          providerKey: pid,
+          apiId: pid,
+          signedIn: true,
+          items: models.slice(0, 20).map((m) => {
+            const p = getModelPricing(pid, m.id, currency);
+            return {
+              id: m.id,
+              name: m.name,
+              priceBadge: p.badge,
+              isFree: p.isFree,
+            };
+          }),
+        });
+      }
+    }
+
+    return out;
+  }, [isDesktop, webAccounts, config, modelsByProvider, currency]);
 
   const currentTriggerLabel = useMemo(() => {
     if (provider === 'auto') {
-      return { prefix: 'AUTO', name: 'Авто-выбор (доступные API)', signed: true };
+      return { prefix: 'Auto', name: 'Доступные API' };
     }
     if (provider.startsWith('account:')) {
       const id = provider.slice('account:'.length);
       const acc = webAccounts.find((a) => a.id === id);
+      const base = acc?.service === 'gemini' ? 'Google' : acc?.label.replace(/\s*\(.*\)$/, '') || 'Аккаунт';
       const subModel = model && !model.toLowerCase().startsWith('auto') ? model : 'Auto';
-      return {
-        prefix: acc?.label.replace(/\s*\(Аккаунт.*\)$/i, '') || 'Аккаунт',
-        name: subModel,
-        signed: Boolean(acc?.signedIn),
-      };
+      return { prefix: base, name: subModel };
     }
     const info = config?.providers[provider as ProviderId];
     if (!info?.configured) {
-      return { prefix: 'НЕТ МОДЕЛИ', name: 'Подключите аккаунт или API', signed: false };
+      return { prefix: 'Модель', name: 'Подключить' };
     }
     const list = modelsByProvider[provider] || info.models || [];
     const found = list.find((m) => m.id === model);
     return {
       prefix: info.name,
       name: found?.name || model || info.defaultModel,
-      signed: true,
     };
   }, [provider, model, webAccounts, config, modelsByProvider]);
 
+  const isGroupExpanded = (g: AccordionGroup, idx: number): boolean => {
+    if (query.trim()) return true;
+    if (expandedGroups[g.id] !== undefined) return expandedGroups[g.id];
+    if (provider === g.providerKey) return true;
+    return idx === 0;
+  };
+
+  const toggleGroup = (id: string, currentlyOpen: boolean) => {
+    setExpandedGroups((prev) => ({ ...prev, [id]: !currentlyOpen }));
+  };
+
   const q = query.trim().toLowerCase();
-  const hasAnythingReady = signedInAccounts.length > 0 || configuredProviders.length > 0;
 
   return (
     <div className="picker-wrap" ref={wrapRef}>
       <button
         type="button"
-        className={`picker-trigger ${open ? 'open' : ''}`}
+        className={`picker-trigger compact ${open ? 'open' : ''}`}
         onClick={() => setOpen((v) => !v)}
-        title="Выбрать доступную модель из ваших аккаунтов или API"
+        title="Выбрать модель (все подключённые аккаунты и API)"
       >
-        <span className={`status-dot ${currentTriggerLabel.signed ? 'green' : ''}`} style={{ width: 6, height: 6 }} />
         <span className="picker-trigger-tag">{currentTriggerLabel.prefix}</span>
         <span className="picker-trigger-sep">·</span>
         <span className="picker-trigger-name">{currentTriggerLabel.name}</span>
-        <ChevronDown size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+        <ChevronDown size={12} />
       </button>
 
       {open && (
-        <div className={`picker-popover ${placement === 'down' ? 'place-down' : 'place-up'}`}>
+        <div className={`picker-popover ${placement === 'up' ? 'place-up' : 'place-down'}`}>
           <div className="picker-search">
             <Search size={13} />
             <input
               autoFocus
-              placeholder="Найти доступную модель..."
+              placeholder="Найти модель..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
 
-          <div className="picker-tabs">
-            <button type="button" className={activeTab === 'all' ? 'active' : ''} onClick={() => setActiveTab('all')}>
-              Все доступные
-            </button>
-            {isDesktop && (
-              <button
-                type="button"
-                className={activeTab === 'accounts' ? 'active' : ''}
-                onClick={() => setActiveTab('accounts')}
-              >
-                Аккаунты ({signedInAccounts.length})
-              </button>
-            )}
-            <button type="button" className={activeTab === 'api' ? 'active' : ''} onClick={() => setActiveTab('api')}>
-              API ({configuredProviders.length})
-            </button>
-          </div>
-
           <div className="picker-list">
-            {!hasAnythingReady && (
+            {groups.length === 0 ? (
               <div className="picker-empty-callout">
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Нет подключённых моделей
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  Войдите в свой аккаунт Google / ChatGPT / Claude или добавьте API-ключ — здесь появятся только ваши доступные модели.
-                </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                  {isDesktop && (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      style={{ flex: 1, fontSize: 11.5, padding: '6px 8px' }}
-                      onClick={() => {
-                        setOpen(false);
-                        onOpenSettings('accounts');
-                      }}
-                    >
-                      Войти в аккаунт
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    style={{ flex: 1, fontSize: 11.5, padding: '6px 8px' }}
-                    onClick={() => {
-                      setOpen(false);
-                      onOpenSettings('keys');
-                    }}
-                  >
-                    Добавить API
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Auto mode ONLY when 2+ API providers are actually configured */}
-            {configuredProviders.length >= 2 &&
-              (activeTab === 'all' || activeTab === 'api') &&
-              (!q || 'авто auto'.includes(q)) && (
+                <strong style={{ fontSize: 12 }}>Нет подключённых моделей</strong>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  Войдите в Google / ChatGPT или добавьте API-ключ.
+                </span>
                 <button
                   type="button"
-                  className={`picker-item ${provider === 'auto' ? 'selected' : ''}`}
+                  className="btn-primary btn-sm"
                   onClick={() => {
-                    onSelect('auto', '');
                     setOpen(false);
+                    onOpenSettings(isDesktop ? 'accounts' : 'keys');
                   }}
                 >
-                  <div className="picker-item-left">
-                    <Zap size={13} />
-                    <div>
-                      <div className="picker-item-title">Авто-выбор среди ваших API</div>
-                      <div className="picker-item-sub">Умный переход при лимите 429 ({configuredProviders.length} активных)</div>
-                    </div>
-                  </div>
-                  {provider === 'auto' && <Check size={13} />}
+                  <Plus size={12} /> Подключить
                 </button>
-              )}
+              </div>
+            ) : (
+              groups.map((g, idx) => {
+                const matchedItems = q
+                  ? g.items.filter(
+                      (it) =>
+                        it.name.toLowerCase().includes(q) ||
+                        it.id.toLowerCase().includes(q) ||
+                        g.label.toLowerCase().includes(q)
+                    )
+                  : g.items;
 
-            {/* Authenticated / Connected Subscription Accounts + Sub-models */}
-            {isDesktop && (activeTab === 'all' || activeTab === 'accounts') && visibleAccounts.length > 0 && (
-              <>
-                <div className="picker-group-head">
-                  <span>Аккаунты (подписки)</span>
-                  <button
-                    type="button"
-                    className="picker-link-btn"
-                    onClick={() => {
-                      setOpen(false);
-                      onOpenSettings('accounts');
-                    }}
-                  >
-                    <Plus size={11} />
-                    Управление
-                  </button>
-                </div>
+                if (q && matchedItems.length === 0) return null;
 
-                {visibleAccounts.map((acc) => {
-                  const selVal: SelectableProvider = `account:${acc.id}`;
-                  const subModels =
-                    acc.availableModels && acc.availableModels.length > 0
-                      ? acc.availableModels
-                      : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
-
-                  const filteredModels = subModels.filter(
-                    (m) =>
-                      !q ||
-                      m.toLowerCase().includes(q) ||
-                      acc.label.toLowerCase().includes(q) ||
-                      acc.service.includes(q)
-                  );
-                  if (q && filteredModels.length === 0) return null;
-
-                  return (
-                    <div key={acc.id} className="picker-account-block">
-                      <div className="picker-account-head">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <Globe size={12} color={acc.signedIn ? 'var(--green)' : 'var(--text-muted)'} />
-                          <strong>{acc.label}</strong>
-                        </span>
-                        <span className={`mini-chip ${acc.signedIn ? 'green' : ''}`}>
-                          {acc.signedIn ? 'В сети' : 'Нужен вход'}
-                        </span>
-                      </div>
-
-                      {filteredModels.map((subModel) => {
-                        const normalized = subModel.toLowerCase().startsWith('auto') ? '' : subModel;
-                        const isSel = provider === selVal && (model || '') === normalized;
-                        return (
-                          <button
-                            key={`${acc.id}:${subModel}`}
-                            type="button"
-                            className={`picker-item sub ${isSel ? 'selected' : ''}`}
-                            onClick={() => {
-                              onSelect(selVal, normalized);
-                              setOpen(false);
-                            }}
-                          >
-                            <div className="picker-item-left">
-                              <Sparkles size={12} color={isSel ? 'var(--text-primary)' : 'var(--text-muted)'} />
-                              <div className="picker-item-title">{subModel}</div>
-                            </div>
-                            {isSel && <Check size={13} />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </>
-            )}
-
-            {/* ONLY Configured API Providers */}
-            {(activeTab === 'all' || activeTab === 'api') &&
-              configuredProviders.map((pid) => {
-                const info = config?.providers[pid];
-                if (!info) return null;
-                const rawList = modelsByProvider[pid] || info.models || [];
-                const filtered = rawList.filter(
-                  (m) =>
-                    !q ||
-                    m.id.toLowerCase().includes(q) ||
-                    m.name.toLowerCase().includes(q) ||
-                    info.name.toLowerCase().includes(q)
-                );
-                if (q && filtered.length === 0) return null;
-
+                const expanded = isGroupExpanded(g, idx);
                 return (
-                  <div key={pid}>
-                    <div className="picker-group-head">
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <span className="status-dot green" style={{ width: 6, height: 6 }} />
-                        {info.name}
-                        {info.keyCount > 1 ? ` (${info.keyCount} кл.)` : ''}
-                      </span>
+                  <div key={g.id} className="accordion-group">
+                    <div className="accordion-header-row">
                       <button
                         type="button"
-                        className="picker-link-btn"
-                        disabled={loadingModels}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRefreshProvider(pid);
-                        }}
+                        className="accordion-toggle-btn"
+                        onClick={() => toggleGroup(g.id, expanded)}
                       >
-                        <RefreshCw size={10} />
-                        Обновить
+                        {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        {g.kind === 'account' ? (
+                          <Globe size={11} color={g.signedIn ? 'var(--green)' : 'var(--text-muted)'} />
+                        ) : (
+                          <Sparkles size={11} color="var(--green)" />
+                        )}
+                        <span className="accordion-label">{g.label}</span>
+                        <span className="accordion-count">{matchedItems.length}</span>
                       </button>
-                    </div>
-                    {filtered.slice(0, 14).map((m) => {
-                      const isSel = provider === pid && model === m.id;
-                      const ctx = fmtCtx(m.contextLength);
-                      return (
+
+                      {g.kind === 'api' && g.apiId && (
                         <button
-                          key={`${pid}:${m.id}`}
                           type="button"
-                          className={`picker-item ${isSel ? 'selected' : ''}`}
-                          onClick={() => {
-                            onSelect(pid, m.id);
-                            setOpen(false);
+                          className="picker-link-btn"
+                          title="Обновить список моделей"
+                          disabled={loadingModels}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRefreshProvider(g.apiId!);
                           }}
                         >
-                          <div className="picker-item-left">
-                            <Sparkles size={12} color={isSel ? 'var(--text-primary)' : 'var(--text-muted)'} />
-                            <div style={{ minWidth: 0 }}>
-                              <div className="picker-item-title">{m.name}</div>
-                              <div className="picker-item-sub">{m.id}</div>
-                            </div>
-                          </div>
-                          <div className="picker-item-right">
-                            {m.supportsVision && <span className="mini-chip">Vision</span>}
-                            {ctx && <span className="mini-chip">{ctx}</span>}
-                            {isSel && <Check size={13} />}
-                          </div>
+                          <RefreshCw size={10} />
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
+
+                    {expanded && (
+                      <div className="accordion-body">
+                        {matchedItems.map((it) => {
+                          const isSelected = provider === g.providerKey && (model || '') === it.id;
+                          return (
+                            <button
+                              key={`${g.id}_${it.id || it.name}`}
+                              type="button"
+                              className={`picker-item sub ${isSelected ? 'selected' : ''}`}
+                              onClick={() => {
+                                onSelect(g.providerKey, it.id);
+                                setOpen(false);
+                              }}
+                            >
+                              <div className="picker-item-left">
+                                <span className="picker-item-title">{it.name}</span>
+                              </div>
+                              <div className="picker-item-right">
+                                <span className={`mini-chip mono ${it.isFree ? 'green' : ''}`}>
+                                  {it.priceBadge}
+                                </span>
+                                {isSelected && <Check size={12} color="var(--green)" />}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
-              })}
+              })
+            )}
           </div>
 
-          <div className="picker-custom-row">
-            {provider !== 'auto' ? (
-              <>
-                <input
-                  placeholder={
-                    provider.startsWith('account:')
-                      ? 'Ввести название модели в аккаунте (напр. Harbon 4)...'
-                      : 'Или ввести ID модели вручную...'
-                  }
-                  value={customModelInput}
-                  onChange={(e) => setCustomModelInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && customModelInput.trim()) {
-                      onSelect(provider, customModelInput.trim());
-                      setCustomModelInput('');
-                      setOpen(false);
-                    }
-                  }}
-                  style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
-                />
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  style={{ padding: '4px 8px', fontSize: 11 }}
-                  disabled={!customModelInput.trim()}
-                  onClick={() => {
-                    if (!customModelInput.trim()) return;
-                    onSelect(provider, customModelInput.trim());
-                    setCustomModelInput('');
-                    setOpen(false);
-                  }}
-                >
-                  Выбрать
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ width: '100%', padding: '5px 8px', fontSize: 11.5 }}
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings(isDesktop ? 'accounts' : 'keys');
-                }}
-              >
-                <Plus size={12} />
-                Подключить новый аккаунт или API
-              </button>
-            )}
+          <div className="picker-custom-row" style={{ justifyContent: 'space-between' }}>
+            <button
+              type="button"
+              className="picker-link-btn"
+              onClick={() => {
+                setOpen(false);
+                onOpenSettings('accounts');
+              }}
+            >
+              <Plus size={11} /> Аккаунт
+            </button>
+            <button
+              type="button"
+              className="picker-link-btn"
+              onClick={() => {
+                setOpen(false);
+                onOpenSettings('keys');
+              }}
+            >
+              <Plus size={11} /> API-ключ
+            </button>
           </div>
         </div>
       )}

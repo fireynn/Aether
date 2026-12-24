@@ -618,6 +618,12 @@ export function createWebBridge(): AetherBridge {
     onAccountsChanged() {
       return () => {};
     },
+    async skydiveOpenWidget() {
+      return { ok: false };
+    },
+    async skydiveCloseWidget() {
+      return { ok: true };
+    },
     async skydiveStart() {
       return { ok: false, message: 'Skydive доступен только в Aether Desktop (Windows).' };
     },
