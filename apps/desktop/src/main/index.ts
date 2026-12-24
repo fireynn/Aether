@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { exec, spawn, type ChildProcess } from 'node:child_process';
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, session, shell } from 'electron';
 import {
   DEFAULT_APP_PREFERENCES,
   fetchProviderModels,
@@ -299,7 +299,7 @@ function registerIpc(): void {
         // fallback
       }
     }
-    return fetchProviderModels(provider, vault);
+    return fetchProviderModels(provider, vault, net.fetch as unknown as typeof fetch);
   });
 
   ipcMain.handle('aether:listConversations', (_, search?: string) => db.listConversations(search));

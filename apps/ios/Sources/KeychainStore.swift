@@ -95,12 +95,7 @@ enum AetherProvider: String, CaseIterable {
     }
 
     var supportsLiveModelsFetch: Bool {
-        switch self {
-        case .openrouter, .groq, .mistral, .cloudcompute, .cerebras, .sambanova, .nvidia, .custom:
-            return true
-        case .github, .gemini, .huggingface:
-            return false
-        }
+        true
     }
 }
 

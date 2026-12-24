@@ -97,7 +97,7 @@ export const PROVIDERS: Record<ProviderId, ProviderDefinition> = {
     signupURL: 'https://github.com/settings/personal-access-tokens',
     defaultBaseURL: 'https://models.github.ai/inference',
     defaultModel: 'openai/gpt-4o',
-    supportsLiveModels: false,
+    supportsLiveModels: true,
     secretName: 'GITHUB_MODELS_TOKEN',
     fallbackModels: [
       { id: 'openai/gpt-4o', name: 'OpenAI GPT-4o (Vision, Free GitHub)', supportsVision: true, supportsTools: true, contextLength: 128_000 },
@@ -117,7 +117,7 @@ export const PROVIDERS: Record<ProviderId, ProviderDefinition> = {
     signupURL: 'https://aistudio.google.com/apikey',
     defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
     defaultModel: 'gemini-3.8-flash',
-    supportsLiveModels: false,
+    supportsLiveModels: true,
     secretName: 'GEMINI_API_KEY',
     fallbackModels: [
       { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Vision + Reasoning)', supportsVision: true, supportsTools: true, contextLength: 1_048_576 },
@@ -163,7 +163,7 @@ export const PROVIDERS: Record<ProviderId, ProviderDefinition> = {
     signupURL: 'https://huggingface.co/settings/tokens',
     defaultBaseURL: 'https://router.huggingface.co/v1',
     defaultModel: 'Qwen/Qwen2.5-VL-72B-Instruct:fastest',
-    supportsLiveModels: false,
+    supportsLiveModels: true,
     secretName: 'HF_TOKEN',
     fallbackModels: [
       { id: 'Qwen/Qwen2.5-VL-72B-Instruct:fastest', name: 'Qwen 2.5 VL 72B (Vision)', supportsVision: true, supportsTools: false, contextLength: 128_000 },

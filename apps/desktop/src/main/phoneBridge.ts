@@ -149,7 +149,7 @@ export class PhoneBridge {
         proxyBypassRules: `${this.state.host},localhost,127.0.0.1`,
       });
     } else {
-      await ses.setProxy({ mode: 'direct' });
+      await ses.setProxy({ mode: 'system' });
     }
   }
 

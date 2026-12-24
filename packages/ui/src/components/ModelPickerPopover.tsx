@@ -122,7 +122,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
           providerKey: pid,
           apiId: pid,
           signedIn: true,
-          items: models.slice(0, 20).map((m) => {
+          items: models.map((m) => {
             const p = getModelPricing(pid, m.id, currency);
             return {
               id: m.id,

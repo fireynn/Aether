@@ -100,7 +100,13 @@ function chatEndpointFor(provider: ProviderId, customBaseURL: string): string | 
   return base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
 }
 
-function modelsEndpointFor(provider: ProviderId, customBaseURL: string): string | null {
+function modelsEndpointFor(provider: ProviderId, customBaseURL: string, apiKey?: string): string | null {
+  if (provider === 'github') {
+    return 'https://models.github.ai/catalog/models';
+  }
+  if (provider === 'gemini' && apiKey) {
+    return `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=200`;
+  }
   const base = normalizeBaseUrl(provider === 'custom' ? customBaseURL : PROVIDERS[provider].defaultBaseURL);
   if (!base) return null;
   if (base.endsWith('/chat/completions')) {
@@ -125,14 +131,14 @@ export async function fetchProviderModels(
     return { source: 'fallback', models: fallback, warning: `Ключ ${def.name} не задан — показан базовый список.` };
   }
 
-  const url = modelsEndpointFor(provider, creds.getCustomBaseURL());
+  const url = modelsEndpointFor(provider, creds.getCustomBaseURL(), keys[0]);
   if (!url) {
     return { source: 'fallback', models: fallback, warning: 'Укажите Custom Base URL в настройках.' };
   }
 
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (keys[0]) headers['Authorization'] = `Bearer ${keys[0]}`;
+    if (keys[0] && provider !== 'gemini') headers['Authorization'] = `Bearer ${keys[0]}`;
     if (provider === 'openrouter') {
       headers['HTTP-Referer'] = 'https://aether.local';
       headers['X-Title'] = 'Aether';
@@ -142,8 +148,15 @@ export async function fetchProviderModels(
     if (!res.ok) {
       return { source: 'fallback', models: fallback, warning: `HTTP ${res.status} при загрузке моделей.` };
     }
-    const json = (await res.json()) as { data?: Array<Record<string, unknown>> };
-    const items = Array.isArray(json.data) ? json.data : [];
+    const rawJson = (await res.json()) as unknown;
+    let items: Array<Record<string, unknown>> = [];
+    if (Array.isArray(rawJson)) {
+      items = rawJson as Array<Record<string, unknown>>;
+    } else if (rawJson && typeof rawJson === 'object') {
+      const obj = rawJson as { data?: unknown; models?: unknown };
+      if (Array.isArray(obj.data)) items = obj.data as Array<Record<string, unknown>>;
+      else if (Array.isArray(obj.models)) items = obj.models as Array<Record<string, unknown>>;
+    }
 
     if (provider === 'openrouter') {
       const seen = new Set<string>(['openrouter/free']);
@@ -151,9 +164,11 @@ export async function fetchProviderModels(
         { id: 'openrouter/free', name: 'Auto Free Router (Vision + Text)', supportsVision: true, supportsTools: true, contextLength: null },
       ];
       const freeModels: AIModelInfo[] = [];
+      const paidModels: AIModelInfo[] = [];
       for (const item of items) {
         const id = typeof item.id === 'string' ? item.id : '';
         if (!id || seen.has(id)) continue;
+        seen.add(id);
         const pricing = item.pricing as { prompt?: string; completion?: string } | undefined;
         const isFree =
           id.endsWith(':free') ||
@@ -161,8 +176,6 @@ export async function fetchProviderModels(
             pricing?.completion !== undefined &&
             Number(pricing.prompt) === 0 &&
             Number(pricing.completion) === 0);
-        if (!isFree) continue;
-        seen.add(id);
         const arch = item.architecture as { modality?: string; input_modalities?: string[] } | undefined;
         const mods = (arch?.input_modalities ?? []).map((m) => String(m).toLowerCase());
         const low = id.toLowerCase();
@@ -171,30 +184,62 @@ export async function fetchProviderModels(
           String(arch?.modality ?? '').toLowerCase().includes('image') ||
           low.includes('-vl') ||
           low.includes('vision') ||
-          low.includes('omni');
-        freeModels.push({
+          low.includes('omni') ||
+          low.includes('gemini') ||
+          low.includes('claude-3') ||
+          low.includes('claude-4') ||
+          low.includes('gpt-4o') ||
+          low.includes('gpt-4.1');
+        const entry: AIModelInfo = {
           id,
           name: typeof item.name === 'string' && item.name ? item.name : id,
           supportsVision: isVision,
           supportsTools: true,
           contextLength: typeof item.context_length === 'number' ? item.context_length : null,
-        });
+        };
+        if (isFree) freeModels.push(entry);
+        else paidModels.push(entry);
       }
       freeModels.sort((a, b) => Number(b.supportsVision) - Number(a.supportsVision) || a.name.localeCompare(b.name));
-      list.push(...freeModels);
+      paidModels.sort((a, b) => Number(b.supportsVision) - Number(a.supportsVision) || a.name.localeCompare(b.name));
+      list.push(...freeModels, ...paidModels);
       return list.length > 1 ? { source: 'live', models: list } : { source: 'fallback', models: fallback };
     }
 
-    const excluded = ['whisper', 'tts', 'playai', 'orpheus', 'guard', 'safeguard', 'moderation', 'embed', 'rerank', 'ocr', 'voxtral', 'audio', 'transcribe'];
+    const excluded = [
+      'whisper',
+      'tts',
+      'playai',
+      'orpheus',
+      'guard',
+      'safeguard',
+      'moderation',
+      'embed',
+      'rerank',
+      'ocr',
+      'voxtral',
+      'transcribe',
+      'imagen',
+      'veo-',
+      'lyria',
+      'aqa',
+    ];
     const fallbackById = new Map(fallback.map((m) => [m.id, m]));
     const seen = new Set<string>();
     const parsed: AIModelInfo[] = [];
 
     for (const item of items) {
-      const id = typeof item.id === 'string' ? item.id : '';
+      let id = typeof item.id === 'string' && item.id ? item.id : typeof item.name === 'string' ? item.name : '';
+      if (provider === 'gemini' && id.startsWith('models/')) {
+        id = id.slice('models/'.length);
+      }
       if (!id || seen.has(id)) continue;
       if (item.active === false) continue;
       if (provider === 'mistral' && item.deprecation) continue;
+      if (provider === 'gemini') {
+        const methods = item.supportedGenerationMethods;
+        if (Array.isArray(methods) && !methods.includes('generateContent')) continue;
+      }
       const caps = item.capabilities as { completion_chat?: boolean; vision?: boolean } | undefined;
       if (caps?.completion_chat === false) continue;
       const low = id.toLowerCase();
@@ -202,6 +247,10 @@ export async function fetchProviderModels(
 
       seen.add(id);
       const known = fallbackById.get(id);
+      const rawDisplayName =
+        (typeof item.displayName === 'string' && item.displayName) ||
+        (typeof item.name === 'string' && item.name && !item.name.startsWith('models/') ? item.name : '') ||
+        id;
       const isVision =
         typeof caps?.vision === 'boolean'
           ? caps.vision
@@ -216,19 +265,24 @@ export async function fetchProviderModels(
               low.includes('pixtral') ||
               low.includes('gpt-4o') ||
               low.includes('gpt-4.1') ||
+              low.includes('gpt-5') ||
               low.includes('claude-') ||
               low.includes('gemini'));
 
       const ctx =
-        typeof item.context_window === 'number'
-          ? item.context_window
-          : typeof item.max_context_length === 'number'
-            ? item.max_context_length
-            : known?.contextLength ?? null;
+        typeof item.context_length === 'number'
+          ? item.context_length
+          : typeof item.context_window === 'number'
+            ? item.context_window
+            : typeof item.max_context_length === 'number'
+              ? item.max_context_length
+              : typeof item.inputTokenLimit === 'number'
+                ? item.inputTokenLimit
+                : known?.contextLength ?? null;
 
       parsed.push({
         id,
-        name: known?.name ?? (typeof item.name === 'string' && item.name ? item.name : id),
+        name: known?.name ?? rawDisplayName,
         supportsVision: isVision,
         supportsTools: known?.supportsTools ?? true,
         contextLength: ctx,

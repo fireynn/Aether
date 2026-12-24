@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, nativeImage, session } from 'electron';
+import { BrowserWindow, clipboard, nativeImage, net, session } from 'electron';
 import {
   ACCOUNT_MODEL_PRESETS,
   type ChatMessageRecord,
@@ -135,9 +135,38 @@ export class AccountSessionManager {
   private configuredPartitions = new Set<string>();
   private lastConversationByAccount = new Map<string, string>();
   private discoveredModelsCache = new Map<string, string[]>();
+  private gstaticMirrorNeeded: boolean | null = null;
+  private gstaticLastProbeAt = 0;
   private onAccountsChanged?: () => void;
 
   constructor(private readonly phoneBridge: PhoneBridge) {}
+
+  private async probeGstaticMirrorNeeded(): Promise<boolean> {
+    const now = Date.now();
+    if (this.gstaticMirrorNeeded !== null && now - this.gstaticLastProbeAt < 60_000) {
+      return this.gstaticMirrorNeeded;
+    }
+    const checkUrl = async (url: string): Promise<boolean> => {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2500);
+        const res = await net.fetch(url, { method: 'GET', signal: ctrl.signal });
+        clearTimeout(t);
+        return res.status >= 200 && res.status < 500;
+      } catch {
+        return false;
+      }
+    };
+    const wwwOk = await checkUrl('https://www.gstatic.com/generate_204');
+    if (wwwOk) {
+      this.gstaticMirrorNeeded = false;
+    } else {
+      const sslOk = await checkUrl('https://ssl.gstatic.com/generate_204');
+      this.gstaticMirrorNeeded = sslOk;
+    }
+    this.gstaticLastProbeAt = Date.now();
+    return this.gstaticMirrorNeeded;
+  }
 
   private configureSessionForGoogleAuth(partition: string): void {
     if (this.configuredPartitions.has(partition)) return;
@@ -146,6 +175,44 @@ export class AccountSessionManager {
     // Keep JS navigator.userAgent and HTTP User-Agent 100% identical (native Chromium engine version, no Electron token)
     const nativeCleanUA = cleanNativeElectronUA(ses.getUserAgent());
     ses.setUserAgent(nativeCleanUA);
+
+    // If www.gstatic.com is blocked/unreachable on the user's network (e.g. TLS reset/FakeIP timeout),
+    // mirror static Google Sign-In/Gemini JS & CSS to ssl.gstatic.com so Google's "Next" button loads cleanly.
+    ses.webRequest.onBeforeRequest({ urls: ['https://www.gstatic.com/*'] }, (details, callback) => {
+      if (this.gstaticMirrorNeeded) {
+        callback({
+          redirectURL: details.url.replace('https://www.gstatic.com/', 'https://ssl.gstatic.com/'),
+        });
+        return;
+      }
+      callback({});
+    });
+
+    ses.webRequest.onErrorOccurred({ urls: ['https://www.gstatic.com/*'] }, () => {
+      this.gstaticMirrorNeeded = true;
+      this.gstaticLastProbeAt = Date.now();
+    });
+
+    // When mirroring www.gstatic.com -> ssl.gstatic.com, ensure Google's CSP allows ssl.gstatic.com everywhere
+    ses.webRequest.onHeadersReceived({ urls: ['https://*.google.com/*'] }, (details, callback) => {
+      if (!this.gstaticMirrorNeeded || !details.responseHeaders) {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
+      const nextHeaders: Record<string, string[]> = {};
+      for (const [k, vals] of Object.entries(details.responseHeaders)) {
+        if (k.toLowerCase() === 'content-security-policy' && Array.isArray(vals)) {
+          nextHeaders[k] = vals.map((v) =>
+            v.includes('www.gstatic.com') && !v.includes('ssl.gstatic.com')
+              ? v.replace(/https:\/\/www\.gstatic\.com/g, 'https://www.gstatic.com https://ssl.gstatic.com')
+              : v
+          );
+        } else {
+          nextHeaders[k] = vals;
+        }
+      }
+      callback({ responseHeaders: nextHeaders });
+    });
   }
 
   setOnAccountsChanged(cb: () => void): void {
@@ -281,6 +348,7 @@ export class AccountSessionManager {
     show: boolean,
     initialUrl?: string
   ): Promise<BrowserWindow> {
+    await this.probeGstaticMirrorNeeded();
     this.configureSessionForGoogleAuth(profile.partition);
     const phoneEnabled = this.phoneBridge.getStatus().enabled;
     await this.phoneBridge.applyPartitionProxy(profile.partition, phoneEnabled && profile.usePhoneProxy);

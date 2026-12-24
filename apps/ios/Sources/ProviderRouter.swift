@@ -203,17 +203,25 @@ final class ProviderRouter {
         }
 
         let base = normalizedBaseURL(for: provider)
-        let urlStr = base.hasSuffix("/chat/completions")
-            ? String(base.dropLast("/chat/completions".count)) + "/models"
-            : base + "/models"
-        guard !base.isEmpty, let url = URL(string: urlStr) else {
+        let urlStr: String
+        if provider == .github {
+            urlStr = "https://models.github.ai/catalog/models"
+        } else if provider == .gemini, let first = keys.first {
+            let encoded = first.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? first
+            urlStr = "https://generativelanguage.googleapis.com/v1beta/models?key=\(encoded)&pageSize=200"
+        } else {
+            urlStr = base.hasSuffix("/chat/completions")
+                ? String(base.dropLast("/chat/completions".count)) + "/models"
+                : base + "/models"
+        }
+        guard !urlStr.isEmpty, let url = URL(string: urlStr) else {
             return ModelsFetchResult(provider: provider.rawValue, source: "fallback", models: fallback, warning: "Некорректный URL.")
         }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let first = keys.first { req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization") }
+        if let first = keys.first, provider != .gemini { req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization") }
         if provider == .openrouter {
             req.setValue("https://aether.local", forHTTPHeaderField: "HTTP-Referer")
             req.setValue("Aether", forHTTPHeaderField: "X-Title")
@@ -465,44 +473,62 @@ final class ProviderRouter {
     }
 
     private func parseModelsData(_ data: Data, provider: AetherProvider, fallback: [AetherModelInfo]) -> [AetherModelInfo] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = root["data"] as? [[String: Any]] else {
-            return []
+        var items: [[String: Any]] = []
+        if let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            items = arr
+        } else if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let d = root["data"] as? [[String: Any]] {
+                items = d
+            } else if let m = root["models"] as? [[String: Any]] {
+                items = m
+            }
         }
+        guard !items.isEmpty else { return [] }
 
         if provider == .openrouter {
             var list = [AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil)]
             var seen: Set<String> = ["openrouter/free"]
             var free: [AetherModelInfo] = []
+            var paid: [AetherModelInfo] = []
             for item in items {
                 guard let id = item["id"] as? String, !seen.contains(id) else { continue }
+                seen.insert(id)
                 let pricing = item["pricing"] as? [String: Any]
                 let isZero = (pricing?["prompt"] as? String).flatMap(Double.init) == 0 &&
                     (pricing?["completion"] as? String).flatMap(Double.init) == 0
-                guard id.hasSuffix(":free") || isZero else { continue }
-                seen.insert(id)
+                let isFree = id.hasSuffix(":free") || isZero
 
                 let arch = item["architecture"] as? [String: Any]
                 let mods = (arch?["input_modalities"] as? [String])?.map { $0.lowercased() } ?? []
                 let low = id.lowercased()
-                let isVision = mods.contains("image") || low.contains("-vl") || low.contains("vision") || low.contains("omni")
+                let isVision = mods.contains("image") || low.contains("-vl") || low.contains("vision") || low.contains("omni") || low.contains("gemini") || low.contains("claude-") || low.contains("gpt-4o") || low.contains("gpt-4.1")
                 let name = (item["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
-                free.append(AetherModelInfo(id: id, name: name, supportsVision: isVision, contextLength: item["context_length"] as? Int))
+                let entry = AetherModelInfo(id: id, name: name, supportsVision: isVision, contextLength: item["context_length"] as? Int)
+                if isFree { free.append(entry) } else { paid.append(entry) }
             }
             free.sort { ($0.supportsVision != $1.supportsVision) ? $0.supportsVision : ($0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending) }
+            paid.sort { ($0.supportsVision != $1.supportsVision) ? $0.supportsVision : ($0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending) }
             list.append(contentsOf: free)
+            list.append(contentsOf: paid)
             return list
         }
 
-        let skip = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "moderation", "embed", "rerank", "ocr", "voxtral", "audio"]
+        let skip = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "moderation", "embed", "rerank", "ocr", "voxtral", "transcribe", "imagen", "veo-", "lyria", "aqa"]
         let fbMap = Dictionary(uniqueKeysWithValues: fallback.map { ($0.id, $0) })
         var seen = Set<String>()
         var out: [AetherModelInfo] = []
 
         for item in items {
-            guard let id = item["id"] as? String, !seen.contains(id) else { continue }
+            var id = (item["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (item["name"] as? String) ?? ""
+            if provider == .gemini && id.hasPrefix("models/") {
+                id = String(id.dropFirst("models/".count))
+            }
+            guard !id.isEmpty, !seen.contains(id) else { continue }
             if (item["active"] as? Bool) == false { continue }
             if provider == .mistral && item["deprecation"] is String { continue }
+            if provider == .gemini, let methods = item["supportedGenerationMethods"] as? [String], !methods.contains("generateContent") {
+                continue
+            }
             let caps = item["capabilities"] as? [String: Any]
             if (caps?["completion_chat"] as? Bool) == false { continue }
             let low = id.lowercased()
@@ -510,10 +536,13 @@ final class ProviderRouter {
             seen.insert(id)
 
             let known = fbMap[id]
+            let displayName = (item["displayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? ((item["name"] as? String).flatMap { !$0.isEmpty && !$0.hasPrefix("models/") ? $0 : nil })
+                ?? id
             let isVision = (caps?["vision"] as? Bool) ?? known?.supportsVision ??
-                (low.contains("vision") || low.contains("llama-4") || low.contains("qwen3.8") || low.contains("gemma-4") || low.contains("-vl") || low.contains("pixtral") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("claude-") || low.contains("gemini"))
-            let ctx = (item["context_window"] as? Int) ?? (item["max_context_length"] as? Int) ?? known?.contextLength
-            out.append(AetherModelInfo(id: id, name: known?.name ?? (item["name"] as? String ?? id), supportsVision: isVision, contextLength: ctx))
+                (low.contains("vision") || low.contains("llama-4") || low.contains("qwen3.8") || low.contains("gemma-4") || low.contains("-vl") || low.contains("pixtral") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("gpt-5") || low.contains("claude-") || low.contains("gemini"))
+            let ctx = (item["context_length"] as? Int) ?? (item["context_window"] as? Int) ?? (item["max_context_length"] as? Int) ?? (item["inputTokenLimit"] as? Int) ?? known?.contextLength
+            out.append(AetherModelInfo(id: id, name: known?.name ?? displayName, supportsVision: isVision, contextLength: ctx))
         }
 
         return out.sorted { lhs, rhs in

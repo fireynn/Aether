@@ -11,7 +11,6 @@ import {
   Sparkles,
   Terminal,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -129,18 +128,38 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('accounts');
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  const hydrateConfig = useCallback((cfg: GatewayConfigPayload) => {
-    setConfig(cfg);
-    setModelsByProvider((prev) => {
-      const next = { ...prev };
-      for (const pid of cfg.providerOrder) {
-        if (!next[pid] || next[pid].length === 0) {
-          next[pid] = cfg.providers[pid]?.models ?? [];
+  const hydrateConfig = useCallback(
+    (cfg: GatewayConfigPayload) => {
+      setConfig(cfg);
+      setModelsByProvider((prev) => {
+        const next = { ...prev };
+        for (const pid of cfg.providerOrder) {
+          if (!next[pid] || next[pid].length === 0) {
+            next[pid] = cfg.providers[pid]?.models ?? [];
+          }
         }
+        return next;
+      });
+
+      // Automatically fetch full live model catalogs for EVERY configured API provider
+      const configuredPids = cfg.providerOrder.filter((pid) => Boolean(cfg.providers[pid]?.configured));
+      if (configuredPids.length > 0) {
+        void Promise.allSettled(
+          configuredPids.map(async (pid) => {
+            try {
+              const res = await bridge.fetchModels(pid);
+              if (res.models && res.models.length > 0) {
+                setModelsByProvider((prev) => ({ ...prev, [pid]: res.models }));
+              }
+            } catch {
+              // keep fallback models if provider /models endpoint fails
+            }
+          })
+        );
       }
-      return next;
-    });
-  }, []);
+    },
+    [bridge]
+  );
 
   const loadWorkspaceTree = useCallback(
     async (root: string) => {
@@ -950,15 +969,6 @@ export const App: React.FC = () => {
         <div className="titlebar-right">
           {bridge.isDesktop && (
             <>
-              <button
-                type="button"
-                className="titlebar-skydive-btn"
-                onClick={() => void bridge.skydiveOpenWidget()}
-                title="Открыть Skydive поверх экрана"
-              >
-                <Zap size={12} />
-                <span>Skydive</span>
-              </button>
               <button
                 type="button"
                 className={`titlebar-icon-btn ${inspectorOpen && inspectorTab === 'code' ? 'active' : ''}`}

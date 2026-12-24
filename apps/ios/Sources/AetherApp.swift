@@ -136,6 +136,7 @@ struct AetherRootView: View {
             Task {
                 await accountEngine.refreshSignInStatuses()
                 chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
+                chatStore.refreshAllModels(router: gateway.router)
             }
         }
         .onDisappear {
@@ -143,6 +144,7 @@ struct AetherRootView: View {
         }
         .onChange(of: gateway.keysRevision) { _ in
             chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
+            chatStore.refreshAllModels(router: gateway.router)
         }
         .onChange(of: accountEngine.signedInServices) { _ in
             chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
@@ -1735,7 +1737,7 @@ struct MobileModelPickerSheet: View {
                             }
                             if !models.isEmpty {
                                 Section {
-                                    ForEach(models.prefix(25), id: \.id) { m in
+                                    ForEach(models, id: \.id) { m in
                                         let isSel = conv?.provider == provider.rawValue && conv?.model == m.id
                                         let isFav = chatStore.isFavorite(provider: provider.rawValue, model: m.id)
                                         HStack(spacing: 10) {
