@@ -162,6 +162,10 @@ export interface AetherDesktopAPI {
   revealLocalFile(filePath: string): Promise<{ ok: boolean }>;
   saveLocalFileAs(sourcePath: string, defaultName: string): Promise<{ ok: boolean; path?: string }>;
   exportHtmlToPdf(html: string, suggestedName?: string): Promise<{ ok: boolean; name: string; path: string; sizeBytes: number }>;
+  shellStart(cwd?: string): Promise<{ ok: boolean }>;
+  shellWrite(input: string): Promise<{ ok: boolean }>;
+  shellRestart(cwd?: string): Promise<{ ok: boolean }>;
+  onShellOutput(handler: (chunk: string) => void): () => void;
   skydiveStart(params: SkydiveStartPayload): Promise<{ ok: boolean; message: string }>;
   skydiveStop(): Promise<{ ok: boolean }>;
   onSkydiveEvent(handler: (ev: SkydiveEventPayload) => void): () => void;

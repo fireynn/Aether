@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { BrowserWindow, screen } from 'electron';
 import type { SkydiveEvent } from './skydiveEngine';
@@ -452,7 +454,10 @@ export class SkydiveWidgetWindow {
       this.win = null;
     });
 
-    await this.win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(WIDGET_HTML)}`);
+    // Load via file:// (secure context in Electron) so navigator.mediaDevices.getUserMedia works!
+    const htmlPath = path.join(os.tmpdir(), 'aether_skydive_widget.html');
+    fs.writeFileSync(htmlPath, WIDGET_HTML, 'utf8');
+    await this.win.loadFile(htmlPath);
   }
 
   sendEvent(ev: SkydiveEvent): void {

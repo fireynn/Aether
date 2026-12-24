@@ -5,10 +5,11 @@ import {
   Globe,
   Lock,
   PanelLeft,
-  PanelRight,
+  Plus,
   Search,
   Settings,
   Sparkles,
+  Terminal,
   X,
   Zap,
 } from 'lucide-react';
@@ -39,7 +40,7 @@ import type {
   PhoneGatewayStatus,
   WorkspaceTreeNode,
 } from './desktopTypes.js';
-import { Sidebar, type SidebarMode } from './components/Sidebar.js';
+import { Sidebar } from './components/Sidebar.js';
 import { MessageBubble } from './components/MessageBubble.js';
 import { Composer } from './components/Composer.js';
 import { SettingsModal, type SettingsTabId } from './components/SettingsModal.js';
@@ -67,7 +68,13 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 860 : true
   );
-  const [sidebarMode, setSidebarMode] = useState<SidebarMode>('chats');
+  const [costOffsetUsd, setCostOffsetUsd] = useState<number>(() => {
+    try {
+      return Number(localStorage.getItem('aether_cost_offset_usd') || 0) || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
   const [inspectorTab, setInspectorTab] = useState<'inspector' | 'code' | 'browser' | 'terminal'>('code');
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -751,6 +758,17 @@ export const App: React.FC = () => {
     (preferences.plugins || []).filter((p) => p.enabled).length +
     (preferences.skills || []).filter((s) => s.enabled).length;
 
+  const displayedCostUsd = Math.max(0, chatUsage.costUsd - costOffsetUsd);
+
+  const handleResetCost = () => {
+    setCostOffsetUsd(chatUsage.costUsd);
+    try {
+      localStorage.setItem('aether_cost_offset_usd', String(chatUsage.costUsd));
+    } catch {
+      // ignore
+    }
+  };
+
   const currency = preferences.currency || 'RUB';
   const activeModelPricing = useMemo(
     () => getModelPricing(provider, model, currency),
@@ -880,78 +898,123 @@ export const App: React.FC = () => {
         bridge.isDesktop ? 'desktop-shell' : 'web-shell'
       }`}
     >
-      {/* Clean Frameless Monochrome Titlebar (ChatGPT + Antigravity style) */}
+      {/* Clean Frameless Monochrome Titlebar (Codex / Antigravity style) */}
       <header className="ide-titlebar">
         <div className="titlebar-left">
           <button
             type="button"
             className={`titlebar-icon-btn ${sidebarOpen ? 'active' : ''}`}
             onClick={() => setSidebarOpen((v) => !v)}
-            title="Скрыть / показать панель (Ctrl+B)"
+            title="Скрыть / показать чаты (Ctrl+B)"
           >
             <PanelLeft size={15} />
           </button>
 
           <div className="titlebar-brand">
-            <AetherGlyph size={18} />
+            <AetherGlyph size={17} />
             <span className="titlebar-brand-name">Aether</span>
           </div>
 
-          {bridge.isDesktop && (
-            <button
-              type="button"
-              className="titlebar-pill-btn"
-              onClick={() => void handlePickWorkspace()}
-              title={workspacePath || 'Выбрать рабочую папку проекта'}
-            >
-              <FolderOpen size={12} />
-              <span>{workspaceShort || 'Открыть папку'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="titlebar-pill-btn"
+            onClick={() => void handleNewChat()}
+            title="Новый чат (Ctrl+N)"
+          >
+            <Plus size={12} />
+            <span>Новый чат</span>
+          </button>
+
+          <button
+            type="button"
+            className="titlebar-pill-btn"
+            onClick={() => setPaletteOpen(true)}
+            title="Поиск чатов и команд (Ctrl+K)"
+          >
+            <Search size={12} />
+            <span>Поиск чатов</span>
+          </button>
         </div>
 
         <button
           type="button"
           className="titlebar-cmd-bar"
           onClick={() => setPaletteOpen(true)}
-          title="Поиск и команды (Ctrl+K)"
+          title="Быстрый поиск (Ctrl+K)"
         >
-          <Search size={12} />
           <span className="titlebar-cmd-text">
-            {activeConversation ? activeConversation.title : 'Поиск чатов, моделей, скиллов...'}
+            {activeConversation ? activeConversation.title : 'Новый диалог'}
           </span>
-          <span className="kbd-chip">Ctrl+K</span>
         </button>
 
         <div className="titlebar-right">
           {bridge.isDesktop && (
-            <button
-              type="button"
-              className="titlebar-skydive-btn"
-              onClick={() => void bridge.skydiveOpenWidget()}
-              title="Открыть плавающий виджет Skydive поверх всех окон (голос + управление экраном)"
-            >
-              <Zap size={12} />
-              <span>Skydive</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="titlebar-skydive-btn"
+                onClick={() => void bridge.skydiveOpenWidget()}
+                title="Открыть Skydive поверх экрана"
+              >
+                <Zap size={12} />
+                <span>Skydive</span>
+              </button>
+              <button
+                type="button"
+                className={`titlebar-icon-btn ${inspectorOpen && inspectorTab === 'code' ? 'active' : ''}`}
+                onClick={() => {
+                  if (inspectorOpen && inspectorTab === 'code') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('code');
+                    setInspectorOpen(true);
+                  }
+                }}
+                title="Проводник файлов"
+              >
+                <FolderOpen size={14} />
+              </button>
+              <button
+                type="button"
+                className={`titlebar-icon-btn ${inspectorOpen && inspectorTab === 'browser' ? 'active' : ''}`}
+                onClick={() => {
+                  if (inspectorOpen && inspectorTab === 'browser') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('browser');
+                    setInspectorOpen(true);
+                  }
+                }}
+                title="Встроенный мини-браузер"
+              >
+                <Globe size={14} />
+              </button>
+              <button
+                type="button"
+                className={`titlebar-icon-btn ${inspectorOpen && inspectorTab === 'terminal' ? 'active' : ''}`}
+                onClick={() => {
+                  if (inspectorOpen && inspectorTab === 'terminal') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('terminal');
+                    setInspectorOpen(true);
+                  }
+                }}
+                title="Терминал (CMD)"
+              >
+                <Terminal size={14} />
+              </button>
+            </>
           )}
           {preferences.showCostBadges && chatUsage.totalTokens > 0 && (
             <span
               className="titlebar-cost-pill mono"
-              title={`Токенов в чате: ~${chatUsage.totalTokens}`}
+              title="Нажмите чтобы сбросить счётчик расходов"
+              style={{ cursor: 'pointer' }}
+              onClick={handleResetCost}
             >
-              ~{formatTokenCount(chatUsage.totalTokens)} · {activeModelPricing.isSubscription ? 'Подписка' : formatMoney(chatUsage.costUsd, currency)}
+              ~{formatTokenCount(chatUsage.totalTokens)} · {activeModelPricing.isSubscription ? 'Подписка' : formatMoney(displayedCostUsd, currency)}
             </span>
-          )}
-          {bridge.isDesktop && (
-            <button
-              type="button"
-              className={`titlebar-icon-btn ${inspectorOpen ? 'active' : ''}`}
-              onClick={() => setInspectorOpen((v) => !v)}
-              title="Файлы, мини-браузер и терминал (Ctrl+J)"
-            >
-              <PanelRight size={15} />
-            </button>
           )}
           <button
             type="button"
@@ -960,21 +1023,18 @@ export const App: React.FC = () => {
               setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
               setSettingsOpen(true);
             }}
-            title="Настройки"
+            title="Настройки и Аккаунты"
           >
             <Settings size={15} />
           </button>
         </div>
       </header>
 
-      {/* Main Clean 2-Column (+ optional Inspector) Workspace */}
+      {/* Main Clean 2-Column (+ optional Explorer/Browser/CMD) Workspace */}
       <div className="ide-workbench">
         <Sidebar
           open={sidebarOpen}
           isDesktop={bridge.isDesktop}
-          mode={bridge.isDesktop ? sidebarMode : 'chats'}
-          onModeChange={setSidebarMode}
-          config={config}
           conversations={conversations}
           activeConversationId={activeConversationId}
           searchQuery={searchQuery}
@@ -985,29 +1045,13 @@ export const App: React.FC = () => {
           onSetChatFolder={(id, folder) => void handleSetChatFolder(id, folder)}
           onTogglePinChat={(id, pinned) => void handleTogglePinChat(id, pinned)}
           onDeleteChat={(id) => void handleDeleteChat(id)}
-          workspacePath={workspacePath}
-          workspaceTree={workspaceTree}
-          activeFilePath={openFilePath}
-          onPickWorkspace={() => void handlePickWorkspace()}
-          onRefreshWorkspace={() => void loadWorkspaceTree(workspacePath)}
-          onOpenFile={(rel) => void handleOpenFile(rel)}
-          onAttachFile={handleAttachFile}
           webAccounts={webAccounts}
-          mcpServers={mcpServers}
-          activeProvider={provider}
-          onSelectProviderAndModel={handleSelectProviderAndModel}
-          onOpenAccountWindow={(accId) => {
-            void bridge.openAccountWindow(accId).then(async () => {
-              const refreshed = await bridge.listWebAccounts();
-              setWebAccounts(refreshed);
-            });
-          }}
           onOpenCatalog={() => setCatalogOpen(true)}
           onOpenArena={() => setArenaOpen(true)}
           onOpenPlugins={() => setPluginsOpen(true)}
-          onOpenSkydive={bridge.isDesktop ? () => void bridge.skydiveOpenWidget() : undefined}
           activeExtensionsCount={activeExtensionsCount}
-          todayCostLabel={activeModelPricing.isSubscription ? 'Подписка' : `~${formatMoney(chatUsage.costUsd, currency)}`}
+          todayCostLabel={activeModelPricing.isSubscription ? 'Подписка' : `~${formatMoney(displayedCostUsd, currency)}`}
+          onResetCost={handleResetCost}
           phoneStatus={phoneStatus}
           onOpenSettings={(tab = 'accounts') => {
             setSettingsTab(tab);
@@ -1219,10 +1263,9 @@ export const App: React.FC = () => {
             onOpenFilesSidebar={() => {
               if (!workspacePath) {
                 void handlePickWorkspace();
-              } else {
-                setSidebarMode('files');
-                setSidebarOpen(true);
               }
+              setInspectorTab('code');
+              setInspectorOpen(true);
             }}
             onOpenPlugins={() => setPluginsOpen(true)}
             onOpenSettings={() => {
@@ -1256,6 +1299,10 @@ export const App: React.FC = () => {
             messageCount={messages.length}
             estimatedTokens={estimatedTokens}
             workspacePath={workspacePath}
+            workspaceTree={workspaceTree}
+            onPickWorkspace={() => void handlePickWorkspace()}
+            onRefreshWorkspace={() => void loadWorkspaceTree(workspacePath)}
+            onOpenFile={(rel) => void handleOpenFile(rel)}
             openFilePath={openFilePath}
             openFileContent={openFileContent}
             openFileDirty={openFileDirty}
@@ -1265,10 +1312,6 @@ export const App: React.FC = () => {
             }}
             onSaveFile={handleSaveOpenFile}
             onAttachFileToChat={handleAttachFile}
-            onAskAiToFix={(cmd, out) => {
-              const promptText = `Команда \`${cmd}\` завершилась с ошибкой. Объясни причину и исправь:\n\n\`\`\`\n${out.slice(0, 6000)}\n\`\`\``;
-              void handleSend(promptText, []);
-            }}
             toolCalls={allToolCalls}
             onClose={() => setInspectorOpen(false)}
           />

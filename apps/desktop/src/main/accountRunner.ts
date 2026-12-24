@@ -103,17 +103,18 @@ const SERVICE_META: Record<
   },
 };
 
-const FIREFOX_AUTH_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0';
-
 function cleanNativeElectronUA(raw: string): string {
-  return raw.replace(/Electron\/[^\s]+\s?/g, '').replace(/Aether\/[^\s]+\s?/g, '');
+  return raw
+    .replace(/Electron\/[^\s]+\s?/g, '')
+    .replace(/Aether\/[^\s]+\s?/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function getDirectLoginUrl(profile: WebAccountProfile): string {
   switch (profile.service) {
     case 'gemini':
-      return 'https://accounts.google.com/ServiceLogin?hl=ru&passive=true&continue=https%3A%2F%2Fgemini.google.com%2Fapp';
+      return 'https://accounts.google.com/ServiceLogin?hl=ru&continue=https%3A%2F%2Fgemini.google.com%2Fapp';
     case 'chatgpt':
       return 'https://chatgpt.com/auth/login';
     case 'claude':
@@ -142,25 +143,9 @@ export class AccountSessionManager {
     if (this.configuredPartitions.has(partition)) return;
     this.configuredPartitions.add(partition);
     const ses = session.fromPartition(partition);
+    // Keep JS navigator.userAgent and HTTP User-Agent 100% identical (native Chromium engine version, no Electron token)
     const nativeCleanUA = cleanNativeElectronUA(ses.getUserAgent());
     ses.setUserAgent(nativeCleanUA);
-
-    ses.webRequest.onBeforeSendHeaders((details, callback) => {
-      const headers = { ...details.requestHeaders };
-      const isGoogleAuth = /^https:\/\/accounts\.google\./i.test(details.url);
-      if (isGoogleAuth) {
-        // Firefox UA avoids Chromium Sec-Ch-Ua / BotGuard mismatch that blocks Google's "Next" button in Electron
-        headers['User-Agent'] = FIREFOX_AUTH_UA;
-        for (const k of Object.keys(headers)) {
-          if (k.toLowerCase().startsWith('sec-ch-ua')) {
-            delete headers[k];
-          }
-        }
-      } else {
-        headers['User-Agent'] = nativeCleanUA;
-      }
-      callback({ requestHeaders: headers });
-    });
   }
 
   setOnAccountsChanged(cb: () => void): void {
@@ -320,14 +305,15 @@ export class AccountSessionManager {
         partition: profile.partition,
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
       },
     });
 
-    win.webContents.setUserAgent(cleanNativeElectronUA(win.webContents.getUserAgent()));
+    const cleanUa = cleanNativeElectronUA(win.webContents.getUserAgent());
+    win.webContents.setUserAgent(cleanUa);
 
     // Allow OAuth popups (e.g. "Continue with Google" in ChatGPT/Claude/Perplexity) inside the same partition
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (!url || url === 'about:blank') return { action: 'deny' };
+    win.webContents.setWindowOpenHandler(() => {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -339,6 +325,7 @@ export class AccountSessionManager {
             partition: profile.partition,
             contextIsolation: true,
             nodeIntegration: false,
+            sandbox: true,
           },
         },
       };

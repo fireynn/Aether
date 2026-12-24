@@ -1,42 +1,28 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Check,
   Edit2,
   Folder,
-  FolderOpen,
-  Globe,
   Layers,
   Pin,
   Plus,
-  RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   Smartphone,
   Sparkles,
   Trash2,
-  Zap,
 } from 'lucide-react';
-import {
-  ACCOUNT_MODEL_PRESETS,
-  type ConversationRecord,
-  type GatewayConfigPayload,
-  type ProviderId,
-  type SelectableProvider,
-  type WebAccountProfile,
-} from '@aether/ai-core';
-import type { McpServerStatus, PhoneGatewayStatus, WorkspaceTreeNode } from '../desktopTypes.js';
+import type { ConversationRecord, WebAccountProfile } from '@aether/ai-core';
+import type { PhoneGatewayStatus } from '../desktopTypes.js';
 import type { SettingsTabId } from './SettingsModal.js';
-import { WorkspaceTree } from './WorkspaceTree.js';
 
-export type SidebarMode = 'chats' | 'providers' | 'files';
+export type SidebarMode = 'chats';
 
 interface SidebarProps {
   open: boolean;
   isDesktop: boolean;
-  mode: SidebarMode;
-  onModeChange: (m: SidebarMode) => void;
-  config: GatewayConfigPayload | null;
   conversations: ConversationRecord[];
   activeConversationId: string | null;
   searchQuery: string;
@@ -47,24 +33,13 @@ interface SidebarProps {
   onSetChatFolder: (id: string, folder: string) => void;
   onTogglePinChat: (id: string, pinned: boolean) => void;
   onDeleteChat: (id: string) => void;
-  workspacePath: string;
-  workspaceTree: WorkspaceTreeNode[];
-  activeFilePath: string | null;
-  onPickWorkspace: () => void;
-  onRefreshWorkspace: () => void;
-  onOpenFile: (relativePath: string) => void;
-  onAttachFile: (relativePath: string) => void;
   webAccounts: WebAccountProfile[];
-  mcpServers: McpServerStatus[];
-  activeProvider: SelectableProvider;
-  onSelectProviderAndModel: (provider: SelectableProvider, model: string) => void;
-  onOpenAccountWindow: (accountId: string) => void;
   onOpenCatalog: () => void;
   onOpenArena: () => void;
   onOpenPlugins: () => void;
-  onOpenSkydive?: () => void;
   activeExtensionsCount: number;
   todayCostLabel: string;
+  onResetCost: () => void;
   phoneStatus: PhoneGatewayStatus;
   onOpenSettings: (tab?: SettingsTabId) => void;
 }
@@ -74,7 +49,7 @@ function formatConvTag(conv: ConversationRecord, webAccounts: WebAccountProfile[
   if (conv.provider.startsWith('account:')) {
     const id = conv.provider.slice('account:'.length);
     const acc = webAccounts.find((a) => a.id === id);
-    const base = acc?.label.replace(/\s*\(Аккаунт.*\)$/i, '') || 'Аккаунт';
+    const base = acc?.service === 'gemini' ? 'Google' : acc?.label.replace(/\s*\(.*\)$/, '') || 'Аккаунт';
     return conv.model ? `${base} · ${conv.model}` : base;
   }
   if (conv.model) {
@@ -87,9 +62,6 @@ function formatConvTag(conv: ConversationRecord, webAccounts: WebAccountProfile[
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
   isDesktop,
-  mode,
-  onModeChange,
-  config,
   conversations,
   activeConversationId,
   searchQuery,
@@ -100,33 +72,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSetChatFolder,
   onTogglePinChat,
   onDeleteChat,
-  workspacePath,
-  workspaceTree,
-  activeFilePath,
-  onPickWorkspace,
-  onRefreshWorkspace,
-  onOpenFile,
-  onAttachFile,
   webAccounts,
-  mcpServers,
-  activeProvider,
-  onSelectProviderAndModel,
-  onOpenAccountWindow,
   onOpenCatalog,
   onOpenArena,
   onOpenPlugins,
-  onOpenSkydive,
   activeExtensionsCount,
   todayCostLabel,
+  onResetCost,
   phoneStatus,
   onOpenSettings,
 }) => {
   const [activeFolder, setActiveFolder] = useState<string>('ALL');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [folderEditId, setFolderEditId] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState('');
-  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const folders = useMemo(() => {
     const set = new Set<string>();
@@ -143,10 +105,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const pinnedConvs = visibleConvs.filter((c) => c.pinned);
   const regularConvs = visibleConvs.filter((c) => !c.pinned);
-  const workspaceName = workspacePath ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath : '';
-  const configuredApis: ProviderId[] = (config?.providerOrder || []).filter(
-    (pid) => Boolean(config?.providers[pid]?.configured)
-  );
 
   const commitRename = (id: string) => {
     const clean = renameDraft.trim();
@@ -217,7 +175,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   setRenameDraft(conv.title);
                 }}
               >
-                {conv.agentMode && <Bot size={11} className="conv-agent-icon" />}
                 <span className="conv-title" title={conv.title}>
                   {conv.title}
                 </span>
@@ -247,7 +204,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               className="conv-action-btn"
-              title="Назначить папку / проект"
+              title="Папка"
               onClick={(e) => {
                 e.stopPropagation();
                 setFolderEditId(conv.id);
@@ -286,280 +243,106 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className={`aether-sidebar ${open ? 'open' : 'collapsed'}`}>
-      {isDesktop && (
-        <div className="sidebar-mode-tabs">
-          <button type="button" className={mode === 'chats' ? 'active' : ''} onClick={() => onModeChange('chats')}>
-            Чаты
+      <div className="aether-sidebar-actions">
+        <div className="sidebar-nav-list">
+          <button
+            type="button"
+            className="sidebar-nav-item"
+            onClick={() => onNewChat(activeFolder === 'ALL' ? '' : activeFolder)}
+          >
+            <Plus size={14} />
+            <span>Новый чат</span>
+            <span className="kbd-chip">Ctrl+N</span>
           </button>
-          <button type="button" className={mode === 'providers' ? 'active' : ''} onClick={() => onModeChange('providers')}>
-            Аккаунты
+          <button
+            type="button"
+            className="sidebar-nav-item"
+            onClick={() => {
+              setSearchOpen((v) => !v);
+              setTimeout(() => searchInputRef.current?.focus(), 40);
+            }}
+          >
+            <Search size={14} />
+            <span>Поиск чатов</span>
           </button>
-          <button type="button" className={mode === 'files' ? 'active' : ''} onClick={() => onModeChange('files')}>
-            Файлы
+          <button type="button" className="sidebar-nav-item" onClick={onOpenPlugins}>
+            <Layers size={14} />
+            <span>Плагины и скиллы</span>
+            {activeExtensionsCount > 0 && <span className="mini-chip green">{activeExtensionsCount}</span>}
+          </button>
+          <button type="button" className="sidebar-nav-item" onClick={onOpenCatalog}>
+            <Sparkles size={14} />
+            <span>Все модели</span>
+          </button>
+          <button type="button" className="sidebar-nav-item" onClick={onOpenArena}>
+            <Bot size={14} />
+            <span>Арена</span>
           </button>
         </div>
-      )}
 
-      {mode === 'chats' && (
-        <>
-          <div className="aether-sidebar-actions">
+        {(searchOpen || searchQuery) && (
+          <div className="search-wrap" style={{ marginTop: 4 }}>
+            <Search size={13} />
+            <input
+              ref={searchInputRef}
+              className="search-input"
+              placeholder="Найти чат..."
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+            />
+          </div>
+        )}
+
+        {folders.length > 0 && (
+          <div className="folder-filter-bar">
             <button
               type="button"
-              className="btn-new-chat"
-              onClick={() => onNewChat(activeFolder === 'ALL' ? '' : activeFolder)}
+              className={`folder-pill ${activeFolder === 'ALL' ? 'active' : ''}`}
+              onClick={() => setActiveFolder('ALL')}
             >
-              <Plus size={14} />
-              <span>Новый чат</span>
-              <span className="kbd-chip">Ctrl+N</span>
+              Все
             </button>
-
-            <div className="search-wrap">
-              <Search size={13} />
-              <input
-                className="search-input"
-                placeholder="Поиск чатов..."
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-              />
-            </div>
-
-            {folders.length > 0 && (
-              <div className="folder-filter-bar">
-                <button
-                  type="button"
-                  className={`folder-pill ${activeFolder === 'ALL' ? 'active' : ''}`}
-                  onClick={() => setActiveFolder('ALL')}
-                >
-                  Все
-                </button>
-                {folders.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`folder-pill ${activeFolder === f ? 'active' : ''}`}
-                    onClick={() => setActiveFolder(f)}
-                  >
-                    <Folder size={10} />
-                    {f}
-                  </button>
-                ))}
-              </div>
-            )}
+            {folders.map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`folder-pill ${activeFolder === f ? 'active' : ''}`}
+                onClick={() => setActiveFolder(f)}
+              >
+                <Folder size={10} />
+                {f}
+              </button>
+            ))}
           </div>
+        )}
+      </div>
 
-          <div className="sidebar-scroll">
-            {visibleConvs.length === 0 ? (
-              <div className="sidebar-empty">
-                Начните новый диалог или нажмите <code>Ctrl+K</code>
-              </div>
-            ) : (
-              <>
-                {pinnedConvs.length > 0 && (
-                  <div className="sidebar-group">
-                    <div className="sidebar-section-label">
-                      <span>Закреплённые</span>
-                      <span>{pinnedConvs.length}</span>
-                    </div>
-                    {pinnedConvs.map(renderConvItem)}
-                  </div>
-                )}
-                <div className="sidebar-group">
-                  <div className="sidebar-section-label">
-                    <span>{pinnedConvs.length > 0 ? 'Недавние' : 'История'}</span>
-                    <span>{regularConvs.length}</span>
-                  </div>
-                  {regularConvs.map(renderConvItem)}
+      <div className="sidebar-scroll">
+        {visibleConvs.length === 0 ? (
+          <div className="sidebar-empty">
+            Нет чатов — нажмите <strong>Новый чат</strong>
+          </div>
+        ) : (
+          <>
+            {pinnedConvs.length > 0 && (
+              <div className="sidebar-group">
+                <div className="sidebar-section-label">
+                  <span>Закреплённые</span>
+                  <span>{pinnedConvs.length}</span>
                 </div>
-              </>
-            )}
-          </div>
-        </>
-      )}
-
-      {mode === 'providers' && isDesktop && (
-        <div className="sidebar-scroll" style={{ padding: '10px 10px 12px', gap: 12 }}>
-          <button type="button" className="btn-primary" style={{ width: '100%' }} onClick={onOpenCatalog}>
-            <Sparkles size={12} />
-            Открыть каталог «Все модели»
-          </button>
-
-          <div>
-            <div className="sidebar-section-label">
-              <span>АККАУНТЫ (ПОДПИСКИ)</span>
-              <button
-                type="button"
-                className="btn-icon-sm"
-                title="Добавить аккаунт"
-                onClick={() => onOpenSettings('accounts')}
-              >
-                <Plus size={12} />
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-              {webAccounts.map((acc) => {
-                const isCurrent = activeProvider === `account:${acc.id}`;
-                const presets = (acc.availableModels || ACCOUNT_MODEL_PRESETS[acc.service] || []).slice(1, 4);
-                return (
-                  <div
-                    key={acc.id}
-                    className={`provider-card-mini ${isCurrent ? 'active' : ''}`}
-                    onClick={() => onSelectProviderAndModel(`account:${acc.id}`, '')}
-                  >
-                    <div className="provider-card-top">
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                        <span className={`status-dot ${acc.signedIn ? 'green' : ''}`} />
-                        <strong className="provider-card-title">{acc.label}</strong>
-                      </span>
-                      <button
-                        type="button"
-                        className="mini-chip"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenAccountWindow(acc.id);
-                        }}
-                      >
-                        {acc.signedIn ? 'Окно' : 'Войти'}
-                      </button>
-                    </div>
-                    {presets.length > 0 && (
-                      <div className="provider-card-models">{presets.join(' · ')}</div>
-                    )}
-                    <div className="provider-card-foot">
-                      <Globe size={10} />
-                      <span>{acc.signedIn ? 'Сессия подтверждена' : 'Не выполнен вход'}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <div className="sidebar-section-label">
-              <span>ПОДКЛЮЧЁННЫЕ API</span>
-              <button
-                type="button"
-                className="btn-icon-sm"
-                title="Добавить API-провайдер"
-                onClick={() => onOpenSettings('keys')}
-              >
-                <Plus size={12} />
-              </button>
-            </div>
-            {configuredApis.length === 0 ? (
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ width: '100%', marginTop: 6, fontSize: 11.5 }}
-                onClick={() => onOpenSettings('keys')}
-              >
-                <Plus size={12} />
-                Добавить API-ключ / Ollama
-              </button>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
-                {configuredApis.map((pid) => {
-                  const info = config?.providers[pid];
-                  if (!info) return null;
-                  const isCurrent = activeProvider === pid;
-                  return (
-                    <button
-                      key={pid}
-                      type="button"
-                      className={`provider-api-row ${isCurrent ? 'active' : ''}`}
-                      onClick={() => onSelectProviderAndModel(pid, info.defaultModel)}
-                    >
-                      <span className="status-dot green" style={{ width: 6, height: 6 }} />
-                      <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {info.name}
-                      </span>
-                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                        {info.maskedKey || 'local'}
-                      </span>
-                    </button>
-                  );
-                })}
+                {pinnedConvs.map(renderConvItem)}
               </div>
             )}
-          </div>
-
-          <div>
-            <div className="sidebar-section-label">
-              <span>MCP-СЕРВЕРЫ ({mcpServers.filter((s) => s.connected).length})</span>
-              <button
-                type="button"
-                className="btn-icon-sm"
-                title="Настроить MCP"
-                onClick={() => onOpenSettings('mcp')}
-              >
-                <Settings size={11} />
-              </button>
+            <div className="sidebar-group">
+              <div className="sidebar-section-label">
+                <span>Чаты</span>
+                <span>{regularConvs.length}</span>
+              </div>
+              {regularConvs.map(renderConvItem)}
             </div>
-            {mcpServers.length === 0 ? (
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '4px 6px' }}>
-                Не подключены — настройте в MCP
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
-                {mcpServers.map((s) => (
-                  <span key={s.name} className={`mini-chip ${s.connected ? 'green' : ''}`}>
-                    {s.name} ({s.toolCount})
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {mode === 'files' && isDesktop && (
-        <>
-          <div className="sidebar-pane-head">
-            <span className="sidebar-pane-title">ПРОВОДНИК</span>
-            <div style={{ display: 'flex', gap: 2 }}>
-              {workspacePath && (
-                <button type="button" className="btn-icon-sm" title="Обновить дерево" onClick={onRefreshWorkspace}>
-                  <RefreshCw size={12} />
-                </button>
-              )}
-              <button type="button" className="btn-icon-sm" title="Открыть папку" onClick={onPickWorkspace}>
-                <FolderOpen size={12} />
-              </button>
-            </div>
-          </div>
-
-          {workspacePath ? (
-            <>
-              <div className="workspace-banner" title={workspacePath}>
-                <FolderOpen size={13} />
-                <span className="workspace-banner-name">{workspaceName}</span>
-              </div>
-              <div className="sidebar-scroll" style={{ padding: '4px 6px 12px' }}>
-                <WorkspaceTree
-                  nodes={workspaceTree}
-                  activeFile={activeFilePath}
-                  onOpenFile={onOpenFile}
-                  onAttachFile={onAttachFile}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="sidebar-empty-box">
-              <FolderOpen size={20} color="var(--text-muted)" />
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                Проект не открыт
-              </div>
-              <p style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                Откройте рабочую папку для контекста <code>@file</code>, правил <code>.aetherrules</code> и Agent Mode.
-              </p>
-              <button type="button" className="btn-primary" style={{ width: '100%', fontSize: 12 }} onClick={onPickWorkspace}>
-                Открыть папку
-              </button>
-            </div>
-          )}
-        </>
-      )}
+          </>
+        )}
+      </div>
 
       <div className="sidebar-footer">
         {isDesktop && phoneStatus.enabled && (
@@ -567,9 +350,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             className={`phone-pill ${phoneStatus.connected ? 'connected' : ''}`}
             onClick={() => onOpenSettings('system')}
-            style={{ width: '100%', textAlign: 'left' }}
+            style={{ width: '100%', textAlign: 'left', marginBottom: 6 }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <span className={`status-dot ${phoneStatus.connected ? 'green' : 'amber'}`} />
               <Smartphone size={13} />
               <span style={{ fontSize: 11.5, fontWeight: 600 }}>
@@ -579,82 +362,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        {toolsMenuOpen && (
-          <div className="sidebar-tools-popover">
-            <button
-              type="button"
-              className="sidebar-nav-item"
-              onClick={() => {
-                setToolsMenuOpen(false);
-                onOpenCatalog();
-              }}
-            >
-              <Sparkles size={13} />
-              <span>Все модели</span>
-              <span className="kbd-chip">Ctrl+M</span>
-            </button>
-            <button
-              type="button"
-              className="sidebar-nav-item"
-              onClick={() => {
-                setToolsMenuOpen(false);
-                onOpenPlugins();
-              }}
-            >
-              <Layers size={13} />
-              <span>Плагины и Скиллы</span>
-              {activeExtensionsCount > 0 && <span className="mini-chip green">{activeExtensionsCount}</span>}
-            </button>
-            <button
-              type="button"
-              className="sidebar-nav-item"
-              onClick={() => {
-                setToolsMenuOpen(false);
-                onOpenArena();
-              }}
-            >
-              <Bot size={13} />
-              <span>Арена моделей</span>
-            </button>
-            {isDesktop && onOpenSkydive && (
-              <button
-                type="button"
-                className="sidebar-nav-item"
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  onOpenSkydive();
-                }}
-              >
-                <Zap size={13} />
-                <span>Skydive (поверх экрана)</span>
-              </button>
-            )}
+        <div className="sidebar-usage-strip">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span>Расход</span>
+            <strong className="mono">{todayCostLabel}</strong>
           </div>
-        )}
-
-        <div className="sidebar-usage-strip" title="Примерный расход в этом чате">
-          <span>Расход</span>
-          <strong className="mono">{todayCostLabel}</strong>
-        </div>
-
-        <div className="sidebar-footer-row">
           <button
             type="button"
-            className={`sidebar-foot-btn ${toolsMenuOpen ? 'active' : ''}`}
-            onClick={() => setToolsMenuOpen((v) => !v)}
+            className="btn-icon-sm"
+            title="Сбросить счётчик расходов в 0"
+            onClick={onResetCost}
           >
-            <Layers size={13} />
-            <span>Меню</span>
-          </button>
-          <button
-            type="button"
-            className="sidebar-foot-btn"
-            onClick={() => onOpenSettings(isDesktop ? 'accounts' : 'keys')}
-          >
-            <Settings size={13} />
-            <span>Настройки</span>
+            <RotateCcw size={11} />
           </button>
         </div>
+
+        <button
+          type="button"
+          className="sidebar-foot-btn"
+          style={{ width: '100%' }}
+          onClick={() => onOpenSettings(isDesktop ? 'accounts' : 'keys')}
+        >
+          <Settings size={13} />
+          <span>Настройки и Аккаунты</span>
+        </button>
       </div>
     </aside>
   );

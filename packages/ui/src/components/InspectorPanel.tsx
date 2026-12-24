@@ -3,31 +3,23 @@ import {
   Bot,
   Check,
   FileCode,
+  FolderOpen,
   Globe,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  Sparkles,
-  Square,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import type { AppPreferences, ToolCallRecord } from '@aether/ai-core';
 import type { AetherBridge } from '../adapters/bridge.js';
-import type { McpServerStatus } from '../desktopTypes.js';
-
-interface TerminalEntry {
-  id: string;
-  command: string;
-  running: boolean;
-  exitCode?: number;
-  output: string;
-  durationMs?: number;
-}
+import type { McpServerStatus, WorkspaceTreeNode } from '../desktopTypes.js';
+import { WorkspaceTree } from './WorkspaceTree.js';
 
 const TOOL_ITEMS: Array<{ id: string; label: string }> = [
+  { id: 'create_pdf', label: 'create_pdf' },
+  { id: 'create_file', label: 'create_file' },
   { id: 'read_file', label: 'read_file' },
   { id: 'list_files', label: 'list_files' },
   { id: 'search_files', label: 'search_files' },
@@ -53,13 +45,16 @@ interface InspectorPanelProps {
   messageCount: number;
   estimatedTokens: number;
   workspacePath: string;
+  workspaceTree: WorkspaceTreeNode[];
+  onPickWorkspace: () => void;
+  onRefreshWorkspace: () => void;
+  onOpenFile: (relPath: string) => void;
   openFilePath: string | null;
   openFileContent: string;
   openFileDirty: boolean;
   onChangeFileContent: (next: string) => void;
   onSaveFile: () => Promise<void>;
   onAttachFileToChat: (relPath: string) => void;
-  onAskAiToFix: (command: string, output: string) => void;
   toolCalls: ToolCallRecord[];
   onClose: () => void;
 }
@@ -78,19 +73,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   messageCount,
   estimatedTokens,
   workspacePath,
+  workspaceTree,
+  onPickWorkspace,
+  onRefreshWorkspace,
+  onOpenFile,
   openFilePath,
   openFileContent,
   openFileDirty,
   onChangeFileContent,
   onSaveFile,
   onAttachFileToChat,
-  onAskAiToFix,
   toolCalls,
   onClose,
 }) => {
   const [cmdInput, setCmdInput] = useState('');
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [termLogs, setTermLogs] = useState<TerminalEntry[]>([]);
+  const [cmdBuffer, setCmdBuffer] = useState('');
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [savedFlag, setSavedFlag] = useState(false);
@@ -98,80 +95,56 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [browserCurrentUrl, setBrowserCurrentUrl] = useState('https://www.google.com');
   const termEndRef = useRef<HTMLDivElement>(null);
   const webviewRef = useRef<HTMLElement | null>(null);
+  const cmdInputRef = useRef<HTMLInputElement>(null);
 
-  const navigateBrowser = (raw: string) => {
-    let target = raw.trim();
-    if (!target) return;
-    if (!/^https?:\/\//i.test(target)) {
-      target = target.includes('.') && !target.includes(' ')
-        ? `https://${target}`
-        : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
-    }
-    setBrowserUrlInput(target);
-    setBrowserCurrentUrl(target);
-  };
-
+  // Real persistent interactive CMD session
   useEffect(() => {
-    const off = bridge.onTerminalChunk((chunk) => {
-      setTermLogs((prev) =>
-        prev.map((entry) => {
-          if (entry.id !== chunk.runId) return entry;
-          if (chunk.stream === 'done') {
-            return {
-              ...entry,
-              running: false,
-              exitCode: chunk.exitCode ?? 0,
-              durationMs: chunk.durationMs ?? 0,
-              output: entry.output || '(вывод пуст)',
-            };
-          }
-          return { ...entry, output: entry.output + (chunk.data || '') };
-        })
-      );
-      if (chunk.stream === 'done') {
-        setActiveRunId((cur) => (cur === chunk.runId ? null : cur));
-      }
+    const off = bridge.onShellOutput((chunk) => {
+      setCmdBuffer((prev) => {
+        const next = prev + chunk;
+        return next.length > 60_000 ? next.slice(-60_000) : next;
+      });
     });
     return off;
   }, [bridge]);
 
   useEffect(() => {
-    termEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [termLogs]);
-
-  const runCmd = async () => {
-    const clean = cmdInput.trim();
-    if (!clean || activeRunId) return;
-    const runId = `term_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setCmdHistory((prev) => [clean, ...prev.filter((c) => c !== clean)].slice(0, 50));
-    setHistoryIdx(-1);
-    setCmdInput('');
-    setActiveRunId(runId);
-
-    setTermLogs((prev) => [
-      ...prev,
-      { id: runId, command: clean, running: true, output: '' },
-    ]);
-
-    const res = await bridge.spawnTerminalCommand(runId, workspacePath, clean);
-    if (!res.started) {
-      // Fallback if running in non-streaming mode
-      const fallback = await bridge.runTerminalCommand(workspacePath, clean);
-      setTermLogs((prev) =>
-        prev.map((e) =>
-          e.id === runId
-            ? {
-                ...e,
-                running: false,
-                exitCode: fallback.exitCode,
-                durationMs: fallback.durationMs,
-                output: [fallback.stdout, fallback.stderr].filter(Boolean).join('\n').trim() || '(вывод пуст)',
-              }
-            : e
-        )
-      );
-      setActiveRunId(null);
+    if (activeTab === 'terminal') {
+      void bridge.shellStart(workspacePath || undefined);
+      setTimeout(() => cmdInputRef.current?.focus(), 60);
     }
+  }, [activeTab, bridge, workspacePath]);
+
+  useEffect(() => {
+    termEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+  }, [cmdBuffer]);
+
+  const sendCmdLine = async () => {
+    const raw = cmdInput;
+    const clean = raw.trim();
+    setCmdInput('');
+    if (clean.toLowerCase() === 'cls' || clean.toLowerCase() === 'clear') {
+      setCmdBuffer('');
+      return;
+    }
+    if (clean) {
+      setCmdHistory((prev) => [clean, ...prev.filter((c) => c !== clean)].slice(0, 60));
+      setHistoryIdx(-1);
+    }
+    await bridge.shellWrite(`${raw}\r\n`);
+  };
+
+  const navigateBrowser = (raw: string) => {
+    let target = raw.trim();
+    if (!target) return;
+    if (!/^https?:\/\//i.test(target)) {
+      target =
+        target.includes('.') && !target.includes(' ')
+          ? `https://${target}`
+          : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
+    }
+    setBrowserUrlInput(target);
+    setBrowserCurrentUrl(target);
   };
 
   const sparkPoints = useMemo(() => {
@@ -199,14 +172,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   }, [toolCalls, isStreaming]);
 
   const connectedMcpTools = mcpServers.reduce((acc, s) => acc + (s.connected ? s.toolCount : 0), 0);
+  const workspaceName = workspacePath ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath : '';
 
   return (
     <aside className="inspector-panel">
       <div className="inspector-header">
         <div className="inspector-tabs">
           <button type="button" className={activeTab === 'code' ? 'active' : ''} onClick={() => onTabChange('code')}>
-            <FileCode size={12} />
-            Файлы
+            <FolderOpen size={12} />
+            Проводник
           </button>
           <button type="button" className={activeTab === 'browser' ? 'active' : ''} onClick={() => onTabChange('browser')}>
             <Globe size={12} />
@@ -214,7 +188,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
           <button type="button" className={activeTab === 'terminal' ? 'active' : ''} onClick={() => onTabChange('terminal')}>
             <Terminal size={12} />
-            Терминал
+            CMD
           </button>
           <button type="button" className={activeTab === 'inspector' ? 'active' : ''} onClick={() => onTabChange('inspector')}>
             <Bot size={12} />
@@ -226,6 +200,94 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </button>
       </div>
 
+      {/* TAB 1: ПРОВОДНИК (Workspace Tree + File Viewer/Editor) */}
+      {activeTab === 'code' && (
+        <div className="inspector-body explorer-split">
+          <div className="editor-bar">
+            <span className="editor-path" title={workspacePath || 'Папка не выбрана'}>
+              {workspaceName ? `Папка: ${workspaceName}` : 'Проводник'}
+            </span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {workspacePath && (
+                <button type="button" className="btn-icon-sm" title="Обновить файлы" onClick={onRefreshWorkspace}>
+                  <RefreshCw size={12} />
+                </button>
+              )}
+              <button type="button" className="btn-ghost btn-xs" onClick={onPickWorkspace}>
+                <FolderOpen size={11} /> Открыть
+              </button>
+            </div>
+          </div>
+
+          {!workspacePath ? (
+            <div className="inspector-empty">
+              <FolderOpen size={22} color="var(--text-muted)" />
+              <div>Откройте папку проекта, чтобы просматривать файлы и прикреплять их в чат.</div>
+              <button type="button" className="btn-primary btn-sm" onClick={onPickWorkspace}>
+                Выбрать папку
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className={`explorer-tree-pane ${openFilePath ? 'compact' : ''}`}>
+                <WorkspaceTree
+                  nodes={workspaceTree}
+                  activeFile={openFilePath}
+                  onOpenFile={onOpenFile}
+                  onAttachFile={onAttachFileToChat}
+                />
+              </div>
+
+              {openFilePath && (
+                <div className="explorer-editor-pane">
+                  <div className="editor-bar">
+                    <span className="editor-path" title={openFilePath}>
+                      <FileCode size={11} style={{ marginRight: 5 }} />
+                      {openFilePath}
+                      {openFileDirty ? ' •' : ''}
+                    </span>
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      <button
+                        type="button"
+                        className="btn-ghost btn-xs"
+                        onClick={() => onAttachFileToChat(openFilePath)}
+                      >
+                        <Plus size={11} /> В чат
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary btn-xs"
+                        disabled={!openFileDirty}
+                        onClick={async () => {
+                          await onSaveFile();
+                          setSavedFlag(true);
+                          setTimeout(() => setSavedFlag(false), 1200);
+                        }}
+                      >
+                        {savedFlag ? <Check size={11} /> : 'Сохранить'}
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    className="code-editor-area"
+                    spellCheck={false}
+                    value={openFileContent}
+                    onChange={(e) => onChangeFileContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                        e.preventDefault();
+                        if (openFileDirty) void onSaveFile();
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: ВСТРОЕННЫЙ МИНИ-БРАУЗЕР */}
       {activeTab === 'browser' && (
         <div className="inspector-body" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
           <div className="mini-browser-bar">
@@ -283,14 +345,84 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
+      {/* TAB 3: РЕАЛЬНЫЙ ИНТЕРАКТИВНЫЙ CMD ТЕРМИНАЛ */}
+      {activeTab === 'terminal' && (
+        <div className="inspector-body real-cmd-shell" onClick={() => cmdInputRef.current?.focus()}>
+          <div className="editor-bar">
+            <span className="editor-path mono">cmd.exe · Интерактивная консоль</span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Перезапустить cmd.exe"
+                onClick={() => {
+                  setCmdBuffer('');
+                  void bridge.shellRestart(workspacePath || undefined);
+                }}
+              >
+                <RotateCcw size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Очистить экран (cls)"
+                onClick={() => setCmdBuffer('')}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          </div>
+
+          <div className="real-cmd-screen">
+            <pre className="real-cmd-output">{cmdBuffer || 'Microsoft Windows [Aether CMD]\nЗапуск командной строки...\n'}</pre>
+            <div ref={termEndRef} />
+          </div>
+
+          <div className="real-cmd-input-row">
+            <span className="mono" style={{ color: '#a1a1aa', fontSize: 12 }}>&gt;</span>
+            <input
+              ref={cmdInputRef}
+              className="real-cmd-input mono"
+              value={cmdInput}
+              onChange={(e) => setCmdInput(e.target.value)}
+              placeholder="Введите команду CMD (dir, cd, python, ipconfig, cls)..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void sendCmdLine();
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (cmdHistory.length > 0) {
+                    const nextIdx = Math.min(cmdHistory.length - 1, historyIdx + 1);
+                    setHistoryIdx(nextIdx);
+                    setCmdInput(cmdHistory[nextIdx] || '');
+                  }
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  if (historyIdx > 0) {
+                    const nextIdx = historyIdx - 1;
+                    setHistoryIdx(nextIdx);
+                    setCmdInput(cmdHistory[nextIdx] || '');
+                  } else {
+                    setHistoryIdx(-1);
+                    setCmdInput('');
+                  }
+                }
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: АГЕНТ / ИНСПЕКТОР */}
       {activeTab === 'inspector' && (
         <div className="inspector-body inspector-scroll">
           <div className="inspector-section">
             <div className="inspector-label">СОСТОЯНИЕ СИСТЕМЫ</div>
             <div className="inspector-stat-row">
-              <span>Auto-Agent</span>
+              <span>Агент</span>
               <span className={agentMode ? 'text-live' : 'text-dim'}>
-                {agentMode ? (isStreaming ? 'Выполняет задачу' : 'Активен') : 'Чат-режим'}
+                {agentMode ? (isStreaming ? 'Выполняет задачу' : 'Активен') : 'Чат'}
               </span>
             </div>
             <div className="inspector-stat-row">
@@ -307,12 +439,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="inspector-label">АКТИВНЫЕ ИНСТРУМЕНТЫ</div>
             <div className="tools-checklist">
               {TOOL_ITEMS.map((item) => {
-                const checked = preferences.enabledTools[item.id] !== false;
+                const enabled = preferences.enabledTools[item.id] !== false;
                 return (
                   <label key={item.id} className="tool-check-row">
                     <input
                       type="checkbox"
-                      checked={checked}
+                      checked={enabled}
                       onChange={(e) => onToggleTool(item.id, e.target.checked)}
                     />
                     <span className="mono">{item.label}</span>
@@ -323,18 +455,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
 
           <div className="inspector-section">
-            <div className="inspector-label">СЕССИЯ И КОНТЕКСТ</div>
+            <div className="inspector-label">СЕССИЯ</div>
             <div className="inspector-meta-line">{activeModelSummary}</div>
             <div className="inspector-meta-sub">
               {isAccountMode
-                ? 'Подписка аккаунта: безлимитная сессия'
+                ? 'Подписка аккаунта'
                 : `Сообщений: ${messageCount} · ~${estimatedTokens.toLocaleString()} токенов`}
             </div>
           </div>
 
           <div className="inspector-section">
             <div className="inspector-label">
-              <span>АКТИВНОСТЬ ИНСТРУМЕНТОВ</span>
+              <span>АКТИВНОСТЬ</span>
               <span className="mono" style={{ color: 'var(--text-secondary)' }}>
                 {toolCalls.length} шагов
               </span>
@@ -345,190 +477,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <polyline fill="none" stroke="#d4d4d8" strokeWidth="1.5" points={sparkPoints} />
               </svg>
             </div>
-          </div>
-
-          {toolCalls.length > 0 && (
-            <div className="inspector-section">
-              <div className="inspector-label">ПОСЛЕДНИЕ ШАГИ</div>
-              <div className="inspector-steps-list">
-                {toolCalls.slice(-8).reverse().map((tc) => (
-                  <div key={tc.id} className="inspector-step-pill">
-                    <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {tc.name}
-                    </span>
-                    <span className={`mini-chip ${tc.status === 'completed' ? 'green' : tc.status === 'error' ? 'red' : ''}`}>
-                      {tc.durationMs ? `${tc.durationMs}ms` : tc.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'code' && (
-        <div className="inspector-body">
-          {openFilePath ? (
-            <>
-              <div className="editor-bar">
-                <span className="editor-path" title={openFilePath}>
-                  {openFilePath}
-                  {openFileDirty ? ' •' : ''}
-                </span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    style={{ padding: '3px 8px', fontSize: 11 }}
-                    onClick={() => onAttachFileToChat(openFilePath)}
-                  >
-                    <Plus size={11} />
-                    @ В чат
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    style={{ padding: '3px 9px', fontSize: 11 }}
-                    disabled={!openFileDirty}
-                    onClick={async () => {
-                      await onSaveFile();
-                      setSavedFlag(true);
-                      setTimeout(() => setSavedFlag(false), 1200);
-                    }}
-                  >
-                    {savedFlag ? <Check size={11} /> : 'Сохранить'}
-                  </button>
-                </div>
-              </div>
-              <textarea
-                className="code-editor-area"
-                spellCheck={false}
-                value={openFileContent}
-                onChange={(e) => onChangeFileContent(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    if (openFileDirty) void onSaveFile();
-                  }
-                }}
-              />
-            </>
-          ) : (
-            <div className="inspector-empty">
-              <FileCode size={20} color="var(--text-muted)" />
-              <div>Откройте любой файл в левом проводнике, чтобы редактировать или прикрепить его в контекст агента.</div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'terminal' && (
-        <div className="inspector-body">
-          <div className="editor-bar">
-            <span className="editor-path" title={workspacePath || 'Home'}>
-              CWD: {workspacePath || 'Домашняя папка'}
-            </span>
-            {termLogs.length > 0 && (
-              <button
-                type="button"
-                className="btn-icon-sm"
-                title="Очистить терминал"
-                onClick={() => setTermLogs([])}
-              >
-                <Trash2 size={12} />
-              </button>
-            )}
-          </div>
-
-          <div className="term-output">
-            {termLogs.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Живой терминал с потоковым выводом и историей по стрелкам ↑/↓.
-              </div>
-            ) : (
-              termLogs.map((entry) => (
-                <div key={entry.id} className="term-block">
-                  <div className="term-cmd-line">
-                    <span>$ {entry.command}</span>
-                    {entry.running ? (
-                      <span className="mini-chip">Выполняется...</span>
-                    ) : (
-                      <span className={`mini-chip ${entry.exitCode === 0 ? 'green' : 'red'}`}>
-                        exit {entry.exitCode ?? 0} · {entry.durationMs ?? 0}ms
-                      </span>
-                    )}
-                  </div>
-                  <pre className="term-pre">{entry.output || (entry.running ? '...' : '(пусто)')}</pre>
-                  {!entry.running && entry.exitCode !== 0 && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      style={{ padding: '3px 8px', fontSize: 11, marginTop: 6 }}
-                      onClick={() => onAskAiToFix(entry.command, entry.output)}
-                    >
-                      <Sparkles size={11} />
-                      Исправить ошибку с ИИ
-                    </button>
-                  )}
-                </div>
-              ))
-            )}
-            <div ref={termEndRef} />
-          </div>
-
-          <div className="term-input-row">
-            <span className="mono" style={{ color: 'var(--text-secondary)' }}>$</span>
-            <input
-              placeholder="Команда (↑/↓ история)..."
-              value={cmdInput}
-              disabled={Boolean(activeRunId)}
-              onChange={(e) => setCmdInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void runCmd();
-                } else if (e.key === 'ArrowUp' && cmdHistory.length > 0) {
-                  e.preventDefault();
-                  const next = Math.min(cmdHistory.length - 1, historyIdx + 1);
-                  setHistoryIdx(next);
-                  setCmdInput(cmdHistory[next]);
-                } else if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  const next = historyIdx - 1;
-                  if (next < 0) {
-                    setHistoryIdx(-1);
-                    setCmdInput('');
-                  } else {
-                    setHistoryIdx(next);
-                    setCmdInput(cmdHistory[next]);
-                  }
-                }
-              }}
-            />
-            {activeRunId ? (
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ padding: '5px 8px', color: 'var(--red)', borderColor: 'rgba(239,68,68,0.4)' }}
-                title="Остановить процесс"
-                onClick={() => {
-                  void bridge.killTerminalCommand(activeRunId);
-                  setActiveRunId(null);
-                }}
-              >
-                <Square size={11} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ padding: '5px 9px', fontSize: 11 }}
-                onClick={() => void runCmd()}
-              >
-                <Play size={11} />
-              </button>
-            )}
           </div>
         </div>
       )}

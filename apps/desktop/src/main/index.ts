@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exec, spawn, type ChildProcess } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
@@ -44,7 +45,44 @@ let mcpManager: McpManager;
 let agentRunner: AgentRunner;
 let skydive: SkydiveEngine | null = null;
 let skydiveWidget: SkydiveWidgetWindow | null = null;
+let interactiveShell: ChildProcess | null = null;
 const runningTerminalProcs = new Map<string, ChildProcess>();
+
+// Clean Chromium fingerprint so Google Accounts "Next" button works natively without BotGuard mismatch
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+app.userAgentFallback = app.userAgentFallback
+  .replace(/Electron\/[^\s]+\s?/g, '')
+  .replace(/Aether\/[^\s]+\s?/g, '')
+  .replace(/\s{2,}/g, ' ')
+  .trim();
+
+function startInteractiveShell(cwd?: string): void {
+  if (interactiveShell && !interactiveShell.killed) return;
+  const startDir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
+  const isWin = process.platform === 'win32';
+  const proc = isWin
+    ? spawn('cmd.exe', ['/K', 'chcp 65001 >nul'], {
+        cwd: startDir,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    : spawn('/bin/bash', ['-i'], {
+        cwd: startDir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+  interactiveShell = proc;
+  proc.stdout?.on('data', (buf: Buffer) => {
+    mainWindow?.webContents.send('aether:shellOutput', buf.toString('utf8'));
+  });
+  proc.stderr?.on('data', (buf: Buffer) => {
+    mainWindow?.webContents.send('aether:shellOutput', buf.toString('utf8'));
+  });
+  proc.on('exit', (code) => {
+    if (interactiveShell === proc) interactiveShell = null;
+    mainWindow?.webContents.send('aether:shellOutput', `\r\n[Процесс завершён (код ${code ?? 0})]\r\n`);
+  });
+}
 
 async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
   const accounts = db.listWebAccounts();
@@ -418,6 +456,35 @@ function registerIpc(): void {
     }
   });
 
+  // Real persistent interactive CMD shell
+  ipcMain.handle('aether:shellStart', (_, cwd?: string) => {
+    startInteractiveShell(cwd);
+    return { ok: true };
+  });
+  ipcMain.handle('aether:shellWrite', (_, input: string) => {
+    if (!interactiveShell || interactiveShell.killed) {
+      startInteractiveShell();
+    }
+    try {
+      interactiveShell?.stdin?.write(input);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+  ipcMain.handle('aether:shellRestart', (_, cwd?: string) => {
+    if (interactiveShell && !interactiveShell.killed) {
+      try {
+        interactiveShell.kill();
+      } catch {
+        // ignore
+      }
+    }
+    interactiveShell = null;
+    startInteractiveShell(cwd);
+    return { ok: true };
+  });
+
   ipcMain.handle(
     'aether:runArenaCompare',
     async (
@@ -761,6 +828,14 @@ app.on('will-quit', () => {
     }
   }
   runningTerminalProcs.clear();
+  if (interactiveShell && !interactiveShell.killed) {
+    try {
+      interactiveShell.kill();
+    } catch {
+      // ignore
+    }
+    interactiveShell = null;
+  }
   skydiveWidget?.close();
   skydive?.dispose();
   accountManager?.destroyAll();

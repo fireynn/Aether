@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { screen } from 'electron';
 
@@ -303,11 +306,17 @@ export class WindowsDesktopController {
     }
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
-      const encoded = Buffer.from(PS_WORKER_SCRIPT, 'utf16le').toString('base64');
-      const child = spawn('powershell.exe', ['-NoProfile', '-Sta', '-EncodedCommand', encoded], {
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      // Write PS worker to a temp .ps1 file to avoid Windows CreateProcess ENAMETOOLONG limit (~8191 chars)
+      const scriptPath = path.join(os.tmpdir(), 'aether_skydive_win_worker.ps1');
+      fs.writeFileSync(scriptPath, '\uFEFF' + PS_WORKER_SCRIPT, 'utf8');
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
       this.proc = child;
       let isReady = false;
 

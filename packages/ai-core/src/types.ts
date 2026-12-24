@@ -387,7 +387,7 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplateItem[] = [
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   maxAgentSteps: 20,
   temperature: 0.4,
-  maxTokens: 8192,
+  maxTokens: 16384,
   historyLimit: 0,
   systemPromptPreset: 'hardcore_agent',
   customSystemPrompt: '',

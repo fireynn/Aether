@@ -96,6 +96,14 @@ const api = {
     ipcRenderer.invoke('aether:saveLocalFileAs', sourcePath, defaultName),
   exportHtmlToPdf: (html: string, suggestedName?: string) =>
     ipcRenderer.invoke('aether:exportHtmlToPdf', html, suggestedName),
+  shellStart: (cwd?: string) => ipcRenderer.invoke('aether:shellStart', cwd),
+  shellWrite: (input: string) => ipcRenderer.invoke('aether:shellWrite', input),
+  shellRestart: (cwd?: string) => ipcRenderer.invoke('aether:shellRestart', cwd),
+  onShellOutput: (handler: (chunk: string) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, chunk: string) => handler(chunk);
+    ipcRenderer.on('aether:shellOutput', listener);
+    return () => ipcRenderer.removeListener('aether:shellOutput', listener);
+  },
   skydiveStart: (params: unknown) => ipcRenderer.invoke('aether:skydiveStart', params),
   skydiveStop: () => ipcRenderer.invoke('aether:skydiveStop'),
   onSkydiveEvent: (handler: (ev: unknown) => void) => {

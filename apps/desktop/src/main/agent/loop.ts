@@ -170,9 +170,12 @@ export class AgentRunner {
     }
     try {
       const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+      const migratedMaxTokens =
+        typeof parsed.maxTokens === 'number' && parsed.maxTokens <= 4096 ? 16384 : parsed.maxTokens;
       return {
         ...DEFAULT_APP_PREFERENCES,
         ...parsed,
+        ...(migratedMaxTokens ? { maxTokens: migratedMaxTokens } : {}),
         enabledTools: {
           ...DEFAULT_APP_PREFERENCES.enabledTools,
           ...(parsed.enabledTools || {}),
@@ -608,8 +611,17 @@ export class AgentRunner {
 
           const { messages: initialWire, hasImages } = toOpenAIMessages(ctx.history, agentPrompt);
           const wireMessages: OpenAIMessagePayload[] = [...initialWire];
-          const tools = ctx.agentMode && activeTools.length > 0 ? activeTools : undefined;
-          const loopSteps = ctx.agentMode ? maxSteps : 1;
+          const fileOnlyTools = activeTools.filter(
+            (t) => t.function.name === 'create_pdf' || t.function.name === 'create_file'
+          );
+          const tools = ctx.agentMode
+            ? activeTools.length > 0
+              ? activeTools
+              : undefined
+            : fileOnlyTools.length > 0
+              ? fileOnlyTools
+              : undefined;
+          const loopSteps = ctx.agentMode ? maxSteps : 3;
 
           for (let step = 0; step < loopSteps; step++) {
             let stepContent = '';
@@ -621,7 +633,7 @@ export class AgentRunner {
                 tools,
                 hasImages,
                 temperature: ctx.prefs.temperature,
-                maxTokens: ctx.prefs.maxTokens,
+                maxTokens: Math.max(8192, ctx.prefs.maxTokens || 16384),
                 stream: ctx.prefs.streamingEnabled,
                 signal: ctx.signal,
                 callbacks: {
@@ -663,7 +675,17 @@ export class AgentRunner {
             usedProvider = output.provider;
             usedModel = output.model;
 
-            if (!ctx.agentMode || output.toolCalls.length === 0) {
+            // Guard against thinking models exhausting tokens before writing final answer or calling create_pdf
+            if (step === 0 && !stepContent.trim() && output.toolCalls.length === 0 && accReasoning.length > 100) {
+              wireMessages.push({
+                role: 'user',
+                content:
+                  'Дай сразу готовый финальный результат (если нужен PDF/файл — вызови create_pdf/create_file) кратко и без длинных размышлений.',
+              });
+              continue;
+            }
+
+            if (output.toolCalls.length === 0) {
               break;
             }
 

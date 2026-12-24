@@ -652,5 +652,17 @@ export function createWebBridge(): AetherBridge {
       }
       return { ok: true, name: suggestedName || 'document.pdf', path: '', sizeBytes: html.length };
     },
+    async shellStart() {
+      return { ok: false };
+    },
+    async shellWrite() {
+      return { ok: false };
+    },
+    async shellRestart() {
+      return { ok: false };
+    },
+    onShellOutput() {
+      return () => {};
+    },
   };
 }

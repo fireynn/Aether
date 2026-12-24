@@ -66,5 +66,9 @@ export function createDesktopBridge(api: AetherDesktopAPI): AetherBridge {
     revealLocalFile: (filePath) => api.revealLocalFile(filePath),
     saveLocalFileAs: (sourcePath, defaultName) => api.saveLocalFileAs(sourcePath, defaultName),
     exportHtmlToPdf: (html, suggestedName) => api.exportHtmlToPdf(html, suggestedName),
+    shellStart: (cwd) => api.shellStart(cwd),
+    shellWrite: (input) => api.shellWrite(input),
+    shellRestart: (cwd) => api.shellRestart(cwd),
+    onShellOutput: (handler) => api.onShellOutput(handler),
   };
 }
