@@ -183,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated = await bridge.saveWebAccount(profile);
     onAccountsUpdated(updated);
     await bridge.openAccountWindow(id);
-    setNotice(`Открыто окно входа для ${profile.label}. После входа закройте окно — статус обновится сам.`);
+    setNotice(`Открыто отдельное окно Chrome / Edge для входа в ${profile.label}. После входа оно закроется само, а аккаунт подключится в Aether.`);
   };
 
   const handleSaveKeys = async () => {

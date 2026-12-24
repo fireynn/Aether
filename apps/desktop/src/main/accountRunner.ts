@@ -6,6 +6,11 @@ import {
   type WebAccountProfile,
 } from '@aether/ai-core';
 import type { PhoneBridge } from './phoneBridge';
+import {
+  clearAuthBrowserProfile,
+  killAllExternalAuthBrowsers,
+  launchIsolatedBrowserLogin,
+} from './externalBrowserAuth';
 
 export interface AccountTurnCallbacks {
   onMeta: (provider: string, model: string) => void;
@@ -221,7 +226,42 @@ export class AccountSessionManager {
 
   async openAccountWindow(profile: WebAccountProfile): Promise<void> {
     const signed = await this.checkAccountSignedIn(profile);
+    const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
     const targetUrl = !signed ? getDirectLoginUrl(profile) : profile.url;
+
+    // When NOT signed in, launch an isolated real Chrome/Edge window so Google "Next", 2FA, Passkeys & VPN work 100% natively!
+    if (!signed) {
+      let targetHost = 'gemini.google.com';
+      try {
+        targetHost = new URL(meta.newChatUrl || profile.url).hostname;
+      } catch {
+        targetHost = 'gemini.google.com';
+      }
+
+      const ext = await launchIsolatedBrowserLogin({
+        accountId: profile.id,
+        partition: profile.partition,
+        loginUrl: targetUrl,
+        targetHostHint: targetHost,
+        authCookieNames: meta.authCookieNames,
+        onCookiesSynced: (nowSigned) => {
+          this.onAccountsChanged?.();
+          if (nowSigned) {
+            // Destroy stale pre-auth Electron window if any so next turn loads fresh with imported cookies
+            const stale = this.windows.get(profile.id);
+            if (stale && !stale.isDestroyed()) {
+              stale.destroy();
+              this.windows.delete(profile.id);
+            }
+          }
+        },
+      });
+      if (ext.launched) {
+        return;
+      }
+    }
+
+    // Already signed in (or no Chrome/Edge installed): open Electron BrowserWindow with the synced session cookies
     const win = await this.ensureWindow(profile, true, targetUrl);
     if (!signed && profile.service === 'gemini') {
       const current = win.webContents.getURL();
@@ -333,10 +373,12 @@ export class AccountSessionManager {
 
     const ses = session.fromPartition(profile.partition);
     await ses.clearStorageData();
+    clearAuthBrowserProfile(profile.id);
     this.onAccountsChanged?.();
   }
 
   destroyAll(): void {
+    killAllExternalAuthBrowsers();
     for (const win of this.windows.values()) {
       if (!win.isDestroyed()) win.destroy();
     }
