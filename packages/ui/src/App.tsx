@@ -49,14 +49,12 @@ import { ModelPickerPopover } from './components/ModelPickerPopover.js';
 import { ModelsCatalogModal } from './components/ModelsCatalogModal.js';
 import { ArenaModal } from './components/ArenaModal.js';
 import { PluginsSkillsModal } from './components/PluginsSkillsModal.js';
-
-const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
-  <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-    <rect x="3" y="3" width="58" height="58" rx="14" fill="#141418" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
-    <circle cx="32" cy="32" r="14" stroke="#e4e4e7" strokeWidth="2.4" />
-    <circle cx="32" cy="32" r="5" fill="#fafafa" />
-  </svg>
-);
+import {
+  AetherHeroOrbSprite,
+  AetherMarkSprite,
+  ProviderSprite,
+  QuickSprite,
+} from './components/BrandSprites.js';
 
 export const App: React.FC = () => {
   const bridge = useMemo(
@@ -99,7 +97,7 @@ export const App: React.FC = () => {
 
   const [provider, setProvider] = useState<SelectableProvider>('auto');
   const [model, setModel] = useState<string>('');
-  const [agentMode, setAgentMode] = useState(true);
+  const [agentMode, setAgentMode] = useState(false);
   const [workspacePath, setWorkspacePath] = useState('');
   const [workspaceTree, setWorkspaceTree] = useState<WorkspaceTreeNode[]>([]);
   const [openFilePath, setOpenFilePath] = useState<string | null>(null);
@@ -930,7 +928,7 @@ export const App: React.FC = () => {
           </button>
 
           <div className="titlebar-brand">
-            <AetherGlyph size={17} />
+            <AetherMarkSprite size={19} />
             <span className="titlebar-brand-name">Aether</span>
           </div>
 
@@ -1095,10 +1093,61 @@ export const App: React.FC = () => {
             <div className="chat-container">
               {messages.length === 0 ? (
                 <div className="empty-state clean-hero">
+                  <AetherHeroOrbSprite size={74} />
                   <h1>Чем помочь?</h1>
                   <p className="empty-sub">
                     {activeModelSummary} · {activeModelPricing.badge}
                   </p>
+
+                  <div className="hero-quick-grid">
+                    <button
+                      type="button"
+                      className="hero-quick-card"
+                      onClick={() => setComposerInsertText('Напиши чистый и рабочий код для задачи: ')}
+                    >
+                      <span className="hero-quick-icon"><QuickSprite kind="code" size={15} /></span>
+                      <strong>Написать код</strong>
+                      <span>Алгоритмы, скрипты и рефакторинг</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="hero-quick-card"
+                      onClick={() => setComposerInsertText('Сделай подробный структурированный PDF-документ на тему: ')}
+                    >
+                      <span className="hero-quick-icon"><QuickSprite kind="pdf" size={15} /></span>
+                      <strong>Создать PDF</strong>
+                      <span>Готовый документ А4 с формулами</span>
+                    </button>
+                    {bridge.isDesktop && (
+                      <>
+                        <button
+                          type="button"
+                          className="hero-quick-card"
+                          onClick={() => {
+                            if (!workspacePath) void handlePickWorkspace();
+                            setInspectorTab('code');
+                            setInspectorOpen(true);
+                          }}
+                        >
+                          <span className="hero-quick-icon"><QuickSprite kind="explorer" size={15} /></span>
+                          <strong>Проводник</strong>
+                          <span>Файлы проекта и редактор кода</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="hero-quick-card"
+                          onClick={() => {
+                            setInspectorTab('terminal');
+                            setInspectorOpen(true);
+                          }}
+                        >
+                          <span className="hero-quick-icon"><QuickSprite kind="terminal" size={15} /></span>
+                          <strong>Консоль CMD</strong>
+                          <span>Интерактивный терминал Windows</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
 
                   {bridge.isDesktop && unsignedAccounts.length > 0 && (
                     <div className="empty-google-cta">
@@ -1114,7 +1163,7 @@ export const App: React.FC = () => {
                             });
                           }}
                         >
-                          <Globe size={13} />
+                          <ProviderSprite id={acc.service} size={13} />
                           <span>
                             Войти в {acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, '')}
                           </span>
@@ -1249,6 +1298,13 @@ export const App: React.FC = () => {
                 loadingModels={loadingModels}
                 onSelect={handleSelectProviderAndModel}
                 onRefreshProvider={(pid) => void refreshModelsFor(pid)}
+                onRefreshAccount={(accId) => {
+                  setLoadingModels(true);
+                  void bridge
+                    .refreshAccountModels(accId)
+                    .then(setWebAccounts)
+                    .finally(() => setLoadingModels(false));
+                }}
                 onOpenSettings={(t) => {
                   setSettingsTab(t);
                   setSettingsOpen(true);

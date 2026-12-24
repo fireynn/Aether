@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 380" fill="none">
+  <defs>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#27272a"/>
+    </pattern>
+  </defs>
+  <rect width="1120" height="380" rx="18" fill="#09090b"/>
+  <rect width="1120" height="380" rx="18" fill="url(#dotGrid)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="378.5" rx="17.25" stroke="#27272a" stroke-width="1.5"/>
+
+  <!-- Card 1 -->
+  <g transform="translate(28, 28)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <path d="M37 27C37.9 33.4 41.6 36.1 47 37C41.6 37.9 37.9 40.6 37 47C36.1 40.6 32.4 37.9 27 37C32.4 36.1 36.1 33.4 37 27Z" fill="#fafafa"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">API + Подписки в одном окне</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Google Gemini, ChatGPT, Claude, DeepSeek,</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Perplexity и 11 API-провайдеров в едином пикере.</text>
+  </g>
+
+  <!-- Card 2 -->
+  <g transform="translate(390, 28)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <path d="M29 31L24 37L29 43M45 31L50 37L45 43M39 28L35 46" stroke="#fafafa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">Агент, Проводник и реальный CMD</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Чтение и правка файлов с откатом, встроенный</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">редактор, мини-браузер, MCP и консоль cmd.exe.</text>
+  </g>
+
+  <!-- Card 3 -->
+  <g transform="translate(752, 28)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <path d="M30 26H41L46 31V48H30V26Z" stroke="#fafafa" stroke-width="1.8" stroke-linejoin="round"/>
+    <path d="M41 26V31H46M33 38H43M33 42H40" stroke="#fafafa" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">Нативная генерация PDF и файлов</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Реальный экспорт документов А4 через Chromium</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">printToPDF с карточками скачивания прямо в чате.</text>
+  </g>
+
+  <!-- Card 4 -->
+  <g transform="translate(28, 200)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <rect x="30" y="25" width="14" height="24" rx="3" stroke="#fafafa" stroke-width="1.8"/>
+    <circle cx="37" cy="45" r="1.2" fill="#fafafa"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">Нативный iPhone-клиент (SwiftUI)</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">2 чистые вкладки (Чаты + Настройки), Keychain,</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">подписки прямо в чате, камера, голос и LiveContainer.</text>
+  </g>
+
+  <!-- Card 5 -->
+  <g transform="translate(390, 200)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <circle cx="37" cy="37" r="9" stroke="#fafafa" stroke-width="1.8"/>
+    <path d="M28 37H46M37 28C39.5 30.8 40.5 33.8 40.5 37C40.5 40.2 39.5 43.2 37 46C34.5 43.2 33.5 40.2 33.5 37C33.5 33.8 34.5 30.8 37 28Z" stroke="#fafafa" stroke-width="1.5"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">Wi-Fi шлюз :8080 и LAN Sync</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Подключайтесь с любого ПК к iPhone по Wi-Fi</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">или точке доступа — доступны API и аккаунты.</text>
+  </g>
+
+  <!-- Card 6 -->
+  <g transform="translate(752, 200)">
+    <rect width="340" height="152" rx="14" fill="#111114" stroke="#27272a" stroke-width="1.2"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#18181b" stroke="#3f3f46"/>
+    <path d="M37 26L46 30V37C46 42.5 42.2 46.8 37 48.5C31.8 46.8 28 42.5 28 37V30L37 26Z" stroke="#fafafa" stroke-width="1.8" stroke-linejoin="round"/>
+    <path d="M33.5 37.5L36 40L41 34.5" stroke="#fafafa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="18" y="84" fill="#fafafa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" font-weight="700">Локальное хранение и контроль ₽/$</text>
+    <text x="18" y="108" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">Ключи в Windows DPAPI и iOS Keychain, SQLite,</text>
+    <text x="18" y="126" fill="#a1a1aa" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12.5">подсчёт токенов и расходов со сбросом в 1 клик.</text>
+  </g>
+</svg>

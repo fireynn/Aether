@@ -22,6 +22,7 @@ import {
 } from '@aether/ai-core';
 import type { AetherBridge } from '../adapters/bridge.js';
 import type { McpServerStatus, PhoneGatewayStatus } from '../desktopTypes.js';
+import { AetherMarkSprite, ProviderSprite } from './BrandSprites.js';
 
 export type SettingsTabId = 'accounts' | 'keys' | 'agent' | 'model' | 'prompts' | 'mcp' | 'system';
 
@@ -364,8 +365,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AetherMarkSprite size={20} />
             <strong>Настройки Aether</strong>
-            <span className="mini-chip">v2.0</span>
+            <span className="mini-chip mono">v2.8</span>
           </div>
           <button type="button" className="btn-icon" onClick={onClose}>
             <X size={15} />
@@ -423,7 +425,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {ACCOUNT_TEMPLATES.map((tpl) => (
                   <button key={tpl.service} type="button" className="btn-ghost" onClick={() => void handleAddAccount(tpl)}>
-                    <Plus size={12} />
+                    <ProviderSprite id={tpl.service} size={13} />
+                    <Plus size={11} />
                     {tpl.name}
                   </button>
                 ))}

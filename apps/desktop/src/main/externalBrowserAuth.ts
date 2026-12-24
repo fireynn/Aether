@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { app, session, type CookiesSetDetails } from 'electron';
+import { app, net as electronNet, session, type CookiesSetDetails } from 'electron';
 
 interface CdpCookie {
   name: string;
@@ -16,6 +16,13 @@ interface CdpCookie {
   sameSite?: 'Strict' | 'Lax' | 'None';
 }
 
+interface CdpTarget {
+  id: string;
+  type: string;
+  url?: string;
+  webSocketDebuggerUrl?: string;
+}
+
 export interface ExternalAuthOptions {
   accountId: string;
   partition: string;
@@ -23,6 +30,7 @@ export interface ExternalAuthOptions {
   targetHostHint: string;
   authCookieNames: string[];
   onCookiesSynced?: (signedIn: boolean) => void;
+  onLoginCompleted?: () => void;
 }
 
 const activeAuthProcs = new Map<string, ChildProcess>();
@@ -122,13 +130,44 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Zero-dependency RFC 6455 WebSocket client for localhost CDP JSON-RPC (works on all Node versions)
+async function probeNeedsGstaticMirror(): Promise<boolean> {
+  const check = async (url: string): Promise<boolean> => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 2200);
+      const res = await electronNet.fetch(url, { method: 'GET', signal: ctrl.signal });
+      clearTimeout(t);
+      return res.status >= 200 && res.status < 500;
+    } catch {
+      return false;
+    }
+  };
+  const wwwOk = await check('https://www.gstatic.com/generate_204');
+  if (wwwOk) return false;
+  return await check('https://ssl.gstatic.com/generate_204');
+}
+
+// Zero-dependency RFC 6455 WebSocket client for localhost CDP JSON-RPC + Events
 class LocalCdpClient {
   private socket: net.Socket | null = null;
   private buffer = Buffer.alloc(0);
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private eventHandlers = new Map<string, Set<(params: Record<string, unknown>) => void>>();
   private closed = false;
+
+  onEvent(method: string, handler: (params: Record<string, unknown>) => void): void {
+    let set = this.eventHandlers.get(method);
+    if (!set) {
+      set = new Set();
+      this.eventHandlers.set(method, set);
+    }
+    set.add(handler);
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
 
   async connect(wsUrl: string): Promise<void> {
     const parsed = new URL(wsUrl);
@@ -231,7 +270,6 @@ class LocalCdpClient {
         return;
       }
       if (opcode === 0x09) {
-        // Ping -> Pong
         this.sendFrame(0x0a, payload);
         continue;
       }
@@ -239,6 +277,8 @@ class LocalCdpClient {
         try {
           const msg = JSON.parse(payload.toString('utf8')) as {
             id?: number;
+            method?: string;
+            params?: Record<string, unknown>;
             result?: unknown;
             error?: { message?: string };
           };
@@ -248,6 +288,17 @@ class LocalCdpClient {
               this.pending.delete(msg.id);
               if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
               else p.resolve(msg.result);
+            }
+          } else if (typeof msg.method === 'string') {
+            const handlers = this.eventHandlers.get(msg.method);
+            if (handlers) {
+              for (const fn of handlers) {
+                try {
+                  fn(msg.params || {});
+                } catch {
+                  // ignore
+                }
+              }
             }
           }
         } catch {
@@ -316,12 +367,89 @@ class LocalCdpClient {
       p.reject(new Error('CDP closed'));
     }
     this.pending.clear();
+    this.eventHandlers.clear();
     try {
       this.socket?.destroy();
     } catch {
       // ignore
     }
     this.socket = null;
+  }
+}
+
+// Attach CDP Fetch interceptor to a Chrome page target so www.gstatic.com requests are fulfilled transparently from ssl.gstatic.com
+// (fixes VPN FakeIP SNI breakage where Google "Next" button JS fails to load under VPN!)
+async function attachGstaticFetchMirror(target: CdpTarget): Promise<LocalCdpClient | null> {
+  if (!target.webSocketDebuggerUrl) return null;
+  const pageCdp = new LocalCdpClient();
+  try {
+    await pageCdp.connect(target.webSocketDebuggerUrl);
+    await pageCdp.sendCommand('Fetch.enable', {
+      patterns: [{ urlPattern: 'https://www.gstatic.com/*' }],
+    });
+
+    pageCdp.onEvent('Fetch.requestPaused', (params) => {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+      const reqObj = params.request as { url?: string; method?: string; headers?: Record<string, string> } | undefined;
+      const origUrl = reqObj?.url || '';
+      if (!requestId) return;
+
+      void (async () => {
+        try {
+          if (!origUrl.startsWith('https://www.gstatic.com/')) {
+            await pageCdp.sendCommand('Fetch.continueRequest', { requestId });
+            return;
+          }
+          const mirrorUrl = origUrl.replace('https://www.gstatic.com/', 'https://ssl.gstatic.com/');
+          const fwdHeaders: Record<string, string> = {};
+          for (const [hk, hv] of Object.entries(reqObj?.headers || {})) {
+            const low = hk.toLowerCase();
+            if (low === 'accept' || low === 'accept-language' || low === 'origin' || low === 'referer' || low === 'user-agent') {
+              fwdHeaders[hk] = hv;
+            }
+          }
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          const res = await electronNet.fetch(mirrorUrl, {
+            method: reqObj?.method || 'GET',
+            headers: fwdHeaders,
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+
+          const arrBuf = await res.arrayBuffer();
+          const respHeaders: Array<{ name: string; value: string }> = [];
+          res.headers.forEach((value, name) => {
+            const low = name.toLowerCase();
+            if (low !== 'content-encoding' && low !== 'content-length' && low !== 'transfer-encoding') {
+              respHeaders.push({ name, value });
+            }
+          });
+          // Ensure CORS allows accounts.google.com / gemini.google.com cleanly
+          if (!respHeaders.some((h) => h.name.toLowerCase() === 'access-control-allow-origin')) {
+            respHeaders.push({ name: 'Access-Control-Allow-Origin', value: '*' });
+          }
+
+          await pageCdp.sendCommand('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: res.status,
+            responseHeaders: respHeaders,
+            body: Buffer.from(arrBuf).toString('base64'),
+          });
+        } catch {
+          try {
+            await pageCdp.sendCommand('Fetch.continueRequest', { requestId });
+          } catch {
+            // ignore
+          }
+        }
+      })();
+    });
+
+    return pageCdp;
+  } catch {
+    pageCdp.close();
+    return null;
   }
 }
 
@@ -389,15 +517,17 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
     return { launched: false };
   }
 
-  // If already open for this account, don't duplicate
   const prev = activeAuthProcs.get(opts.accountId);
   if (prev && !prev.killed && prev.exitCode === null) {
     return { launched: true, browserName: path.basename(exe) };
   }
 
-  const port = await getFreeLocalPort();
+  const [port, needsGstaticMirror] = await Promise.all([getFreeLocalPort(), probeNeedsGstaticMirror()]);
   const profileDir = getAuthBrowserProfileDir(opts.accountId);
   fs.mkdirSync(profileDir, { recursive: true });
+
+  // If www.gstatic.com is broken under VPN, start on about:blank briefly so our CDP Fetch mirror attaches BEFORE loading Google!
+  const initialArgUrl = needsGstaticMirror ? 'about:blank' : opts.loginUrl;
 
   const proc = spawn(
     exe,
@@ -408,7 +538,7 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
       '--no-default-browser-check',
       '--disable-default-apps',
       '--window-size=980,760',
-      `--app=${opts.loginUrl}`,
+      `--app=${initialArgUrl}`,
     ],
     {
       detached: false,
@@ -418,15 +548,20 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
 
   activeAuthProcs.set(opts.accountId, proc);
   let exited = false;
+  let completedCallbackFired = false;
+  const pageMirrors = new Map<string, LocalCdpClient>();
+
   proc.on('exit', () => {
     exited = true;
+    for (const m of pageMirrors.values()) m.close();
+    pageMirrors.clear();
     if (activeAuthProcs.get(opts.accountId) === proc) {
       activeAuthProcs.delete(opts.accountId);
     }
     opts.onCookiesSynced?.(false);
   });
 
-  // Monitor CDP in background: sync cookies continuously & auto-close once user lands signed-in on target app
+  // Monitor CDP in background: mirror www.gstatic.com -> ssl.gstatic.com under VPN + continuously sync cookies
   void (async () => {
     let browserWsUrl: string | null = null;
     for (let i = 0; i < 40 && !exited; i++) {
@@ -435,7 +570,7 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
         browserWsUrl = ver.webSocketDebuggerUrl;
         break;
       }
-      await sleep(300);
+      await sleep(250);
     }
 
     if (!browserWsUrl || exited) return;
@@ -447,13 +582,43 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
       return;
     }
 
+    let navigatedInitial = !needsGstaticMirror;
     let lastCookieCount = 0;
     let signedInSince = 0;
 
     try {
       while (!exited) {
-        await sleep(1500);
-        if (exited) break;
+        const targets = (await fetchLocalJson<CdpTarget[]>(`http://127.0.0.1:${port}/json/list`)) || [];
+        const pages = targets.filter((t) => t.type === 'page');
+
+        // Attach gstatic Fetch mirror to every open page target when VPN breaks www.gstatic.com
+        if (needsGstaticMirror) {
+          for (const pg of pages) {
+            if (!pageMirrors.has(pg.id) && pg.webSocketDebuggerUrl) {
+              const mirrorClient = await attachGstaticFetchMirror(pg);
+              if (mirrorClient) {
+                pageMirrors.set(pg.id, mirrorClient);
+                // Navigate the initial about:blank page to loginUrl right AFTER Fetch mirror is armed!
+                if (!navigatedInitial && (pg.url === 'about:blank' || !pg.url)) {
+                  navigatedInitial = true;
+                  try {
+                    await mirrorClient.sendCommand('Page.navigate', { url: opts.loginUrl });
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          }
+          // Cleanup closed mirrors
+          const aliveIds = new Set(pages.map((p) => p.id));
+          for (const [tid, client] of pageMirrors.entries()) {
+            if (!aliveIds.has(tid) || client.isClosed) {
+              client.close();
+              pageMirrors.delete(tid);
+            }
+          }
+        }
 
         let cookies: CdpCookie[] = [];
         try {
@@ -463,10 +628,8 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
           break;
         }
 
-        const targets = (await fetchLocalJson<Array<{ url?: string; type?: string }>>(`http://127.0.0.1:${port}/json/list`)) || [];
-        const pageUrls = targets.filter((t) => t.type === 'page').map((t) => (t.url || '').toLowerCase());
+        const pageUrls = pages.map((t) => (t.url || '').toLowerCase());
         if (pageUrls.length === 0) {
-          // User closed the login window
           if (cookies.length > 0) {
             await importCdpCookiesToPartition(opts.partition, cookies);
           }
@@ -500,13 +663,16 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
           if (signedInSince === 0) {
             signedInSince = Date.now();
           } else if (Date.now() - signedInSince >= 2000) {
-            // Final flush of all cookies after app finishes settling, then cleanly close Chrome
             await importCdpCookiesToPartition(opts.partition, cookies);
             opts.onCookiesSynced?.(true);
+            if (!completedCallbackFired) {
+              completedCallbackFired = true;
+              opts.onLoginCompleted?.();
+            }
             try {
               await cdp.sendCommand('Browser.close');
             } catch {
-              // fallback kill below
+              // fallback kill
             }
             await sleep(400);
             if (!exited) {
@@ -519,8 +685,12 @@ export async function launchIsolatedBrowserLogin(opts: ExternalAuthOptions): Pro
             break;
           }
         }
+
+        await sleep(navigatedInitial ? 1200 : 250);
       }
     } finally {
+      for (const m of pageMirrors.values()) m.close();
+      pageMirrors.clear();
       cdp.close();
     }
   })();

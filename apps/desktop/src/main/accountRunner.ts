@@ -17,6 +17,56 @@ export interface AccountTurnCallbacks {
   onToken: (delta: string) => void;
 }
 
+export interface ThreadUrlStore {
+  get(conversationId: string, accountId: string): string | null;
+  set(conversationId: string, accountId: string, url: string): void;
+  clearAccount(accountId: string): void;
+}
+
+const DEEP_QUERY_HELPER_JS = `
+function deepQueryAll(root, selector) {
+  const results = [];
+  try { results.push(...root.querySelectorAll(selector)); } catch (_) {}
+  const stack = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || !cur.querySelectorAll) continue;
+    const elems = cur.querySelectorAll('*');
+    for (const el of elems) {
+      if (el.shadowRoot) {
+        try { results.push(...el.shadowRoot.querySelectorAll(selector)); } catch (_) {}
+        stack.push(el.shadowRoot);
+      }
+    }
+  }
+  return results;
+}
+function findBestEditor(inputSels) {
+  for (const s of inputSels) {
+    const nodes = deepQueryAll(document, s);
+    for (const el of nodes) {
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        const r = el.getBoundingClientRect();
+        if (r.width > 10 && r.height > 8) return el;
+      }
+    }
+  }
+  const all = deepQueryAll(document, 'textarea, [contenteditable], [role="textbox"]');
+  let best = null;
+  let bestScore = -1;
+  for (const el of all) {
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    if (!el.isContentEditable && el.tagName !== 'TEXTAREA' && el.getAttribute('role') !== 'textbox') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 20 || r.height < 10) continue;
+    const score = r.top + r.width * 0.25;
+    if (score > bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+}
+`;
+
 const SERVICE_META: Record<
   WebAccountProfile['service'],
   {
@@ -31,17 +81,52 @@ const SERVICE_META: Record<
   }
 > = {
   gemini: {
-    inputSelectors: ['rich-textarea div[contenteditable="true"]', 'div.ql-editor[contenteditable="true"]', 'div[contenteditable="true"]'],
-    sendSelectors: ['button.send-button', 'button[aria-label*="Send"]', 'button[aria-label*="Отправить"]', 'button[mattooltip*="Send"]'],
-    responseSelectors: ['model-response .markdown', 'message-content .markdown', 'model-response'],
-    stopSelectors: ['button[aria-label*="Stop"]', 'button[aria-label*="Остановить"]', 'button.stop-button'],
-    modelButtonSelectors: ['button[data-test-id="bard-mode-menu-button"]', 'button.gds-mode-switch-button', 'bard-mode-switcher button'],
+    inputSelectors: [
+      'rich-textarea .ql-editor',
+      'rich-textarea [contenteditable]',
+      'div.ql-editor',
+      '[role="textbox"]',
+      '[aria-label*="Спросить"]',
+      '[aria-label*="Ask"]',
+      '[aria-label*="Введите"]',
+      '[contenteditable]',
+      'textarea',
+    ],
+    sendSelectors: [
+      'button.send-button',
+      'button[aria-label*="Отправить"]',
+      'button[aria-label*="Send"]',
+      'button[mattooltip*="Send"]',
+      'button[mattooltip*="Отправить"]',
+      '.send-button-container button',
+    ],
+    responseSelectors: [
+      'model-response .markdown',
+      'message-content .markdown',
+      'response-container .markdown',
+      '.response-container-content .markdown',
+      'model-response',
+      'message-content',
+    ],
+    stopSelectors: [
+      'button[aria-label*="Stop"]',
+      'button[aria-label*="Остановить"]',
+      'button.stop-button',
+      '.stop-icon',
+    ],
+    modelButtonSelectors: [
+      'button[data-test-id="bard-mode-menu-button"]',
+      'button.gds-mode-switch-button',
+      'bard-mode-switcher button',
+      '[data-test-id="logo-pill-btn"]',
+      'header button',
+    ],
     newChatUrl: 'https://gemini.google.com/app',
     authHostPatterns: ['accounts.google.com'],
     authCookieNames: ['SID', '__Secure-1PSID', '__Secure-3PSID', 'SAPISID', 'SSID'],
   },
   chatgpt: {
-    inputSelectors: ['#prompt-textarea', 'div.ProseMirror[contenteditable="true"]', 'textarea'],
+    inputSelectors: ['#prompt-textarea', 'div.ProseMirror', '[contenteditable]', 'textarea'],
     sendSelectors: ['button[data-testid="send-button"]', 'button[aria-label*="Send"]', 'button[aria-label*="Отправить"]'],
     responseSelectors: ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'],
     stopSelectors: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop"]'],
@@ -51,8 +136,8 @@ const SERVICE_META: Record<
     authCookieNames: ['__Secure-next-auth.session-token', '__Secure-next-auth.session-token.0', '_puid'],
   },
   claude: {
-    inputSelectors: ['div.ProseMirror[contenteditable="true"]', 'div[contenteditable="true"]'],
-    sendSelectors: ['button[aria-label*="Send"]', 'button[type="submit"]'],
+    inputSelectors: ['div.ProseMirror', '[contenteditable]', 'textarea'],
+    sendSelectors: ['button[aria-label*="Send"]', 'button[aria-label*="Отправить"]', 'button[type="submit"]'],
     responseSelectors: ['.font-claude-message', '[data-testid="chat-message-content"]'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: ['button[data-testid="model-selector-dropdown"]', 'button[aria-haspopup="menu"]'],
@@ -61,7 +146,7 @@ const SERVICE_META: Record<
     authCookieNames: ['sessionKey', 'lastActiveOrg'],
   },
   deepseek: {
-    inputSelectors: ['textarea#chat-input', 'textarea'],
+    inputSelectors: ['textarea#chat-input', 'textarea[placeholder]', 'textarea', '[contenteditable]'],
     sendSelectors: ['div[role="button"][aria-disabled="false"]', 'button[type="submit"]'],
     responseSelectors: ['.ds-markdown', '.markdown-body'],
     stopSelectors: ['button[aria-label*="Stop"]'],
@@ -71,34 +156,37 @@ const SERVICE_META: Record<
     authCookieNames: ['ds_session_id', 'userToken', 'HWSID'],
   },
   mistral: {
-    inputSelectors: ['textarea', 'div[contenteditable="true"]'],
+    inputSelectors: ['textarea', '[contenteditable]'],
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
+    newChatUrl: 'https://chat.mistral.ai/chat',
     authHostPatterns: ['auth.mistral.ai', '/login'],
     authCookieNames: ['ory_kratos_session', 'session'],
   },
   qwen: {
-    inputSelectors: ['textarea', 'div[contenteditable="true"]'],
+    inputSelectors: ['textarea', '[contenteditable]'],
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.markdown-body', '.prose'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
+    newChatUrl: 'https://chat.qwen.ai/',
     authHostPatterns: ['/login'],
     authCookieNames: ['token', 'ssxmod_itna'],
   },
   perplexity: {
-    inputSelectors: ['textarea', 'div[contenteditable="true"]'],
+    inputSelectors: ['textarea', '[contenteditable]'],
     sendSelectors: ['button[aria-label*="Submit"]', 'button[type="submit"]'],
     responseSelectors: ['.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
     modelButtonSelectors: [],
+    newChatUrl: 'https://www.perplexity.ai/',
     authHostPatterns: ['/login'],
     authCookieNames: ['__Secure-next-auth.session-token', 'pplx.session-id'],
   },
   custom: {
-    inputSelectors: ['textarea', 'div[contenteditable="true"]'],
+    inputSelectors: ['textarea', '[contenteditable]'],
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.markdown', '.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
@@ -131,6 +219,40 @@ function getDirectLoginUrl(profile: WebAccountProfile): string {
   }
 }
 
+function normalizeUrlForCompare(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return raw.trim().replace(/\/+$/, '');
+  }
+}
+
+function isConcreteThreadUrl(service: WebAccountProfile['service'], rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const p = u.pathname.replace(/\/+$/, '');
+    switch (service) {
+      case 'gemini':
+        return /^\/app\/[a-zA-Z0-9_-]{4,}/.test(p);
+      case 'chatgpt':
+        return /^\/c\/[a-zA-Z0-9_-]{4,}/.test(p);
+      case 'claude':
+        return /^\/chat\/[a-zA-Z0-9_-]{4,}/.test(p);
+      case 'deepseek':
+        return /^\/a\/chat\/s\/[a-zA-Z0-9_-]{4,}/.test(p);
+      case 'perplexity':
+        return /^\/search\/.+/.test(p);
+      case 'mistral':
+        return /^\/chat\/[a-zA-Z0-9_-]{4,}/.test(p);
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -142,9 +264,27 @@ export class AccountSessionManager {
   private discoveredModelsCache = new Map<string, string[]>();
   private gstaticMirrorNeeded: boolean | null = null;
   private gstaticLastProbeAt = 0;
+  private threadStore?: ThreadUrlStore;
   private onAccountsChanged?: () => void;
+  private onModelsDiscovered?: (accountId: string, models: string[]) => void;
 
   constructor(private readonly phoneBridge: PhoneBridge) {}
+
+  setThreadUrlStore(store: ThreadUrlStore): void {
+    this.threadStore = store;
+  }
+
+  setOnAccountsChanged(cb: () => void): void {
+    this.onAccountsChanged = cb;
+  }
+
+  setOnModelsDiscovered(cb: (accountId: string, models: string[]) => void): void {
+    this.onModelsDiscovered = cb;
+  }
+
+  getDiscoveredModels(accountId: string): string[] {
+    return this.discoveredModelsCache.get(accountId) || [];
+  }
 
   private async probeGstaticMirrorNeeded(): Promise<boolean> {
     const now = Date.now();
@@ -154,7 +294,7 @@ export class AccountSessionManager {
     const checkUrl = async (url: string): Promise<boolean> => {
       try {
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 2500);
+        const t = setTimeout(() => ctrl.abort(), 2200);
         const res = await net.fetch(url, { method: 'GET', signal: ctrl.signal });
         clearTimeout(t);
         return res.status >= 200 && res.status < 500;
@@ -177,12 +317,9 @@ export class AccountSessionManager {
     if (this.configuredPartitions.has(partition)) return;
     this.configuredPartitions.add(partition);
     const ses = session.fromPartition(partition);
-    // Keep JS navigator.userAgent and HTTP User-Agent 100% identical (native Chromium engine version, no Electron token)
     const nativeCleanUA = cleanNativeElectronUA(ses.getUserAgent());
     ses.setUserAgent(nativeCleanUA);
 
-    // If www.gstatic.com is blocked/unreachable on the user's network (e.g. TLS reset/FakeIP timeout),
-    // mirror static Google Sign-In/Gemini JS & CSS to ssl.gstatic.com so Google's "Next" button loads cleanly.
     ses.webRequest.onBeforeRequest({ urls: ['https://www.gstatic.com/*'] }, (details, callback) => {
       if (this.gstaticMirrorNeeded) {
         callback({
@@ -198,7 +335,6 @@ export class AccountSessionManager {
       this.gstaticLastProbeAt = Date.now();
     });
 
-    // When mirroring www.gstatic.com -> ssl.gstatic.com, ensure Google's CSP allows ssl.gstatic.com everywhere
     ses.webRequest.onHeadersReceived({ urls: ['https://*.google.com/*'] }, (details, callback) => {
       if (!this.gstaticMirrorNeeded || !details.responseHeaders) {
         callback({ responseHeaders: details.responseHeaders });
@@ -220,16 +356,12 @@ export class AccountSessionManager {
     });
   }
 
-  setOnAccountsChanged(cb: () => void): void {
-    this.onAccountsChanged = cb;
-  }
-
   async openAccountWindow(profile: WebAccountProfile): Promise<void> {
     const signed = await this.checkAccountSignedIn(profile);
     const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
     const targetUrl = !signed ? getDirectLoginUrl(profile) : profile.url;
 
-    // When NOT signed in, launch an isolated real Chrome/Edge window so Google "Next", 2FA, Passkeys & VPN work 100% natively!
+    // Launch real isolated Chrome/Edge for login so Google "Next" works 100% (with AND without VPN!)
     if (!signed) {
       let targetHost = 'gemini.google.com';
       try {
@@ -247,7 +379,6 @@ export class AccountSessionManager {
         onCookiesSynced: (nowSigned) => {
           this.onAccountsChanged?.();
           if (nowSigned) {
-            // Destroy stale pre-auth Electron window if any so next turn loads fresh with imported cookies
             const stale = this.windows.get(profile.id);
             if (stale && !stale.isDestroyed()) {
               stale.destroy();
@@ -255,13 +386,18 @@ export class AccountSessionManager {
             }
           }
         },
+        onLoginCompleted: () => {
+          // Immediately discover REAL models in the user's account right after login finishes!
+          setTimeout(() => {
+            void this.discoverAccountModels(profile);
+          }, 900);
+        },
       });
       if (ext.launched) {
         return;
       }
     }
 
-    // Already signed in (or no Chrome/Edge installed): open Electron BrowserWindow with the synced session cookies
     const win = await this.ensureWindow(profile, true, targetUrl);
     if (!signed && profile.service === 'gemini') {
       const current = win.webContents.getURL();
@@ -274,7 +410,6 @@ export class AccountSessionManager {
     win.focus();
   }
 
-  // Honest service-specific auth cookie check (avoids false positives from Cloudflare / consent cookies)
   async checkAccountSignedIn(profile: WebAccountProfile): Promise<boolean> {
     try {
       const ses = session.fromPartition(profile.partition);
@@ -289,7 +424,6 @@ export class AccountSessionManager {
         );
       }
 
-      // Fallback for custom services: require at least one non-CF session/auth-like cookie
       return cookies.some((c) => /sess|token|auth|sid|uid|login/i.test(c.name));
     } catch {
       return false;
@@ -297,18 +431,14 @@ export class AccountSessionManager {
   }
 
   getAccountModels(profile: WebAccountProfile): string[] {
-    const base = ACCOUNT_MODEL_PRESETS[profile.service] || ACCOUNT_MODEL_PRESETS.custom;
-    const extra = this.discoveredModelsCache.get(profile.id) || [];
-    const merged = [...base];
-    for (const m of extra) {
-      if (m && !merged.some((x) => x.toLowerCase() === m.toLowerCase())) {
-        merged.push(m);
-      }
+    const discovered = this.discoveredModelsCache.get(profile.id);
+    if (discovered && discovered.length > 0) {
+      return discovered;
     }
-    return merged;
+    return ACCOUNT_MODEL_PRESETS[profile.service] || ACCOUNT_MODEL_PRESETS.custom;
   }
 
-  // Actively probe the loaded account page's model switcher to discover live models (e.g. Gemini 2.5, o3, Harbon, etc.)
+  // Live Shadow-DOM model scraper (supports Gemini 2026 Helium/Neon/Carbon, ChatGPT, Claude, DeepSeek)
   async discoverAccountModels(profile: WebAccountProfile): Promise<string[]> {
     const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
     if (meta.modelButtonSelectors.length === 0) {
@@ -319,41 +449,80 @@ export class AccountSessionManager {
       const signed = await this.checkAccountSignedIn(profile);
       if (!signed) return this.getAccountModels(profile);
 
-      const win = await this.ensureWindow(profile, false);
+      const win = await this.ensureWindow(profile, false, meta.newChatUrl || profile.url);
       const wc = win.webContents;
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         if (!wc.isLoading()) break;
         await sleep(250);
       }
+      await sleep(1200);
 
+      const isGemini = profile.service === 'gemini';
       const found = (await wc.executeJavaScript(`(async () => {
+        ${DEEP_QUERY_HELPER_JS}
         const btnSels = ${JSON.stringify(meta.modelButtonSelectors)};
+        const isGemini = ${isGemini ? 'true' : 'false'};
         let trigger = null;
         for (const s of btnSels) {
-          const el = document.querySelector(s);
-          if (el && el.offsetParent !== null) { trigger = el; break; }
+          const nodes = deepQueryAll(document, s);
+          for (const el of nodes) {
+            const r = el.getBoundingClientRect();
+            const t = (el.innerText || el.textContent || '').trim();
+            if (r.width > 20 && r.height > 16 && r.top < 150) {
+              if (isGemini) {
+                if (/gemini|helium|neon|carbon|flash|pro|авто/i.test(t) && t.length < 48) { trigger = el; break; }
+              } else if (t.length > 0 && t.length < 48) {
+                trigger = el; break;
+              }
+            }
+          }
+          if (trigger) break;
         }
-        if (!trigger) return [];
-        const names = [];
-        const curLabel = (trigger.innerText || '').split('\\n')[0].trim();
-        if (curLabel && curLabel.length >= 2 && curLabel.length <= 42) names.push(curLabel);
-
-        trigger.click();
-        await new Promise(r => setTimeout(r, 320));
-        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"]'));
-        for (const item of items) {
-          if (item.offsetParent === null) continue;
-          const firstLine = (item.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean)[0] || '';
-          if (firstLine.length >= 2 && firstLine.length <= 42 && !/upgrade|plus|pro plan|settings|log out|выйти/i.test(firstLine)) {
-            names.push(firstLine);
+        if (!trigger && isGemini) {
+          const allBtns = deepQueryAll(document, 'button, [role="button"]');
+          for (const b of allBtns) {
+            const r = b.getBoundingClientRect();
+            const t = (b.innerText || b.textContent || '').trim();
+            if (r.top < 140 && r.width > 40 && /gemini/i.test(t) && t.length < 48) {
+              trigger = b; break;
+            }
           }
         }
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        return Array.from(new Set(names)).slice(0, 14);
+        if (!trigger) return [];
+
+        trigger.click();
+        await new Promise(r => setTimeout(r, 550));
+
+        const items = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [data-test-id*="mode"] button, [role="menu"] button');
+        const out = [];
+        const seen = new Set();
+        for (const el of items) {
+          const r = el.getBoundingClientRect();
+          if (r.width < 60 || r.height < 24) continue;
+          const htmlLow = (el.innerHTML || '').toLowerCase();
+          const isLocked = el.disabled || el.getAttribute('aria-disabled') === 'true' || htmlLow.includes('>lock<') || htmlLow.includes('lock_outline') || htmlLow.includes('data-mat-icon-name="lock"');
+          if (isLocked) continue;
+          const lines = (el.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean);
+          if (lines.length === 0) continue;
+          const title = lines[0];
+          if (title.length < 2 || title.length > 48) continue;
+          if (/уровень рассуждений|upgrade|plus|pro plan|settings|настройки|log out|sign out|выйти|подписк/i.test(title)) continue;
+          let label = title;
+          if (lines.length >= 2 && lines[1].length >= 2 && lines[1].length <= 24 && !lines[1].includes('...')) {
+            label = title + ' · ' + lines[1];
+          }
+          const key = label.toLowerCase();
+          if (!seen.has(key)) { seen.add(key); out.push(label); }
+        }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+        const backdrop = document.querySelector('.cdk-overlay-backdrop');
+        if (backdrop) backdrop.click();
+        return out.slice(0, 16);
       })()`)) as string[];
 
       if (Array.isArray(found) && found.length > 0) {
         this.discoveredModelsCache.set(profile.id, found);
+        this.onModelsDiscovered?.(profile.id, found);
         this.onAccountsChanged?.();
       }
     } catch {
@@ -370,6 +539,7 @@ export class AccountSessionManager {
     this.windows.delete(profile.id);
     this.lastConversationByAccount.delete(profile.id);
     this.discoveredModelsCache.delete(profile.id);
+    this.threadStore?.clearAccount(profile.id);
 
     const ses = session.fromPartition(profile.partition);
     await ses.clearStorageData();
@@ -408,7 +578,7 @@ export class AccountSessionManager {
       width: 1120,
       height: 780,
       show,
-      title: profile.service === 'gemini' ? 'Вход в Google — Aether' : `Aether — ${profile.label}`,
+      title: profile.service === 'gemini' ? 'Google (Gemini) — Aether' : `Aether — ${profile.label}`,
       backgroundColor: '#09090b',
       autoHideMenuBar: true,
       webPreferences: {
@@ -422,7 +592,6 @@ export class AccountSessionManager {
     const cleanUa = cleanNativeElectronUA(win.webContents.getUserAgent());
     win.webContents.setUserAgent(cleanUa);
 
-    // Allow OAuth popups (e.g. "Continue with Google" in ChatGPT/Claude/Perplexity) inside the same partition
     win.webContents.setWindowOpenHandler(() => {
       return {
         action: 'allow',
@@ -448,7 +617,6 @@ export class AccountSessionManager {
       });
     });
 
-    // Refresh sign-in status live whenever navigation finishes or user closes the login window
     win.webContents.on('did-finish-load', () => {
       this.onAccountsChanged?.();
     });
@@ -476,10 +644,14 @@ export class AccountSessionManager {
   ): Promise<void> {
     try {
       await wc.executeJavaScript(`(() => {
+        ${DEEP_QUERY_HELPER_JS}
         const stopSels = ${JSON.stringify(meta.stopSelectors)};
         for (const s of stopSels) {
-          const btn = document.querySelector(s);
-          if (btn && btn.offsetParent !== null) { btn.click(); return true; }
+          const btns = deepQueryAll(document, s);
+          for (const btn of btns) {
+            const r = btn.getBoundingClientRect();
+            if (r.width > 8 && r.height > 8) { btn.click(); return true; }
+          }
         }
         return false;
       })()`);
@@ -490,39 +662,67 @@ export class AccountSessionManager {
 
   private async trySelectAccountModel(
     wc: Electron.WebContents,
+    service: WebAccountProfile['service'],
     meta: (typeof SERVICE_META)[WebAccountProfile['service']],
     selectedModel?: string
   ): Promise<void> {
     const clean = selectedModel?.trim();
-    if (!clean || clean.toLowerCase().startsWith('auto') || meta.modelButtonSelectors.length === 0) {
+    if (
+      !clean ||
+      clean.toLowerCase().startsWith('auto') ||
+      clean.toLowerCase().startsWith('авто') ||
+      meta.modelButtonSelectors.length === 0
+    ) {
       return;
     }
+    const parts = clean
+      .split('·')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 1);
+    if (parts.length === 0) return;
+
     try {
       await wc.executeJavaScript(`(async () => {
-        const target = ${JSON.stringify(clean.toLowerCase())};
+        ${DEEP_QUERY_HELPER_JS}
+        const parts = ${JSON.stringify(parts)};
         const btnSels = ${JSON.stringify(meta.modelButtonSelectors)};
+        const isGemini = ${service === 'gemini' ? 'true' : 'false'};
         let trigger = null;
         for (const s of btnSels) {
-          const el = document.querySelector(s);
-          if (el && el.offsetParent !== null) { trigger = el; break; }
+          const nodes = deepQueryAll(document, s);
+          for (const el of nodes) {
+            const r = el.getBoundingClientRect();
+            const t = (el.innerText || el.textContent || '').trim();
+            if (r.width > 20 && r.height > 16 && r.top < 150) {
+              if (isGemini) {
+                if (/gemini|helium|neon|carbon|flash|pro|авто/i.test(t) && t.length < 48) { trigger = el; break; }
+              } else if (t.length > 0 && t.length < 48) {
+                trigger = el; break;
+              }
+            }
+          }
+          if (trigger) break;
         }
         if (!trigger) return false;
         const curText = (trigger.innerText || '').toLowerCase();
-        if (curText.includes(target)) return true;
+        if (parts.some(p => p.length > 2 && curText.includes(p))) return true;
         trigger.click();
-        await new Promise(r => setTimeout(r, 260));
-        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li'));
-        const match = items.find(el => {
-          if (el === trigger || el.offsetParent === null) return false;
+        await new Promise(r => setTimeout(r, 320));
+        const items = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [role="menu"] button');
+        for (const el of items) {
+          if (el === trigger) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 40 || r.height < 20) continue;
           const t = (el.innerText || '').trim().toLowerCase();
-          return t.length > 1 && t.length < 90 && t.includes(target);
-        });
-        if (match) {
-          match.click();
-          await new Promise(r => setTimeout(r, 180));
-          return true;
+          if (t && parts.some(p => t.includes(p))) {
+            el.click();
+            await new Promise(r => setTimeout(r, 220));
+            return true;
+          }
         }
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+        const backdrop = document.querySelector('.cdk-overlay-backdrop');
+        if (backdrop) backdrop.click();
         return false;
       })()`);
     } catch {
@@ -550,104 +750,133 @@ export class AccountSessionManager {
       prompt,
       images,
       skipContextHandoff,
-      startFreshChat,
       signal,
       callbacks,
     } = params;
     const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
-    const displayModel =
-      selectedModel && !selectedModel.toLowerCase().startsWith('auto')
-        ? selectedModel
-        : 'Подписка (Аккаунт)';
+    const isAutoModel =
+      !selectedModel ||
+      selectedModel.toLowerCase().startsWith('auto') ||
+      selectedModel.toLowerCase().startsWith('авто');
+    const displayModel = isAutoModel ? 'Авто' : selectedModel!;
 
     callbacks.onMeta(profile.label, displayModel);
 
-    const win = await this.ensureWindow(profile, false);
+    // 1-to-1 Persistent Thread URL Mapping: zero duplicate chat spam!
+    const savedThreadUrl = this.threadStore?.get(conversationId, profile.id) || null;
+    const desiredInitialUrl = savedThreadUrl || meta.newChatUrl || profile.url;
+    const win = await this.ensureWindow(profile, false, desiredInitialUrl);
     const wc = win.webContents;
 
-    // Optional fresh web thread when switching to a brand-new conversation
-    const prevConv = this.lastConversationByAccount.get(profile.id);
-    if (startFreshChat && !skipContextHandoff && prevConv !== conversationId && meta.newChatUrl) {
-      try {
-        await win.loadURL(meta.newChatUrl);
-        await sleep(500);
-      } catch {
-        // continue on existing page
+    const currentUrl = wc.getURL();
+    if (savedThreadUrl) {
+      // Resume the EXACT saved remote thread for this Aether chat if not already on it
+      if (normalizeUrlForCompare(currentUrl) !== normalizeUrlForCompare(savedThreadUrl)) {
+        try {
+          await win.loadURL(savedThreadUrl);
+        } catch {
+          // continue
+        }
+      }
+    } else {
+      // Brand new Aether chat: ONLY open newChatUrl if currently inside a DIFFERENT older thread!
+      const onOldThread = isConcreteThreadUrl(profile.service, currentUrl);
+      const onAuthPage = meta.authHostPatterns.some((p) => currentUrl.toLowerCase().includes(p));
+      if ((onOldThread || onAuthPage || !currentUrl || currentUrl === 'about:blank') && meta.newChatUrl) {
+        try {
+          await win.loadURL(meta.newChatUrl);
+        } catch {
+          // continue
+        }
       }
     }
 
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 35; i++) {
       if (signal.aborted) throw new Error('Генерация остановлена.');
       if (!wc.isLoading()) break;
       await sleep(250);
     }
 
-    // Check for login or human verification (NEVER bypass CAPTCHA/login!)
-    const checkResult = (await wc.executeJavaScript(`(() => {
-      const href = location.href.toLowerCase();
-      const authPatterns = ${JSON.stringify(meta.authHostPatterns)};
-      const needsAuth = authPatterns.some(p => href.includes(p));
-      const bodyText = (document.body?.innerText || '').toLowerCase();
-      const hasCaptcha = Boolean(
-        document.querySelector('iframe[src*="turnstile"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #cf-turnstile') ||
-        bodyText.includes('verify you are human') ||
-        bodyText.includes('подтвердите, что вы человек')
-      );
-      const inputSels = ${JSON.stringify(meta.inputSelectors)};
-      let hasInput = false;
-      for (const s of inputSels) {
-        if (document.querySelector(s)) { hasInput = true; break; }
-      }
-      return { href, needsAuth, hasCaptcha, hasInput };
-    })()`)) as { href: string; needsAuth: boolean; hasCaptcha: boolean; hasInput: boolean };
+    // Wait up to 8s for SPA input box (using Shadow DOM + isContentEditable + collapsed-bar activation!)
+    let checkResult: { href: string; needsAuth: boolean; hasCaptcha: boolean; hasInput: boolean } = {
+      href: '',
+      needsAuth: false,
+      hasCaptcha: false,
+      hasInput: false,
+    };
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (signal.aborted) throw new Error('Генерация остановлена.');
+      checkResult = (await wc.executeJavaScript(`(() => {
+        ${DEEP_QUERY_HELPER_JS}
+        const href = location.href.toLowerCase();
+        const authPatterns = ${JSON.stringify(meta.authHostPatterns)};
+        const needsAuth = authPatterns.some(p => href.includes(p));
+        const bodyText = (document.body?.innerText || '').toLowerCase();
+        const hasCaptcha = Boolean(
+          document.querySelector('iframe[src*="turnstile"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #cf-turnstile') ||
+          bodyText.includes('verify you are human') ||
+          bodyText.includes('подтвердите, что вы человек')
+        );
+        const inputSels = ${JSON.stringify(meta.inputSelectors)};
+        let editor = findBestEditor(inputSels);
+        if (!editor) {
+          const placeholders = deepQueryAll(document, 'rich-textarea, [placeholder], [data-placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
+          for (const p of placeholders) {
+            const r = p.getBoundingClientRect();
+            if (r.width > 40 && r.height > 16) { p.click(); break; }
+          }
+          editor = findBestEditor(inputSels);
+        }
+        return { href, needsAuth, hasCaptcha, hasInput: Boolean(editor) };
+      })()`)) as typeof checkResult;
+
+      if (checkResult.needsAuth || checkResult.hasCaptcha || checkResult.hasInput) break;
+      await sleep(400);
+    }
 
     if (checkResult.needsAuth || checkResult.hasCaptcha || !checkResult.hasInput) {
       const reason = checkResult.hasCaptcha
         ? 'сайт запросил проверку безопасности (CAPTCHA)'
         : checkResult.needsAuth
           ? 'требуется вход в аккаунт'
-          : 'поле ввода чата не найдено (возможно, сессия истекла)';
+          : 'поле ввода чата не найдено (возможно, сессия истекла или страница не догрузилась)';
       throw new Error(
-        `ACCOUNT_ATTENTION:${profile.id}:Аккаунт «${profile.label}»: ${reason}. Нажмите «Открыть окно аккаунта» выше, войдите или пройдите проверку вручную и повторите отправку.`
+        `ACCOUNT_ATTENTION:${profile.id}:Аккаунт «${profile.label}»: ${reason}. Нажмите «Открыть окно аккаунта» выше, проверьте чат и повторите отправку.`
       );
     }
 
-    await this.trySelectAccountModel(wc, meta, selectedModel);
+    await this.trySelectAccountModel(wc, profile.service, meta, selectedModel);
 
+    // Only prepend brief context if this Aether chat has NO saved thread in this service yet AND had prior messages in another provider
     const prevMessages = history.slice(0, -1);
-    const lastAssistant = [...prevMessages].reverse().find((m) => m.role === 'assistant');
-    const switchedMidChat =
-      !skipContextHandoff &&
-      prevMessages.length > 0 &&
-      (prevConv !== conversationId || (lastAssistant && lastAssistant.provider !== profile.label));
-
+    const shouldCarryContext = !savedThreadUrl && !skipContextHandoff && prevMessages.length > 0;
     let effectivePrompt = prompt.trim();
-    if (switchedMidChat) {
+    if (shouldCarryContext) {
       const snippet = prevMessages
-        .slice(-6)
-        .map((m) => `${m.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${m.content.slice(0, 1200)}`)
+        .slice(-4)
+        .map((m) => `${m.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${m.content.slice(0, 900)}`)
         .join('\n\n');
-      effectivePrompt = `Контекст предыдущих сообщений нашего диалога:\n${snippet}\n\nНовый запрос:\n${effectivePrompt || 'Посмотри изображение и помоги решить задачу.'}`;
+      effectivePrompt = `Контекст предыдущих сообщений:\n${snippet}\n\nЗапрос:\n${effectivePrompt || 'Посмотри изображение и помоги.'}`;
     }
 
     const beforeState = (await wc.executeJavaScript(`(() => {
+      ${DEEP_QUERY_HELPER_JS}
       const sels = ${JSON.stringify(meta.responseSelectors)};
       for (const s of sels) {
-        const nodes = document.querySelectorAll(s);
+        const nodes = deepQueryAll(document, s);
         if (nodes.length > 0) {
           const last = nodes[nodes.length - 1];
-          return { count: nodes.length, lastText: (last.innerText || '').trim() };
+          return { count: nodes.length, lastText: (last.innerText || last.textContent || '').trim() };
         }
       }
       return { count: 0, lastText: '' };
     })()`)) as { count: number; lastText: string };
 
     await wc.executeJavaScript(`(() => {
-      const sels = ${JSON.stringify(meta.inputSelectors)};
-      for (const s of sels) {
-        const el = document.querySelector(s);
-        if (el) { el.focus(); return true; }
-      }
+      ${DEEP_QUERY_HELPER_JS}
+      const el = findBestEditor(${JSON.stringify(meta.inputSelectors)});
+      if (el) { el.click(); el.focus(); return true; }
       return false;
     })()`);
 
@@ -664,37 +893,73 @@ export class AccountSessionManager {
     }
 
     const sent = (await wc.executeJavaScript(`(() => {
+      ${DEEP_QUERY_HELPER_JS}
       const text = ${JSON.stringify(effectivePrompt || 'Реши задачу на изображении.')};
       const inputSels = ${JSON.stringify(meta.inputSelectors)};
       const sendSels = ${JSON.stringify(meta.sendSelectors)};
-      let el = null;
-      for (const s of inputSels) {
-        const found = document.querySelector(s);
-        if (found) { el = found; break; }
-      }
+      const el = findBestEditor(inputSels);
       if (!el) return false;
+      el.click();
       el.focus();
+
       if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-        const desc = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+        const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) desc.set.call(el, text);
         else el.value = text;
         el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
-        document.execCommand('selectAll', false);
-        document.execCommand('insertText', false, text);
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+        try {
+          document.execCommand('selectAll', false);
+          document.execCommand('insertText', false, text);
+        } catch (_) {
+          el.innerText = text;
+        }
+        if (!(el.innerText || el.textContent || '').trim()) {
+          el.textContent = text;
+        }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+
+      function triggerSend() {
+        for (const s of sendSels) {
+          const btns = deepQueryAll(document, s);
+          for (const btn of btns) {
+            const r = btn.getBoundingClientRect();
+            if (r.width > 12 && r.height > 12 && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+              btn.click();
+              return true;
+            }
+          }
+        }
+        const allBtns = deepQueryAll(document, 'button, [role="button"]');
+        for (const b of allBtns) {
+          const r = b.getBoundingClientRect();
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '') + ' ' + (b.innerText || '')).toLowerCase();
+          if (r.top > 250 && r.width > 16 && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && /send|отправ|submit|arrow_upward/i.test(lbl)) {
+            b.click();
+            return true;
+          }
+        }
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        return true;
       }
 
       setTimeout(() => {
-        for (const s of sendSels) {
-          const btn = document.querySelector(s);
-          if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
-            btn.click();
-            return;
+        triggerSend();
+        // Safety net: if text still sits in editor 450ms later, dispatch Enter
+        setTimeout(() => {
+          const stillHasText = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+            ? Boolean((el.value || '').trim())
+            : Boolean((el.innerText || el.textContent || '').trim());
+          if (stillHasText) {
+            el.focus();
+            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
           }
-        }
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-      }, 180);
+        }, 450);
+      }, 220);
       return true;
     })()`)) as boolean;
 
@@ -706,8 +971,10 @@ export class AccountSessionManager {
 
     let emitted = '';
     let stableTicks = 0;
+    let urlSaved = Boolean(savedThreadUrl);
     const startedAt = Date.now();
-    const maxWaitMs = 150_000;
+    const maxWaitMs = 120_000;
+    const noResponseTimeoutMs = 24_000;
 
     while (Date.now() - startedAt < maxWaitMs) {
       if (signal.aborted) {
@@ -716,19 +983,33 @@ export class AccountSessionManager {
       }
       await sleep(300);
 
+      // Capture the concrete thread URL once the SPA creates/navigates to it so future messages NEVER spam new chats!
+      if (!urlSaved) {
+        const liveUrl = wc.getURL();
+        if (isConcreteThreadUrl(profile.service, liveUrl)) {
+          this.threadStore?.set(conversationId, profile.id, liveUrl);
+          urlSaved = true;
+        }
+      }
+
       const snap = (await wc.executeJavaScript(`(() => {
+        ${DEEP_QUERY_HELPER_JS}
         const sels = ${JSON.stringify(meta.responseSelectors)};
         const stopSels = ${JSON.stringify(meta.stopSelectors)};
         let generating = false;
         for (const st of stopSels) {
-          const b = document.querySelector(st);
-          if (b && b.offsetParent !== null) { generating = true; break; }
+          const btns = deepQueryAll(document, st);
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            if (r.width > 8 && r.height > 8) { generating = true; break; }
+          }
+          if (generating) break;
         }
         for (const s of sels) {
-          const nodes = document.querySelectorAll(s);
+          const nodes = deepQueryAll(document, s);
           if (nodes.length > 0) {
             const last = nodes[nodes.length - 1];
-            return { count: nodes.length, text: (last.innerText || '').trim(), generating };
+            return { count: nodes.length, text: (last.innerText || last.textContent || '').trim(), generating };
           }
         }
         return { count: 0, text: '', generating };
@@ -752,16 +1033,26 @@ export class AccountSessionManager {
           stableTicks = 0;
         } else if (!snap.generating) {
           stableTicks += 1;
-          if (stableTicks >= 7) {
+          if (stableTicks >= 6) {
             break;
           }
         }
+      } else if (!snap.generating && Date.now() - startedAt > noResponseTimeoutMs) {
+        break;
       }
     }
 
-    if (!emitted.trim()) {
+    // Final check to persist concrete thread URL after completion
+    if (!urlSaved) {
+      const finalUrl = wc.getURL();
+      if (isConcreteThreadUrl(profile.service, finalUrl)) {
+        this.threadStore?.set(conversationId, profile.id, finalUrl);
+      }
+    }
+
+    if (!emitted) {
       throw new Error(
-        `ACCOUNT_ATTENTION:${profile.id}:Ответ от «${profile.label}» не получен вовремя. Откройте окно аккаунта, чтобы проверить статус.`
+        `ACCOUNT_ATTENTION:${profile.id}:«${profile.label}» не вернул ответ за 24 сек. Нажмите «Открыть окно аккаунта» и проверьте, отправилось ли сообщение.`
       );
     }
 

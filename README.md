@@ -1,44 +1,96 @@
-# Aether — Universal Cross-Platform AI Hub
+<div align="center">
+  <img src="docs/assets/banner.png" alt="Aether — Universal AI Workspace" width="100%" />
 
-**Aether** — кроссплатформенное рабочее пространство в стиле **Antigravity** (Windows `.exe` + iOS `.ipa` + встроенный веб-интерфейс `:8080`), объединяющее **11+ AI API-провайдеров**, **режим подписок (Gemini Pro / ChatGPT / Claude)**, **Agent Mode + MCP** и **фоновый VPN-шлюз на iPhone**.
+  <br />
+  <br />
 
-## Архитектура монорепозитория
+  <img src="docs/assets/icon.png" alt="Aether Icon" width="76" height="76" />
+
+  <h1>Aether</h1>
+  <p>
+    <strong>Монохромное кроссплатформенное AI-пространство для Windows и iOS.</strong><br />
+    Объединяет подписки (Google Gemini, ChatGPT, Claude, DeepSeek, Perplexity), 11+ AI API,<br />
+    автономного агента с файлами/CMD/PDF и локальный Wi-Fi шлюз на iPhone.
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Version-2.8.0-111114?style=flat-square&labelColor=09090b&color=fafafa" alt="Version 2.8.0" />
+    <img src="https://img.shields.io/badge/Windows-Setup%20%2B%20Portable-111114?style=flat-square&labelColor=09090b&color=27272a" alt="Windows" />
+    <img src="https://img.shields.io/badge/iOS-SwiftUI%20IPA-111114?style=flat-square&labelColor=09090b&color=27272a" alt="iOS" />
+    <img src="https://img.shields.io/badge/Theme-Pure%20Monochrome-111114?style=flat-square&labelColor=09090b&color=27272a" alt="Monochrome" />
+    <img src="https://img.shields.io/badge/Stack-Electron%20%7C%20React%20%7C%20SwiftUI-111114?style=flat-square&labelColor=09090b&color=27272a" alt="Stack" />
+  </p>
+</div>
+
+---
+
+## Возможности
+
+<div align="center">
+  <img src="docs/assets/features-grid.svg" alt="Aether Features" width="100%" />
+</div>
+
+### Основные фичи
+
+| Платформа | Что внутри |
+|---|---|
+| **Windows Desktop** (`Setup.exe` + `Portable.exe`) | Чат и агент, единый выбор моделей (аккаунты + API), **Проводник** с редактором кода, **встроенный мини-браузер**, **реальный `cmd.exe`**, нативная генерация **PDF / файлов**, плагины и скиллы, MCP-серверы, Арена моделей, счётчик расходов (`₽`/`$`) со сбросом, авто-обход блокировок `www.gstatic.com` при входе в Google. |
+| **iOS (iPhone / iPad)** (`Aether.ipa`) | 2 чистые вкладки (**Чаты** и **Настройки**), аккаунты по подписке (**Google, ChatGPT, Claude, DeepSeek, Perplexity**) прямо из чата, все API в **iOS Keychain**, локальный **Wi-Fi шлюз `:8080`** + прокси `:8081` + LAN Sync, поддержка **LiveContainer / AltStore / SideStore**, камера, голос и OLED-режим. |
+| **Локальный веб-интерфейс (`:8080`)** | Открывается с любого ПК в той же сети Wi-Fi или по точке доступа iPhone — предоставляет доступ к API-ключам и активным аккаунтам с iPhone в том же монохромном интерфейсе. |
+
+---
+
+## Архитектура
+
+<div align="center">
+  <img src="docs/assets/architecture.svg" alt="Aether Architecture" width="100%" />
+</div>
 
 ```text
 Aether/
+├── docs/assets/           # Монохромный баннер, иконка и векторные схемы для GitHub
 ├── packages/
-│   ├── ai-core/           # 11+ провайдеров, SSE-стриминг, ротация ключей, ⚡ Авто, tool-calling
-│   └── ui/                # Единый Antigravity UI (React + TS + KaTeX + Highlight.js + Mermaid)
-│                          # Собирается и для Windows Desktop, и в single-file webui.html для iOS :8080
+│   ├── ai-core/           # 11 API-провайдеров, live /models, SSE-стриминг, ротация ключей, tool-calling
+│   └── ui/                # Монохромный React + TS интерфейс (KaTeX, Highlight.js, Mermaid, BrandSprites)
 ├── apps/
-│   ├── ios/               # Нативный SwiftUI (1 target — под бесплатный Apple ID / AltStore / Sideloadly)
-│   │                      # - Фоновая работа: Audio Keep-Alive + OLED «карманный режим»
-│   │                      # - iOS Keychain + опциональный PIN-код
-│   │                      # - HTTP/SSE шлюз :8080 (отдаёт packages/ui!) + CONNECT прокси :8081 + Bonjour
-│   │                      # - LAN Sync (/sync) + нативный чат + вкладка веб-подписок
-│   └── desktop/           # Electron + TypeScript (Windows .exe; готов к macOS/Linux)
-│                          # - SQLite (sql.js WASM) + Windows DPAPI safeStorage
-│                          # - Мультиаккаунтные веб-подписки + Context Handoff + экспериментальный DOM-мост
-│                          # - Тумблер «Через телефон» в 1 клик (Bonjour + авто-прокси :8081 + LAN Sync)
-│                          # - Antigravity Agent Mode (workspace файлы, diff, терминал, подтверждения) + MCP (stdio/HTTP)
+│   ├── desktop/           # Electron + TypeScript + SQLite (sql.js) + Windows NSIS Setup & Portable
+│   │   └── build-assets/  # Монохромная иконка (.ico/.png) и баннеры установщика NSIS (.bmp)
+│   └── ios/               # Нативный SwiftUI клиент (1 target, AppIcon.appiconset, AccountWebEngine)
 └── .github/workflows/
-    ├── build-ios.yml      # Автосборка Aether.ipa (с встроенным Antigravity Web UI)
-    └── build-desktop.yml  # Автосборка Windows .exe (installer + portable)
+    ├── build-desktop.yml  # Автосборка Aether-Setup.exe + Aether-Portable.exe
+    └── build-ios.yml      # Автосборка Aether.ipa со встроенным веб-интерфейсом
 ```
 
-## Поддерживаемые AI API-провайдеры
+---
 
-OpenRouter (`:free` + `openrouter/free`), Groq, Mistral AI, CloudCompute (`https://app.cloudcompute.ru/api/v1`), GitHub Models, Google Gemini, Cerebras, SambaNova, HuggingFace Router, NVIDIA NIM и любой Custom OpenAI-совместимый API.
+## Поддерживаемые источники моделей
 
-Ключи можно задавать:
-- прямо в приложении на Windows или iPhone (шифруются в Windows `safeStorage` и **iOS Keychain**),
-- прямо с веб-страницы `http://172.20.10.1:8080`,
-- синхронизировать между ПК и iPhone в 1 клик через **LAN Sync**,
-- или опционально вшить на этапе сборки iOS через GitHub Secrets (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `CLOUDCOMPUTE_API_KEY`, `GITHUB_MODELS_TOKEN`, `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `SAMBANOVA_API_KEY`, `HF_TOKEN`, `NVIDIA_API_KEY`).
+### Аккаунты по подписке (без API-ключей)
+- **Google (Gemini)** · **ChatGPT** · **Claude** · **DeepSeek** · **Perplexity**
 
-## Сборка через GitHub Actions
+### API-провайдеры (с живой загрузкой всех моделей)
+- **CloudCompute** (`https://app.cloudcompute.ru/api/v1`)
+- **OpenRouter** (бесплатные `:free` + полный каталог моделей)
+- **Google Gemini API** · **GitHub Models** · **Groq** · **Mistral AI**
+- **Cerebras** · **SambaNova** · **HuggingFace Router** · **NVIDIA NIM** · **Custom OpenAI API**
 
-1. Создайте репозиторий на GitHub (например `Aether`) и запушьте проект в ветку `main`.
-2. Вкладка **Actions** автоматически соберёт два артефакта:
-   - **Aether-iOS-IPA** (`Aether.ipa`) — устанавливается через AltStore / SideStore / Sideloadly (1 target, не тратит лимит App ID).
-   - **Aether-Windows** (`.exe` установщик и портативная версия).
+---
+
+## Установка и сборка
+
+Сборки автоматически публикуются во вкладке **Actions** при каждом пуше в `main`:
+
+1. **Windows — Установщик и Portable (`Aether-Windows`)**
+   - `Aether-2.8.0-Setup.exe` — полноценный установщик с выбором папки, ярлыками на рабочем столе и в меню «Пуск», русским/английским интерфейсом и монохромным оформлением.
+   - `Aether-2.8.0-Portable.exe` — портативная версия без установки.
+2. **iOS (`Aether-iOS-IPA`)**
+   - `Aether.ipa` — устанавливается через **AltStore**, **SideStore**, **Sideloadly** или **LiveContainer** (1 target — не тратит лимит App ID бесплатного Apple ID).
+
+### Горячие клавиши (Windows)
+| Комбинация | Действие |
+|---|---|
+| `Ctrl + N` | Новый чат |
+| `Ctrl + K` | Быстрый поиск чатов и команд |
+| `Ctrl + M` | Каталог всех доступных моделей |
+| `Ctrl + B` | Скрыть / показать боковую панель чатов |
+| `Ctrl + J` | Открыть / закрыть правую панель (Проводник / Браузер / CMD) |

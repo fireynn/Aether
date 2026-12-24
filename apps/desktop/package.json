@@ -1,6 +1,6 @@
 {
   "name": "@aether/desktop",
-  "version": "2.0.0",
+  "version": "2.8.0",
   "private": true,
   "author": "Aether",
   "description": "Aether Desktop — Windows/macOS/Linux AI Hub with Subscriptions, Agent Mode, MCP, and iPhone VPN Gateway",

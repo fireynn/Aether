@@ -510,16 +510,30 @@ struct MobileChatTabView: View {
     private func emptyChatHero(hasAnySource: Bool, conv: MobileConversation?) -> some View {
         VStack(spacing: 16) {
             ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(theme.panel)
-                    .frame(width: 54, height: 54)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.borderStrong, lineWidth: 1))
-                Circle()
-                    .stroke(Color.white.opacity(0.85), lineWidth: 2)
-                    .frame(width: 24, height: 24)
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 8, height: 8)
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(red: 0.04, green: 0.04, blue: 0.05))
+                    .frame(width: 64, height: 64)
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                    .shadow(color: Color.white.opacity(0.08), radius: 14, x: 0, y: 0)
+                Ellipse()
+                    .stroke(Color.white.opacity(0.45), lineWidth: 1.4)
+                    .frame(width: 48, height: 18)
+                    .rotationEffect(.degrees(-24))
+                Path { p in
+                    p.move(to: CGPoint(x: 32, y: 14))
+                    p.addLine(to: CGPoint(x: 19, y: 48))
+                    p.addLine(to: CGPoint(x: 24.5, y: 48))
+                    p.addLine(to: CGPoint(x: 32, y: 27.5))
+                    p.addLine(to: CGPoint(x: 39.5, y: 48))
+                    p.addLine(to: CGPoint(x: 45, y: 48))
+                    p.closeSubpath()
+                }
+                .fill(Color.white)
+                .frame(width: 64, height: 64)
+                Image(systemName: "sparkle")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .offset(y: 4)
             }
             .padding(.top, 22)
 

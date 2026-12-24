@@ -120,13 +120,18 @@ async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
   const accounts = db.listWebAccounts();
   return await Promise.all(
     accounts.map(async (acc) => {
-      const liveModels = accountManager.getAccountModels(acc);
+      const liveDiscovered = accountManager.getDiscoveredModels(acc.id);
       const cached = loadCachedAccountModels(acc.id);
-      const merged = cached.length > 0 ? cached : liveModels;
+      const models =
+        liveDiscovered.length > 0
+          ? liveDiscovered
+          : cached.length > 0
+            ? cached
+            : accountManager.getAccountModels(acc);
       return {
         ...acc,
         signedIn: await accountManager.checkAccountSignedIn(acc),
-        availableModels: merged,
+        availableModels: models,
       };
     })
   );
@@ -822,6 +827,47 @@ app.whenReady().then(async () => {
   vault = new SecretVault(db);
   phoneBridge = new PhoneBridge(db, vault);
   accountManager = new AccountSessionManager(phoneBridge);
+  accountManager.setThreadUrlStore({
+    get(conversationId: string, accountId: string): string | null {
+      try {
+        const raw = db.getSetting('account.thread_urls');
+        if (!raw) return null;
+        const map = JSON.parse(raw) as Record<string, string>;
+        return map[`${conversationId}::${accountId}`] || null;
+      } catch {
+        return null;
+      }
+    },
+    set(conversationId: string, accountId: string, url: string): void {
+      try {
+        const raw = db.getSetting('account.thread_urls');
+        const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+        map[`${conversationId}::${accountId}`] = url;
+        db.setSetting('account.thread_urls', JSON.stringify(map));
+      } catch {
+        // ignore
+      }
+    },
+    clearAccount(accountId: string): void {
+      try {
+        const raw = db.getSetting('account.thread_urls');
+        if (!raw) return;
+        const map = JSON.parse(raw) as Record<string, string>;
+        const suffix = `::${accountId}`;
+        for (const k of Object.keys(map)) {
+          if (k.endsWith(suffix)) delete map[k];
+        }
+        db.setSetting('account.thread_urls', JSON.stringify(map));
+      } catch {
+        // ignore
+      }
+    },
+  });
+  accountManager.setOnModelsDiscovered((accountId, models) => {
+    if (models.length > 0) {
+      db.setSetting(`cached.account_models.${accountId}`, JSON.stringify(models));
+    }
+  });
   mcpManager = new McpManager();
 
   accountManager.setOnAccountsChanged(() => {

@@ -3142,3 +3142,79 @@ input[type="range"] {
   font-size: 12.5px;
   outline: none;
 }
+
+
+/* Pure Monochrome Brand Sprites & Hero Quick Grid */
+.aether-hero-orb {
+  margin-bottom: 6px;
+  filter: drop-shadow(0 0 22px rgba(255, 255, 255, 0.12));
+}
+
+.orb-ring-slow {
+  transform-origin: 60px 60px;
+  animation: aetherOrbSpin 42s linear infinite;
+}
+
+@keyframes aetherOrbSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.hero-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+  margin-top: 14px;
+}
+
+.hero-quick-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 13px;
+  border-radius: 11px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.hero-quick-card:hover {
+  background: var(--bg-elevated);
+  border-color: rgba(255, 255, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+.hero-quick-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fafafa;
+  margin-bottom: 2px;
+}
+
+.hero-quick-card strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.hero-quick-card span {
+  font-size: 11.2px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+@media (max-width: 560px) {
+  .hero-quick-grid {
+    grid-template-columns: 1fr;
+  }
+}

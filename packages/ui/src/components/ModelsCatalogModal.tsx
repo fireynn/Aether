@@ -116,7 +116,8 @@ export const ModelsCatalogModal: React.FC<ModelsCatalogModalProps> = ({
           ? acc.availableModels
           : ACCOUNT_MODEL_PRESETS[acc.service] || ['Auto (текущая)'];
       for (const sub of subModels) {
-        const normalized = sub.toLowerCase().startsWith('auto') ? '' : sub;
+        const low = sub.toLowerCase();
+        const normalized = low.startsWith('auto') || low.startsWith('авто') ? '' : sub;
         out.push({
           key: `${providerKey}::${normalized}`,
           provider: providerKey,

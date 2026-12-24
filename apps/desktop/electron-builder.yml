@@ -26,6 +26,21 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Aether
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  installerIcon: build-assets/icon.ico
+  uninstallerIcon: build-assets/icon.ico
+  installerHeaderIcon: build-assets/icon.ico
+  installerSidebar: build-assets/installerSidebar.bmp
+  uninstallerSidebar: build-assets/uninstallerSidebar.bmp
+  installerHeader: build-assets/installerHeader.bmp
+  installerLanguages:
+    - ru_RU
+    - en_US
+  language: "1049"
   artifactName: "Aether-${version}-Setup.${ext}"
 portable:
   artifactName: "Aether-${version}-Portable.${ext}"

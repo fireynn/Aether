@@ -3,12 +3,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Globe,
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
 } from 'lucide-react';
+import { ProviderSprite } from './BrandSprites.js';
 import {
   ACCOUNT_MODEL_PRESETS,
   getModelPricing,
@@ -32,6 +31,7 @@ interface ModelPickerPopoverProps {
   loadingModels: boolean;
   onSelect: (provider: SelectableProvider, model: string) => void;
   onRefreshProvider: (provider: ProviderId) => void;
+  onRefreshAccount?: (accountId: string) => void;
   onOpenSettings: (tab: 'accounts' | 'keys') => void;
 }
 
@@ -41,6 +41,7 @@ interface AccordionGroup {
   kind: 'account' | 'api';
   providerKey: SelectableProvider;
   apiId?: ProviderId;
+  accountId?: string;
   signedIn: boolean;
   items: Array<{ id: string; name: string; priceBadge: string; isFree: boolean }>;
 }
@@ -57,6 +58,7 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   loadingModels,
   onSelect,
   onRefreshProvider,
+  onRefreshAccount,
   onOpenSettings,
 }) => {
   const [open, setOpen] = useState(false);
@@ -100,13 +102,17 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
         label: acc.service === 'gemini' ? 'Google' : acc.label.replace(/\s*\(.*\)$/, ''),
         kind: 'account',
         providerKey,
+        accountId: acc.id,
         signedIn: Boolean(acc.signedIn),
-        items: subModels.map((sub) => ({
-          id: sub.toLowerCase().startsWith('auto') ? '' : sub,
-          name: sub,
-          priceBadge: pricing.badge,
-          isFree: true,
-        })),
+        items: subModels.map((sub) => {
+          const low = sub.toLowerCase();
+          return {
+            id: low.startsWith('auto') || low.startsWith('авто') ? '' : sub,
+            name: sub,
+            priceBadge: pricing.badge,
+            isFree: true,
+          };
+        }),
       });
     }
 
@@ -146,7 +152,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
       const id = provider.slice('account:'.length);
       const acc = webAccounts.find((a) => a.id === id);
       const base = acc?.service === 'gemini' ? 'Google' : acc?.label.replace(/\s*\(.*\)$/, '') || 'Аккаунт';
-      const subModel = model && !model.toLowerCase().startsWith('auto') ? model : 'Auto';
+      const lowM = (model || '').toLowerCase();
+      const subModel = model && !lowM.startsWith('auto') && !lowM.startsWith('авто') ? model : 'Авто';
       return { prefix: base, name: subModel };
     }
     const info = config?.providers[provider as ProviderId];
@@ -241,11 +248,9 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                         onClick={() => toggleGroup(g.id, expanded)}
                       >
                         {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                        {g.kind === 'account' ? (
-                          <Globe size={11} color={g.signedIn ? 'var(--green)' : 'var(--text-muted)'} />
-                        ) : (
-                          <Sparkles size={11} color="var(--green)" />
-                        )}
+                        <span style={{ display: 'inline-flex', color: g.signedIn ? '#fafafa' : 'var(--text-muted)' }}>
+                          <ProviderSprite id={g.id} size={12} />
+                        </span>
                         <span className="accordion-label">{g.label}</span>
                         <span className="accordion-count">{matchedItems.length}</span>
                       </button>
@@ -259,6 +264,20 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             onRefreshProvider(g.apiId!);
+                          }}
+                        >
+                          <RefreshCw size={10} />
+                        </button>
+                      )}
+                      {g.kind === 'account' && g.accountId && g.signedIn && onRefreshAccount && (
+                        <button
+                          type="button"
+                          className="picker-link-btn"
+                          title="Считать актуальные модели из аккаунта"
+                          disabled={loadingModels}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRefreshAccount(g.accountId!);
                           }}
                         >
                           <RefreshCw size={10} />
