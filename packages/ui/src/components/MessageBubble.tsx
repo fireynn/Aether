@@ -128,8 +128,6 @@ const AgentStepBox: React.FC<{
             ? 'Rejected'
             : 'Pending approval';
 
-  const fileArtifacts = useMemo(() => extractFileArtifacts(message.toolCalls), [message.toolCalls]);
-
   return (
     <div className="agent-step-box">
       <div className="agent-step-head-wrap">
@@ -399,7 +397,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const pricing = getModelPricing(message.provider || '', message.model || '', currency);
   const msgCost = estimateCostUsd(message.provider || '', message.model || '', promptTokensEstimate, outTokens);
 
-  const fileArtifacts = useMemo(() => extractFileArtifacts(message.toolCalls), [message.toolCalls]);
+  const fileArtifacts = extractFileArtifacts(message.toolCalls);
 
   return (
     <div className="msg-row assistant">
