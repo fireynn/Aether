@@ -1,5 +1,10 @@
 import { BrowserWindow, clipboard, nativeImage, session } from 'electron';
-import type { ChatMessageRecord, ImageAttachment, WebAccountProfile } from '@aether/ai-core';
+import {
+  ACCOUNT_MODEL_PRESETS,
+  type ChatMessageRecord,
+  type ImageAttachment,
+  type WebAccountProfile,
+} from '@aether/ai-core';
 import type { PhoneBridge } from './phoneBridge';
 
 export interface AccountTurnCallbacks {
@@ -14,6 +19,7 @@ const SERVICE_META: Record<
     sendSelectors: string[];
     responseSelectors: string[];
     stopSelectors: string[];
+    modelButtonSelectors: string[];
     authHostPatterns: string[];
   }
 > = {
@@ -22,6 +28,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button.send-button', 'button[aria-label*="Send"]', 'button[aria-label*="Отправить"]', 'button[mattooltip*="Send"]'],
     responseSelectors: ['model-response .markdown', 'message-content .markdown', 'model-response'],
     stopSelectors: ['button[aria-label*="Stop"]', 'button[aria-label*="Остановить"]', 'button.stop-button'],
+    modelButtonSelectors: ['button[data-test-id="bard-mode-menu-button"]', 'button.gds-mode-switch-button', 'bard-mode-switcher button'],
     authHostPatterns: ['accounts.google.com'],
   },
   chatgpt: {
@@ -29,6 +36,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[data-testid="send-button"]', 'button[aria-label*="Send"]', 'button[aria-label*="Отправить"]'],
     responseSelectors: ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'],
     stopSelectors: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop"]'],
+    modelButtonSelectors: ['button[data-testid="model-switcher-dropdown-button"]', 'button[aria-label*="Model"]'],
     authHostPatterns: ['auth.openai.com', 'auth0.openai.com', '/auth/login'],
   },
   claude: {
@@ -36,6 +44,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[aria-label*="Send"]', 'button[type="submit"]'],
     responseSelectors: ['.font-claude-message', '[data-testid="chat-message-content"]'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: ['button[data-testid="model-selector-dropdown"]', 'button[aria-haspopup="menu"]'],
     authHostPatterns: ['/login', 'accounts.google.com'],
   },
   deepseek: {
@@ -43,6 +52,7 @@ const SERVICE_META: Record<
     sendSelectors: ['div[role="button"][aria-disabled="false"]', 'button[type="submit"]'],
     responseSelectors: ['.ds-markdown', '.markdown-body'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: ['div[role="button"]'],
     authHostPatterns: ['/sign_in', '/login'],
   },
   mistral: {
@@ -50,6 +60,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: [],
     authHostPatterns: ['auth.mistral.ai', '/login'],
   },
   qwen: {
@@ -57,6 +68,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.markdown-body', '.prose'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: [],
     authHostPatterns: ['/login'],
   },
   perplexity: {
@@ -64,6 +76,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[aria-label*="Submit"]', 'button[type="submit"]'],
     responseSelectors: ['.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: [],
     authHostPatterns: ['/login'],
   },
   custom: {
@@ -71,6 +84,7 @@ const SERVICE_META: Record<
     sendSelectors: ['button[type="submit"]', 'button[aria-label*="Send"]'],
     responseSelectors: ['.markdown', '.prose', 'article'],
     stopSelectors: ['button[aria-label*="Stop"]'],
+    modelButtonSelectors: [],
     authHostPatterns: ['/login'],
   },
 };
@@ -86,6 +100,7 @@ function sleep(ms: number): Promise<void> {
 export class AccountSessionManager {
   private windows = new Map<string, BrowserWindow>();
   private lastConversationByAccount = new Map<string, string>();
+  private discoveredModelsCache = new Map<string, string[]>();
 
   constructor(private readonly phoneBridge: PhoneBridge) {}
 
@@ -106,6 +121,18 @@ export class AccountSessionManager {
     }
   }
 
+  getAccountModels(profile: WebAccountProfile): string[] {
+    const base = ACCOUNT_MODEL_PRESETS[profile.service] || ACCOUNT_MODEL_PRESETS.custom;
+    const extra = this.discoveredModelsCache.get(profile.id) || [];
+    const merged = [...base];
+    for (const m of extra) {
+      if (m && !merged.some((x) => x.toLowerCase() === m.toLowerCase())) {
+        merged.push(m);
+      }
+    }
+    return merged;
+  }
+
   async clearAccountSession(profile: WebAccountProfile): Promise<void> {
     const existing = this.windows.get(profile.id);
     if (existing && !existing.isDestroyed()) {
@@ -113,6 +140,7 @@ export class AccountSessionManager {
     }
     this.windows.delete(profile.id);
     this.lastConversationByAccount.delete(profile.id);
+    this.discoveredModelsCache.delete(profile.id);
 
     const ses = session.fromPartition(profile.partition);
     await ses.clearStorageData();
@@ -143,7 +171,7 @@ export class AccountSessionManager {
       height: 780,
       show,
       title: `Aether — ${profile.label}`,
-      backgroundColor: '#0b0e14',
+      backgroundColor: '#09090b',
       autoHideMenuBar: true,
       webPreferences: {
         partition: profile.partition,
@@ -167,19 +195,77 @@ export class AccountSessionManager {
     return win;
   }
 
+  private async trySelectAccountModel(
+    wc: Electron.WebContents,
+    meta: (typeof SERVICE_META)[WebAccountProfile['service']],
+    selectedModel?: string
+  ): Promise<void> {
+    const clean = selectedModel?.trim();
+    if (!clean || clean.toLowerCase().startsWith('auto') || meta.modelButtonSelectors.length === 0) {
+      return;
+    }
+    try {
+      await wc.executeJavaScript(`(async () => {
+        const target = ${JSON.stringify(clean.toLowerCase())};
+        const btnSels = ${JSON.stringify(meta.modelButtonSelectors)};
+        let trigger = null;
+        for (const s of btnSels) {
+          const el = document.querySelector(s);
+          if (el && el.offsetParent !== null) { trigger = el; break; }
+        }
+        if (!trigger) return false;
+        const curText = (trigger.innerText || '').toLowerCase();
+        if (curText.includes(target)) return true;
+        trigger.click();
+        await new Promise(r => setTimeout(r, 260));
+        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, li'));
+        const match = items.find(el => {
+          if (el === trigger || el.offsetParent === null) return false;
+          const t = (el.innerText || '').trim().toLowerCase();
+          return t.length > 1 && t.length < 90 && t.includes(target);
+        });
+        if (match) {
+          match.click();
+          await new Promise(r => setTimeout(r, 180));
+          return true;
+        }
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return false;
+      })()`);
+    } catch {
+      // Non-fatal: continue with active model in the account session
+    }
+  }
+
   async runAccountTurn(params: {
     profile: WebAccountProfile;
+    selectedModel?: string;
     conversationId: string;
     history: ChatMessageRecord[];
     prompt: string;
     images: ImageAttachment[];
+    skipContextHandoff?: boolean;
     signal: AbortSignal;
     callbacks: AccountTurnCallbacks;
   }): Promise<{ content: string; provider: string; model: string }> {
-    const { profile, conversationId, history, prompt, images, signal, callbacks } = params;
+    const {
+      profile,
+      selectedModel,
+      conversationId,
+      history,
+      prompt,
+      images,
+      skipContextHandoff,
+      signal,
+      callbacks,
+    } = params;
     const meta = SERVICE_META[profile.service] || SERVICE_META.custom;
+    const displayModel =
+      selectedModel && !selectedModel.toLowerCase().startsWith('auto')
+        ? selectedModel
+        : 'Подписка (Аккаунт)';
 
-    callbacks.onMeta(profile.label, 'Подписка (Аккаунт)');
+    callbacks.onMeta(profile.label, displayModel);
 
     const win = await this.ensureWindow(profile, false);
     const wc = win.webContents;
@@ -221,11 +307,15 @@ export class AccountSessionManager {
       );
     }
 
+    // Attempt to switch to the user's chosen sub-model inside their account
+    await this.trySelectAccountModel(wc, meta, selectedModel);
+
     // Build prompt with context handoff if switching from another model/conversation
     const prevConv = this.lastConversationByAccount.get(profile.id);
     const prevMessages = history.slice(0, -1);
     const lastAssistant = [...prevMessages].reverse().find((m) => m.role === 'assistant');
     const switchedMidChat =
+      !skipContextHandoff &&
       prevMessages.length > 0 &&
       (prevConv !== conversationId || (lastAssistant && lastAssistant.provider !== profile.label));
 
@@ -320,7 +410,7 @@ export class AccountSessionManager {
     let emitted = '';
     let stableTicks = 0;
     const startedAt = Date.now();
-    const maxWaitMs = 120_000;
+    const maxWaitMs = 150_000;
 
     while (Date.now() - startedAt < maxWaitMs) {
       if (signal.aborted) throw new Error('Генерация остановлена.');
@@ -352,7 +442,6 @@ export class AccountSessionManager {
           callbacks.onToken(delta);
           stableTicks = 0;
         } else if (snap.text !== emitted) {
-          // Handle slight formatting changes while streaming
           if (snap.text.length > emitted.length) {
             const delta = snap.text.slice(emitted.length);
             emitted = snap.text;
@@ -376,6 +465,6 @@ export class AccountSessionManager {
       );
     }
 
-    return { content: emitted, provider: profile.label, model: 'Подписка (Аккаунт)' };
+    return { content: emitted, provider: profile.label, model: displayModel };
   }
 }

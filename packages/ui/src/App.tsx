@@ -8,23 +8,27 @@ import {
   MessageSquare,
   PanelLeft,
   PanelRight,
+  Plus,
   Search,
   Settings,
   Smartphone,
   Sparkles,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
-import type {
-  AIModelInfo,
-  ChatMessageRecord,
-  ConversationRecord,
-  GatewayConfigPayload,
-  ImageAttachment,
-  ProviderId,
-  SelectableProvider,
-  ToolCallRecord,
-  WebAccountProfile,
+import {
+  DEFAULT_APP_PREFERENCES,
+  type AIModelInfo,
+  type AppPreferences,
+  type ChatMessageRecord,
+  type ConversationRecord,
+  type GatewayConfigPayload,
+  type ImageAttachment,
+  type ProviderId,
+  type SelectableProvider,
+  type ToolCallRecord,
+  type WebAccountProfile,
 } from '@aether/ai-core';
 import { createDesktopBridge } from './adapters/desktopBridge.js';
 import { createWebBridge } from './adapters/webBridge.js';
@@ -37,24 +41,30 @@ import type {
 import { Sidebar, type SidebarMode } from './components/Sidebar.js';
 import { MessageBubble } from './components/MessageBubble.js';
 import { Composer } from './components/Composer.js';
-import { SettingsModal } from './components/SettingsModal.js';
+import { SettingsModal, type SettingsTabId } from './components/SettingsModal.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
+import { ModelPickerPopover } from './components/ModelPickerPopover.js';
 
-const AetherEmblem: React.FC<{ size?: number }> = ({ size = 18 }) => (
+const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id="aether-grad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#818cf8" />
-        <stop offset="100%" stopColor="#38bdf8" />
-      </linearGradient>
-    </defs>
-    <rect x="2" y="2" width="60" height="60" rx="16" fill="#111726" stroke="url(#aether-grad)" strokeWidth="2.5" />
-    <ellipse cx="32" cy="32" rx="20" ry="9" transform="rotate(-32 32 32)" stroke="#818cf8" strokeWidth="2.4" opacity="0.85" />
-    <ellipse cx="32" cy="32" rx="20" ry="9" transform="rotate(32 32 32)" stroke="#38bdf8" strokeWidth="2.4" opacity="0.85" />
-    <path d="M32 16L35.4 28.6L48 32L35.4 35.4L32 48L28.6 35.4L16 32L28.6 28.6L32 16Z" fill="url(#aether-grad)" />
+    <rect x="3" y="3" width="58" height="58" rx="14" fill="#141418" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
+    <circle cx="32" cy="32" r="14" stroke="#e4e4e7" strokeWidth="2.4" />
+    <circle cx="32" cy="32" r="5" fill="#fafafa" />
   </svg>
 );
+
+const APPROVAL_LABELS: Record<'ask' | 'safe' | 'auto', string> = {
+  ask: 'Спрашивать',
+  safe: 'Авто-чтение',
+  auto: 'Полный авто',
+};
+
+const APPROVAL_NEXT: Record<'ask' | 'safe' | 'auto', 'ask' | 'safe' | 'auto'> = {
+  ask: 'safe',
+  safe: 'auto',
+  auto: 'ask',
+};
 
 export const App: React.FC = () => {
   const bridge = useMemo(
@@ -66,14 +76,17 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth > 860 : true
   );
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('chats');
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<'code' | 'terminal' | 'steps'>('code');
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.aetherDesktop) && window.innerWidth >= 1180 : false
+  );
+  const [inspectorTab, setInspectorTab] = useState<'inspector' | 'code' | 'terminal'>('inspector');
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [pinLocked, setPinLocked] = useState(false);
   const [pinAttempt, setPinAttempt] = useState('');
 
   const [config, setConfig] = useState<GatewayConfigPayload | null>(null);
+  const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_APP_PREFERENCES);
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, AIModelInfo[]>>({});
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -85,7 +98,7 @@ export const App: React.FC = () => {
 
   const [provider, setProvider] = useState<SelectableProvider>('auto');
   const [model, setModel] = useState<string>('');
-  const [agentMode, setAgentMode] = useState(false);
+  const [agentMode, setAgentMode] = useState(true);
   const [workspacePath, setWorkspacePath] = useState('');
   const [workspaceTree, setWorkspaceTree] = useState<WorkspaceTreeNode[]>([]);
   const [openFilePath, setOpenFilePath] = useState<string | null>(null);
@@ -109,7 +122,7 @@ export const App: React.FC = () => {
   });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'accounts' | 'keys' | 'mcp' | 'phone'>('accounts');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('accounts');
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const hydrateConfig = useCallback((cfg: GatewayConfigPayload) => {
@@ -147,14 +160,16 @@ export const App: React.FC = () => {
       setPinLocked(false);
       hydrateConfig(cfg);
 
-      const [convs, accs, phone] = await Promise.all([
+      const [convs, accs, phone, prefs] = await Promise.all([
         bridge.listConversations(),
         bridge.listWebAccounts(),
         bridge.getPhoneStatus(),
+        bridge.getPreferences(),
       ]);
       setConversations(convs);
       setWebAccounts(accs);
       setPhoneStatus(phone);
+      setPreferences(prefs);
 
       if (bridge.isDesktop) {
         void bridge
@@ -164,6 +179,8 @@ export const App: React.FC = () => {
       }
 
       const signedAccount = bridge.isDesktop ? accs.find((a) => a.signedIn) : undefined;
+      const configuredApis = cfg.providerOrder.filter((p) => Boolean(cfg.providers[p]?.configured));
+
       if (convs[0]) {
         setActiveConversationId(convs[0].id);
         setProvider(convs[0].provider);
@@ -173,12 +190,19 @@ export const App: React.FC = () => {
       } else if (signedAccount) {
         setProvider(`account:${signedAccount.id}`);
         setModel('');
+      } else if (configuredApis.length === 1) {
+        const only = configuredApis[0];
+        setProvider(only);
+        setModel(cfg.providers[only]?.defaultModel || '');
+      } else if (configuredApis.length >= 2) {
+        setProvider('auto');
+        setModel('');
+      } else if (bridge.isDesktop && accs[0]) {
+        setProvider(`account:${accs[0].id}`);
+        setModel('');
       } else {
-        setProvider(cfg.defaultProvider || 'auto');
-        if (cfg.defaultProvider !== 'auto' && !cfg.defaultProvider.startsWith('account:')) {
-          const defModel = cfg.providers[cfg.defaultProvider as ProviderId]?.defaultModel || '';
-          setModel(defModel);
-        }
+        setProvider('auto');
+        setModel('');
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'PIN_REQUIRED') {
@@ -310,10 +334,18 @@ export const App: React.FC = () => {
       setAccountAttention(null);
       setProvider(nextProvider);
 
-      if (nextProvider === 'auto' || nextProvider.startsWith('account:')) {
+      if (nextProvider === 'auto') {
         setModel('');
         if (activeConversationId) {
-          void bridge.updateConversation(activeConversationId, { provider: nextProvider, model: '' });
+          void bridge.updateConversation(activeConversationId, { provider: 'auto', model: '' });
+        }
+        return;
+      }
+
+      if (nextProvider.startsWith('account:')) {
+        setModel(nextModel);
+        if (activeConversationId) {
+          void bridge.updateConversation(activeConversationId, { provider: nextProvider, model: nextModel });
         }
         return;
       }
@@ -340,7 +372,7 @@ export const App: React.FC = () => {
       title: 'Новый чат',
       provider,
       model,
-      agentMode,
+      agentMode: bridge.isDesktop ? agentMode : false,
       workspacePath,
     });
     setConversations((prev) => [conv, ...prev]);
@@ -377,6 +409,19 @@ export const App: React.FC = () => {
       return next;
     });
   }, [bridge, activeConversationId]);
+
+  const handleToggleTool = useCallback(
+    async (toolName: string, enabled: boolean) => {
+      const nextPrefs: AppPreferences = {
+        ...preferences,
+        enabledTools: { ...preferences.enabledTools, [toolName]: enabled },
+      };
+      setPreferences(nextPrefs);
+      const saved = await bridge.savePreferences(nextPrefs);
+      setPreferences(saved);
+    },
+    [bridge, preferences]
+  );
 
   // Global IDE keyboard shortcuts
   useEffect(() => {
@@ -448,9 +493,7 @@ export const App: React.FC = () => {
   const handleSaveOpenFile = async () => {
     if (!workspacePath || !openFilePath) return;
     const res = await bridge.writeWorkspaceFile(workspacePath, openFilePath, openFileContent);
-    if (res.ok) {
-      setOpenFileDirty(false);
-    }
+    if (res.ok) setOpenFileDirty(false);
   };
 
   const handleAttachFile = (relativePath: string) => {
@@ -484,7 +527,7 @@ export const App: React.FC = () => {
         title: (text || attachedFiles[0] || 'Скриншот задачи').slice(0, 48),
         provider,
         model,
-        agentMode,
+        agentMode: bridge.isDesktop ? agentMode : false,
         workspacePath,
       });
       convId = conv.id;
@@ -492,13 +535,14 @@ export const App: React.FC = () => {
       setActiveConversationId(conv.id);
     }
 
+    const effectiveAgent = bridge.isDesktop && agentMode;
     const res = await bridge.sendMessage({
       conversationId: convId,
       content: fullContent,
       images,
       provider,
       model,
-      agentMode: provider.startsWith('account:') ? false : agentMode,
+      agentMode: effectiveAgent,
       approvalPolicy,
     });
 
@@ -528,7 +572,7 @@ export const App: React.FC = () => {
       images: lastUser.images || [],
       provider,
       model,
-      agentMode: provider.startsWith('account:') ? false : agentMode,
+      agentMode: bridge.isDesktop && agentMode,
       approvalPolicy,
     });
     setStreamingMessageId(res.assistantMessageId);
@@ -553,6 +597,11 @@ export const App: React.FC = () => {
     return out;
   }, [messages]);
 
+  const estimatedTokens = useMemo(() => {
+    const chars = messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0);
+    return Math.round(chars / 3.6);
+  }, [messages]);
+
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
     [conversations, activeConversationId]
@@ -562,22 +611,55 @@ export const App: React.FC = () => {
     if (provider === 'auto') return 'Auto API';
     if (provider.startsWith('account:')) {
       const id = provider.slice('account:'.length);
-      return webAccounts.find((a) => a.id === id)?.label || 'Аккаунт';
+      const base = webAccounts.find((a) => a.id === id)?.label || 'Аккаунт';
+      return model ? `${base} · ${model}` : base;
     }
-    const pName = config?.providers[provider as ProviderId]?.name || provider;
-    const shortM = model ? (model.includes('/') ? model.split('/').pop() : model) : '';
-    return shortM ? `${pName} · ${shortM}` : pName;
+    const info = config?.providers[provider as ProviderId];
+    if (!info?.configured) return 'Нет модели';
+    const shortM = model ? (model.includes('/') ? model.split('/').pop() : model) : info.defaultModel;
+    return `${info.name} · ${shortM}`;
   }, [provider, model, webAccounts, config]);
 
+  // Quick-switch pills ONLY for actually ready accounts & configured APIs (zero clutter!)
+  const quickSwitchItems = useMemo(() => {
+    const list: Array<{ key: string; label: string; provider: SelectableProvider; model: string }> = [];
+    if (bridge.isDesktop) {
+      for (const acc of webAccounts.filter((a) => a.signedIn)) {
+        list.push({
+          key: `acc:${acc.id}`,
+          label: acc.label.replace(/\s*\(Аккаунт.*\)$/i, ''),
+          provider: `account:${acc.id}`,
+          model: '',
+        });
+      }
+    }
+    if (config) {
+      for (const pid of config.providerOrder) {
+        const info = config.providers[pid];
+        if (!info?.configured) continue;
+        list.push({
+          key: `api:${pid}`,
+          label: info.name,
+          provider: pid,
+          model: info.defaultModel,
+        });
+      }
+    }
+    return list.slice(0, 5);
+  }, [bridge.isDesktop, webAccounts, config]);
+
   const workspaceShort = workspacePath ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath : '';
-  const connectedMcpCount = mcpServers.filter((s) => s.connected).length;
+  const connectedMcpTools = mcpServers.reduce((acc, s) => acc + (s.connected ? s.toolCount : 0), 0);
+  const activeAccountObj = provider.startsWith('account:')
+    ? webAccounts.find((a) => a.id === provider.slice('account:'.length)) || null
+    : null;
 
   if (pinLocked) {
     return (
       <div className="modal-backdrop">
         <div className="modal-card" style={{ maxWidth: 380, padding: 20, gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Lock size={18} color="var(--accent)" />
+            <Lock size={17} />
             <strong>Вход в Aether</strong>
           </div>
           <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
@@ -612,8 +694,8 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className={`ide-root ${bridge.isDesktop ? 'desktop-shell' : 'web-shell'}`}>
-      {/* Custom Frameless IDE Titlebar */}
+    <div className={`ide-root font-${preferences.fontSize} ${bridge.isDesktop ? 'desktop-shell' : 'web-shell'}`}>
+      {/* Custom Frameless Monochrome Titlebar */}
       <header className="ide-titlebar">
         <div className="titlebar-left">
           {!bridge.isDesktop && (
@@ -628,21 +710,30 @@ export const App: React.FC = () => {
           )}
 
           <div className="titlebar-brand">
-            <AetherEmblem size={18} />
+            <AetherGlyph size={18} />
             <span className="titlebar-brand-name">Aether</span>
           </div>
 
           {bridge.isDesktop && (
             <>
-              <span className="titlebar-sep">/</span>
               <button
                 type="button"
-                className="titlebar-workspace-btn"
+                className="titlebar-pill-btn"
                 onClick={() => void handlePickWorkspace()}
-                title={workspacePath || 'Открыть рабочую папку проекта'}
+                title={workspacePath || 'Выбрать рабочую папку проекта'}
               >
-                <FolderOpen size={12} />
-                <span>{workspaceShort || 'Открыть проект'}</span>
+                <FolderOpen size={11} />
+                <span>{workspaceShort ? `Workspace: ${workspaceShort}` : 'Workspace: Выбрать папку'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="titlebar-pill-btn"
+                onClick={() => void handleNewChat()}
+                title="Новый чат / агент (Ctrl+N)"
+              >
+                <Plus size={11} />
+                <span>Новый поток</span>
               </button>
             </>
           )}
@@ -652,11 +743,11 @@ export const App: React.FC = () => {
           type="button"
           className="titlebar-cmd-bar"
           onClick={() => setPaletteOpen(true)}
-          title="Открыть палитру команд (Ctrl+K)"
+          title="Палитра команд (Ctrl+K)"
         >
           <Search size={12} />
           <span className="titlebar-cmd-text">
-            {activeConversation ? activeConversation.title : 'Поиск чатов, моделей и команд...'}
+            {activeConversation ? activeConversation.title : 'Выполнить, переключить или найти...'}
           </span>
           <span className="kbd-chip">Ctrl+K</span>
         </button>
@@ -668,17 +759,17 @@ export const App: React.FC = () => {
                 type="button"
                 className={`titlebar-icon-btn ${sidebarOpen ? 'active' : ''}`}
                 onClick={() => setSidebarOpen((v) => !v)}
-                title="Боковая панель (Ctrl+B)"
+                title="Левая панель (Ctrl+B)"
               >
-                <PanelLeft size={15} />
+                <PanelLeft size={14} />
               </button>
               <button
                 type="button"
                 className={`titlebar-icon-btn ${inspectorOpen ? 'active' : ''}`}
                 onClick={() => setInspectorOpen((v) => !v)}
-                title="Панель кода и терминала (Ctrl+J)"
+                title="Agent Inspector / Код / Терминал (Ctrl+J)"
               >
-                <PanelRight size={15} />
+                <PanelRight size={14} />
               </button>
             </>
           )}
@@ -691,12 +782,12 @@ export const App: React.FC = () => {
             }}
             title="Настройки Aether"
           >
-            <Settings size={15} />
+            <Settings size={14} />
           </button>
         </div>
       </header>
 
-      {/* Main Workbench Area */}
+      {/* Main 3-Column Workbench */}
       <div className="ide-workbench">
         {bridge.isDesktop && (
           <nav className="activity-bar" aria-label="Навигация">
@@ -705,25 +796,25 @@ export const App: React.FC = () => {
                 type="button"
                 className={`activity-btn ${sidebarOpen && sidebarMode === 'chats' ? 'active' : ''}`}
                 onClick={() => handleActivitySelect('chats')}
-                title="Чаты"
+                title="Чаты и потоки"
               >
-                <MessageSquare size={18} />
+                <MessageSquare size={17} />
+              </button>
+              <button
+                type="button"
+                className={`activity-btn ${sidebarOpen && sidebarMode === 'providers' ? 'active' : ''}`}
+                onClick={() => handleActivitySelect('providers')}
+                title="Аккаунты, API и MCP"
+              >
+                <Globe size={17} />
               </button>
               <button
                 type="button"
                 className={`activity-btn ${sidebarOpen && sidebarMode === 'files' ? 'active' : ''}`}
                 onClick={() => handleActivitySelect('files')}
-                title="Проводник проекта (файлы)"
+                title="Проводник проекта"
               >
-                <FolderOpen size={18} />
-              </button>
-              <button
-                type="button"
-                className={`activity-btn ${sidebarOpen && sidebarMode === 'accounts' ? 'active' : ''}`}
-                onClick={() => handleActivitySelect('accounts')}
-                title="Аккаунты подписок (ChatGPT / Gemini / Claude)"
-              >
-                <Globe size={18} />
+                <FolderOpen size={17} />
               </button>
               <button
                 type="button"
@@ -736,9 +827,9 @@ export const App: React.FC = () => {
                     setInspectorOpen(true);
                   }
                 }}
-                title="Встроенный терминал (Ctrl+J)"
+                title="Терминал (Ctrl+J)"
               >
-                <Terminal size={18} />
+                <Terminal size={17} />
               </button>
             </div>
 
@@ -750,9 +841,9 @@ export const App: React.FC = () => {
                   setSettingsTab('accounts');
                   setSettingsOpen(true);
                 }}
-                title="Настройки: Аккаунты, API, MCP"
+                title="Настройки"
               >
-                <Settings size={18} />
+                <Settings size={17} />
               </button>
             </div>
           </nav>
@@ -762,6 +853,8 @@ export const App: React.FC = () => {
           open={sidebarOpen}
           isDesktop={bridge.isDesktop}
           mode={bridge.isDesktop ? sidebarMode : 'chats'}
+          onModeChange={setSidebarMode}
+          config={config}
           conversations={conversations}
           activeConversationId={activeConversationId}
           searchQuery={searchQuery}
@@ -778,8 +871,9 @@ export const App: React.FC = () => {
           onOpenFile={(rel) => void handleOpenFile(rel)}
           onAttachFile={handleAttachFile}
           webAccounts={webAccounts}
+          mcpServers={mcpServers}
           activeProvider={provider}
-          onSelectAccountForChat={(accId) => handleSelectProviderAndModel(`account:${accId}`, '')}
+          onSelectProviderAndModel={handleSelectProviderAndModel}
           onOpenAccountWindow={(accId) => {
             void bridge.openAccountWindow(accId).then(async () => {
               const refreshed = await bridge.listWebAccounts();
@@ -793,19 +887,123 @@ export const App: React.FC = () => {
           }}
         />
 
-        {/* Center Chat Canvas */}
+        {/* Center Chat & Hardcore Agent Workspace */}
         <main className="aether-main">
+          {/* Top Model & Autonomous Agent Control Strip */}
+          <div className="workspace-control-strip">
+            <div className="control-strip-row">
+              <div className="control-strip-left">
+                <ModelPickerPopover
+                  isDesktop={bridge.isDesktop}
+                  placement="down"
+                  config={config}
+                  webAccounts={webAccounts}
+                  modelsByProvider={modelsByProvider}
+                  provider={provider}
+                  model={model}
+                  loadingModels={loadingModels}
+                  onSelect={handleSelectProviderAndModel}
+                  onRefreshProvider={(pid) => void refreshModelsFor(pid)}
+                  onOpenSettings={(t) => {
+                    setSettingsTab(t);
+                    setSettingsOpen(true);
+                  }}
+                />
+
+                {activeAccountObj && (
+                  <button
+                    type="button"
+                    className="strip-mini-btn"
+                    onClick={() => {
+                      void bridge.openAccountWindow(activeAccountObj.id).then(async () => {
+                        const refreshed = await bridge.listWebAccounts();
+                        setWebAccounts(refreshed);
+                      });
+                    }}
+                    title="Открыть окно браузера аккаунта для входа или просмотра"
+                  >
+                    <Globe size={11} />
+                    <span>{activeAccountObj.signedIn ? 'Окно' : 'Войти'}</span>
+                  </button>
+                )}
+              </div>
+
+              {bridge.isDesktop && (
+                <div className="control-strip-right">
+                  <button
+                    type="button"
+                    className={`agent-mode-pill ${agentMode ? 'on' : ''}`}
+                    onClick={handleToggleAgentMode}
+                    title="Переключить автономный Agent Mode (файлы, терминал, MCP)"
+                  >
+                    <Zap size={11} />
+                    <span>AGENT MODE: {agentMode ? 'AUTONOMOUS (ON)' : 'CHAT ONLY (OFF)'}</span>
+                  </button>
+
+                  {agentMode && (
+                    <button
+                      type="button"
+                      className="strip-mini-btn mono"
+                      onClick={() => setApprovalPolicy(APPROVAL_NEXT[approvalPolicy])}
+                      title="Политика подтверждения действий агента"
+                    >
+                      {APPROVAL_LABELS[approvalPolicy]}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {(quickSwitchItems.length > 0 || bridge.isDesktop) && (
+              <div className="control-strip-subrow">
+                <div className="quick-switch-pills">
+                  {quickSwitchItems.map((item) => {
+                    const active = provider === item.provider;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={`quick-model-pill ${active ? 'active' : ''}`}
+                        onClick={() => handleSelectProviderAndModel(item.provider, item.model)}
+                      >
+                        <span className="status-dot green" style={{ width: 5, height: 5 }} />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="quick-model-pill add"
+                    onClick={() => {
+                      setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
+                      setSettingsOpen(true);
+                    }}
+                  >
+                    <Plus size={10} />
+                    <span>Подключить</span>
+                  </button>
+                </div>
+
+                {bridge.isDesktop && (
+                  <div className="telemetry-badges mono">
+                    <span>[MCP Tools: {connectedMcpTools}]</span>
+                    <span>[Max Steps: {preferences.maxAgentSteps}]</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="chat-scroll">
             <div className="chat-container">
               {messages.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-emblem">
-                    <AetherEmblem size={46} />
+                    <AetherGlyph size={44} />
                   </div>
-                  <h1>Чем займёмся?</h1>
+                  <h1>Aether Agent &amp; Chat</h1>
                   <p>
-                    Универсальная AI-студия: переключайтесь между подписками ChatGPT / Gemini / Claude,
-                    API-моделями и Agent Mode в одном окне.
+                    Универсальный чат-бот и автономный агент: выбирайте только подключённые модели из ваших аккаунтов Google / ChatGPT / Claude или API.
                   </p>
                   <div className="quick-cards">
                     {bridge.isDesktop ? (
@@ -819,10 +1017,10 @@ export const App: React.FC = () => {
                           }}
                         >
                           <div className="quick-card-head">
-                            <Globe size={14} color="var(--accent)" />
-                            <strong>Подключить ChatGPT / Gemini</strong>
+                            <Globe size={13} />
+                            <strong>Войти в Google / ChatGPT / Claude</strong>
                           </div>
-                          <span>Войдите в аккаунт один раз и выбирайте его прямо в поле ввода</span>
+                          <span>Используйте модели своих подписок прямо в чате и Agent Mode</span>
                         </button>
                         <button
                           type="button"
@@ -830,10 +1028,10 @@ export const App: React.FC = () => {
                           onClick={() => void handlePickWorkspace()}
                         >
                           <div className="quick-card-head">
-                            <FolderOpen size={14} color="var(--cyan)" />
+                            <FolderOpen size={13} />
                             <strong>Открыть папку проекта</strong>
                           </div>
-                          <span>Проводник файлов, контекст @file, правки кода и терминал</span>
+                          <span>Проводник, контекст @файл, правки diff, терминал и MCP</span>
                         </button>
                         <button
                           type="button"
@@ -844,21 +1042,24 @@ export const App: React.FC = () => {
                           }}
                         >
                           <div className="quick-card-head">
-                            <Sparkles size={14} color="var(--green)" />
-                            <strong>Настроить API-провайдеры</strong>
+                            <Sparkles size={13} />
+                            <strong>Подключить API или Local Ollama</strong>
                           </div>
-                          <span>OpenRouter, Groq, Mistral, CloudCompute, GitHub Models, Gemini</span>
+                          <span>Добавьте только нужные ключи — без лишних списков</span>
                         </button>
                         <button
                           type="button"
                           className="quick-card"
-                          onClick={() => setPaletteOpen(true)}
+                          onClick={() => {
+                            setSettingsTab('agent');
+                            setSettingsOpen(true);
+                          }}
                         >
                           <div className="quick-card-head">
-                            <Search size={14} color="var(--amber)" />
-                            <strong>Палитра команд (Ctrl+K)</strong>
+                            <Bot size={13} />
+                            <strong>Настроить автономного агента</strong>
                           </div>
-                          <span>Мгновенный поиск чатов, переключение моделей и Agent Mode</span>
+                          <span>Лимит шагов, инструменты, персона, температура и MCP</span>
                         </button>
                       </>
                     ) : (
@@ -872,10 +1073,10 @@ export const App: React.FC = () => {
                           }}
                         >
                           <div className="quick-card-head">
-                            <Sparkles size={14} color="var(--accent)" />
-                            <strong>Добавить API-ключи</strong>
+                            <Sparkles size={13} />
+                            <strong>Подключить API-ключи</strong>
                           </div>
-                          <span>OpenRouter, Groq, Mistral, CloudCompute, GitHub Models, Gemini</span>
+                          <span>В выборе моделей появятся только подключённые провайдеры</span>
                         </button>
                         <button
                           type="button"
@@ -883,10 +1084,10 @@ export const App: React.FC = () => {
                           onClick={() => setPaletteOpen(true)}
                         >
                           <div className="quick-card-head">
-                            <Search size={14} color="var(--cyan)" />
-                            <strong>Быстрый поиск (Ctrl+K)</strong>
+                            <Search size={13} />
+                            <strong>Палитра команд (Ctrl+K)</strong>
                           </div>
-                          <span>Вставьте скриншот через Ctrl+V или откройте палитру команд</span>
+                          <span>Быстрый переход по чатам, вставка скриншотов Ctrl+V</span>
                         </button>
                       </>
                     )}
@@ -901,6 +1102,7 @@ export const App: React.FC = () => {
                       key={m.id}
                       message={m}
                       isStreaming={m.id === streamingMessageId}
+                      thinkingDefaultOpen={preferences.thinkingDefaultOpen}
                       canRegenerate={isLastAssistant}
                       onRegenerate={() => void handleRegenerate()}
                     />
@@ -923,9 +1125,7 @@ export const App: React.FC = () => {
                     flexWrap: 'wrap',
                   }}
                 >
-                  <span style={{ fontSize: 12.5, color: 'var(--amber)' }}>
-                    {accountAttention.message}
-                  </span>
+                  <span style={{ fontSize: 12.5 }}>{accountAttention.message}</span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       type="button"
@@ -965,31 +1165,31 @@ export const App: React.FC = () => {
                     gap: 10,
                   }}
                 >
-                  <strong style={{ fontSize: 13, color: 'var(--amber)' }}>
-                    Подтверждение агента: {pendingApproval.toolName}
+                  <strong className="mono" style={{ fontSize: 12.5 }}>
+                    APPROVAL REQUIRED · {pendingApproval.toolName}
                   </strong>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       type="button"
                       className="btn-primary"
-                      style={{ padding: '5px 12px', fontSize: 12 }}
+                      style={{ padding: '4px 11px', fontSize: 12 }}
                       onClick={() => {
                         const req = pendingApproval;
                         setPendingApproval(null);
                         void bridge.resolveToolApproval(req.requestId, true);
                       }}
                     >
-                      <Check size={13} />
+                      <Check size={12} />
                       Разрешить
                     </button>
                     <button
                       type="button"
                       className="btn-ghost"
                       style={{
-                        padding: '5px 12px',
+                        padding: '4px 11px',
                         fontSize: 12,
                         color: 'var(--red)',
-                        borderColor: 'var(--red)',
+                        borderColor: 'rgba(248,113,113,0.4)',
                       }}
                       onClick={() => {
                         const req = pendingApproval;
@@ -997,7 +1197,7 @@ export const App: React.FC = () => {
                         void bridge.resolveToolApproval(req.requestId, false);
                       }}
                     >
-                      <X size={13} />
+                      <X size={12} />
                       Отклонить
                     </button>
                   </div>
@@ -1006,7 +1206,7 @@ export const App: React.FC = () => {
                   {pendingApproval.summary}
                 </div>
                 {pendingApproval.previewDiff && (
-                  <pre className="tool-card-body" style={{ borderRadius: 8, background: '#090d13' }}>
+                  <pre className="tool-card-body" style={{ borderRadius: 7, background: '#09090b' }}>
                     {pendingApproval.previewDiff}
                   </pre>
                 )}
@@ -1016,39 +1216,33 @@ export const App: React.FC = () => {
 
           <Composer
             isDesktop={bridge.isDesktop}
-            config={config}
-            webAccounts={webAccounts}
-            modelsByProvider={modelsByProvider}
-            provider={provider}
-            model={model}
-            loadingModels={loadingModels}
             isStreaming={Boolean(streamingMessageId)}
-            agentMode={agentMode}
+            agentMode={bridge.isDesktop && agentMode}
+            enterToSend={preferences.enterToSend}
             workspacePath={workspacePath}
-            approvalPolicy={approvalPolicy}
+            activeLabel={activeModelSummary}
+            mcpToolCount={connectedMcpTools}
             attachedFiles={attachedFiles}
             onRemoveAttachedFile={(rel) =>
               setAttachedFiles((prev) => prev.filter((item) => item !== rel))
             }
-            onSelectProviderAndModel={handleSelectProviderAndModel}
-            onRefreshProvider={(pid) => void refreshModelsFor(pid)}
-            onOpenAccountWindow={(id) => {
-              void bridge.openAccountWindow(id).then(async () => {
-                const refreshed = await bridge.listWebAccounts();
-                setWebAccounts(refreshed);
-              });
+            onOpenFilesSidebar={() => {
+              if (!workspacePath) {
+                void handlePickWorkspace();
+              } else {
+                setSidebarMode('files');
+                setSidebarOpen(true);
+              }
             }}
-            onOpenAccountsSettings={() => {
+            onOpenMcpSettings={() => {
+              setSettingsTab('mcp');
+              setSettingsOpen(true);
+            }}
+            onOpenSettings={() => {
               setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
               setSettingsOpen(true);
             }}
-            onOpenFilesSidebar={() => {
-              setSidebarMode('files');
-              setSidebarOpen(true);
-            }}
             onToggleAgentMode={handleToggleAgentMode}
-            onPickWorkspace={() => void handlePickWorkspace()}
-            onApprovalPolicyChange={setApprovalPolicy}
             onNewChat={() => void handleNewChat()}
             onSend={(t, imgs) => void handleSend(t, imgs)}
             onAbort={() => {
@@ -1057,12 +1251,21 @@ export const App: React.FC = () => {
           />
         </main>
 
-        {/* Right Code Viewer / Integrated Terminal / Agent Steps Panel */}
+        {/* Right AGENT INSPECTOR / Code / Terminal Panel */}
         {bridge.isDesktop && inspectorOpen && (
           <InspectorPanel
             bridge={bridge}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
+            agentMode={agentMode}
+            isStreaming={Boolean(streamingMessageId)}
+            activeModelSummary={activeModelSummary}
+            isAccountMode={provider.startsWith('account:')}
+            preferences={preferences}
+            onToggleTool={(name, en) => void handleToggleTool(name, en)}
+            mcpServers={mcpServers}
+            messageCount={messages.length}
+            estimatedTokens={estimatedTokens}
             workspacePath={workspacePath}
             openFilePath={openFilePath}
             openFileContent={openFileContent}
@@ -1074,7 +1277,7 @@ export const App: React.FC = () => {
             onSaveFile={handleSaveOpenFile}
             onAttachFileToChat={handleAttachFile}
             onAskAiToFix={(cmd, out) => {
-              const prompt = `Команда \`${cmd}\` завершилась с ошибкой. Объясни причину и помоги исправить:\n\n\`\`\`\n${out.slice(0, 6000)}\n\`\`\``;
+              const prompt = `Команда \`${cmd}\` завершилась с ошибкой. Объясни причину и исправь:\n\n\`\`\`\n${out.slice(0, 6000)}\n\`\`\``;
               void handleSend(prompt, []);
             }}
             toolCalls={allToolCalls}
@@ -1083,12 +1286,12 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* VS Code style Bottom Status Bar */}
+      {/* Monochrome Bottom Status Bar */}
       <footer className="ide-statusbar">
         <div className="statusbar-left">
-          <span className="statusbar-item accent">
+          <span className="statusbar-item">
             <span className={`status-dot ${streamingMessageId ? 'amber' : 'green'}`} style={{ width: 6, height: 6 }} />
-            <span>{streamingMessageId ? 'Генерация...' : 'Готов'}</span>
+            <span>{streamingMessageId ? 'Выполняется...' : 'Активен'}</span>
           </span>
 
           {bridge.isDesktop && (
@@ -1103,17 +1306,15 @@ export const App: React.FC = () => {
                 <span>{workspaceShort || 'Без папки'}</span>
               </button>
 
-              {!provider.startsWith('account:') && (
-                <button
-                  type="button"
-                  className={`statusbar-item clickable ${agentMode ? 'highlight' : ''}`}
-                  onClick={handleToggleAgentMode}
-                  title="Переключить Agent Mode"
-                >
-                  <Bot size={11} />
-                  <span>{agentMode ? 'Agent Mode' : 'Chat Mode'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className={`statusbar-item clickable ${agentMode ? 'highlight' : ''}`}
+                onClick={handleToggleAgentMode}
+                title="Переключить Agent Mode"
+              >
+                <Bot size={11} />
+                <span>{agentMode ? 'Autonomous Agent' : 'Chat Mode'}</span>
+              </button>
 
               <button
                 type="button"
@@ -1122,9 +1323,9 @@ export const App: React.FC = () => {
                   setSettingsTab('mcp');
                   setSettingsOpen(true);
                 }}
-                title="Настроить MCP-серверы"
+                title="MCP-серверы"
               >
-                <span>MCP: {connectedMcpCount}</span>
+                <span className="mono">MCP:{connectedMcpTools}</span>
               </button>
             </>
           )}
@@ -1136,24 +1337,22 @@ export const App: React.FC = () => {
               type="button"
               className="statusbar-item clickable"
               onClick={() => {
-                setSettingsTab('phone');
+                setSettingsTab('system');
                 setSettingsOpen(true);
               }}
-              title="Состояние шлюза iPhone"
             >
               <Smartphone size={11} />
-              <span>{phoneStatus.connected ? 'iPhone VPN' : 'iPhone офлайн'}</span>
+              <span>{phoneStatus.connected ? 'iPhone онлайн' : 'iPhone офлайн'}</span>
             </button>
           )}
 
-          <span className="statusbar-item" title="Текущая модель / аккаунт">
-            <Sparkles size={11} />
+          <span className="statusbar-item mono" title="Текущая модель">
             <span>{activeModelSummary}</span>
           </span>
 
           <button
             type="button"
-            className="statusbar-item clickable"
+            className="statusbar-item clickable mono"
             onClick={() => setPaletteOpen(true)}
             title="Палитра команд"
           >
@@ -1186,6 +1385,7 @@ export const App: React.FC = () => {
         bridge={bridge}
         config={config}
         webAccounts={webAccounts}
+        preferences={preferences}
         phoneStatus={phoneStatus}
         onClose={() => {
           setSettingsOpen(false);
@@ -1198,7 +1398,13 @@ export const App: React.FC = () => {
         }}
         onConfigUpdated={hydrateConfig}
         onAccountsUpdated={setWebAccounts}
+        onPreferencesUpdated={setPreferences}
         onPhoneStatusUpdated={setPhoneStatus}
+        onConversationsCleared={() => {
+          setConversations([]);
+          setActiveConversationId(null);
+          setMessages([]);
+        }}
       />
     </div>
   );

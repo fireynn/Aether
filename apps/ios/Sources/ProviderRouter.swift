@@ -239,6 +239,7 @@ final class ProviderRouter {
         model: String,
         systemPrompt: String?,
         messages: [WireChatMessage],
+        temperature: Double? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let hasImages = messages.contains { !($0.images ?? []).isEmpty }
@@ -260,7 +261,7 @@ final class ProviderRouter {
             var failures: [String] = []
             for (p, m) in candidates {
                 do {
-                    return try await streamSingleProvider(provider: p, model: m, systemPrompt: systemPrompt, messages: messages, onEvent: onEvent)
+                    return try await streamSingleProvider(provider: p, model: m, systemPrompt: systemPrompt, messages: messages, temperature: temperature, onEvent: onEvent)
                 } catch {
                     failures.append("\(p.displayName) (\(m)): \(error.localizedDescription)")
                 }
@@ -271,7 +272,7 @@ final class ProviderRouter {
         let provider = AetherProvider(rawValue: providerRaw.lowercased()) ?? .openrouter
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetModel = cleanModel.isEmpty ? defaultModel(for: provider) : cleanModel
-        return try await streamSingleProvider(provider: provider, model: targetModel, systemPrompt: systemPrompt, messages: messages, onEvent: onEvent)
+        return try await streamSingleProvider(provider: provider, model: targetModel, systemPrompt: systemPrompt, messages: messages, temperature: temperature, onEvent: onEvent)
     }
 
     private func streamSingleProvider(
@@ -279,6 +280,7 @@ final class ProviderRouter {
         model: String,
         systemPrompt: String?,
         messages: [WireChatMessage],
+        temperature: Double? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
@@ -292,7 +294,7 @@ final class ProviderRouter {
             throw RouterError.invalidEndpoint(provider)
         }
 
-        let payloadData = try buildChatBody(model: model, systemPrompt: systemPrompt, messages: messages, stream: true)
+        let payloadData = try buildChatBody(model: model, systemPrompt: systemPrompt, messages: messages, stream: true, temperature: temperature)
         let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
         var lastError: Error = RouterError.emptyRequest
 
@@ -400,7 +402,8 @@ final class ProviderRouter {
         model: String,
         systemPrompt: String?,
         messages: [WireChatMessage],
-        stream: Bool
+        stream: Bool,
+        temperature: Double? = nil
     ) throws -> Data {
         var jsonMessages: [[String: Any]] = []
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
@@ -427,11 +430,14 @@ final class ProviderRouter {
         }
 
         guard !jsonMessages.isEmpty else { throw RouterError.emptyRequest }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": jsonMessages,
             "stream": stream
         ]
+        if let temp = temperature {
+            body["temperature"] = temp
+        }
         return try JSONSerialization.data(withJSONObject: body)
     }
 

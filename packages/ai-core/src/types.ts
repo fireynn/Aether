@@ -70,6 +70,7 @@ export interface ToolCallRecord {
   status: 'pending' | 'approved' | 'running' | 'completed' | 'rejected' | 'error';
   result?: string;
   diff?: string;
+  durationMs?: number;
 }
 
 export interface ChatMessageRecord {
@@ -99,16 +100,134 @@ export interface ConversationRecord {
   updatedAt: number;
 }
 
+export type WebAccountService =
+  | 'gemini'
+  | 'chatgpt'
+  | 'claude'
+  | 'deepseek'
+  | 'mistral'
+  | 'qwen'
+  | 'perplexity'
+  | 'custom';
+
 export interface WebAccountProfile {
   id: string;
-  service: 'gemini' | 'chatgpt' | 'claude' | 'deepseek' | 'mistral' | 'qwen' | 'perplexity' | 'custom';
+  service: WebAccountService;
   label: string;
   url: string;
   partition: string;
   usePhoneProxy: boolean;
   domBridgeEnabled: boolean;
   signedIn?: boolean;
+  selectedModel?: string;
+  availableModels?: string[];
 }
+
+export type SystemPromptPresetId =
+  | 'hardcore_agent'
+  | 'chatbot'
+  | 'senior_dev'
+  | 'research'
+  | 'custom';
+
+export interface AppPreferences {
+  maxAgentSteps: number;
+  temperature: number;
+  maxTokens: number;
+  historyLimit: number;
+  systemPromptPreset: SystemPromptPresetId;
+  customSystemPrompt: string;
+  enabledTools: Record<string, boolean>;
+  accountAgentBridge: boolean;
+  thinkingDefaultOpen: boolean;
+  enterToSend: boolean;
+  fontSize: 'sm' | 'md' | 'lg';
+  streamingEnabled: boolean;
+}
+
+export const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  maxAgentSteps: 20,
+  temperature: 0.4,
+  maxTokens: 4096,
+  historyLimit: 0,
+  systemPromptPreset: 'hardcore_agent',
+  customSystemPrompt: '',
+  enabledTools: {
+    list_files: true,
+    read_file: true,
+    search_files: true,
+    write_file: true,
+    edit_file: true,
+    delete_file: true,
+    run_command: true,
+    fetch_web_page: true,
+  },
+  accountAgentBridge: true,
+  thinkingDefaultOpen: false,
+  enterToSend: true,
+  fontSize: 'md',
+  streamingEnabled: true,
+};
+
+export const ACCOUNT_MODEL_PRESETS: Record<WebAccountService, string[]> = {
+  gemini: [
+    'Auto (текущая)',
+    'Gemini 2.5 Pro',
+    'Gemini 2.5 Flash',
+    'Gemini Deep Research',
+    'Thinking',
+  ],
+  chatgpt: [
+    'Auto (текущая)',
+    'GPT-4o',
+    'o3',
+    'o4-mini',
+    'o4-mini-high',
+    'GPT-4.5',
+  ],
+  claude: [
+    'Auto (текущая)',
+    'Claude Opus 4',
+    'Claude Sonnet 4',
+    'Claude 3.7 Sonnet',
+    'Claude 3.5 Haiku',
+  ],
+  deepseek: ['Auto (текущая)', 'DeepSeek V3', 'DeepSeek R1 (DeepThink)'],
+  mistral: ['Auto (текущая)', 'Le Chat Default', 'Thinking'],
+  qwen: ['Auto (текущая)', 'Qwen 3', 'QwQ Thinking'],
+  perplexity: ['Auto (текущая)', 'Pro Search', 'Deep Research', 'Sonar'],
+  custom: ['Auto (текущая)'],
+};
+
+export const SYSTEM_PROMPT_PRESETS: Record<
+  Exclude<SystemPromptPresetId, 'custom'>,
+  { name: string; description: string; prompt: string }
+> = {
+  hardcore_agent: {
+    name: 'Hardcore Agent',
+    description: 'Автономный инженер: планирует шаги, проверяет код, запускает сборки и доводит задачу до конца.',
+    prompt:
+      'Ты — Aether Autonomous Agent. Действуй точно, системно и без воды. В задачах по коду сначала изучай структуру и файлы, вноси точные правки, проверяй результат командами и давай сжатый структурированный отчёт.',
+  },
+  chatbot: {
+    name: 'Универсальный чат',
+    description: 'Сбалансированный быстрый ассистент для любых вопросов, текстов и задач.',
+    prompt:
+      'Ты — Aether, умный универсальный ассистент. Отвечай ясно, структурированно и по делу на языке пользователя.',
+  },
+  senior_dev: {
+    name: 'Senior Developer',
+    description: 'Фокус на чистую архитектуру, безопасность, производительность и готовый продакшн-код.',
+    prompt:
+      'Ты — ведущий архитектор и Senior-разработчик. Пиши чистый, типобезопасный и надёжный код без лишних объяснений; указывай риски, граничные случаи и оптимальные решения.',
+  },
+  research: {
+    name: 'Аналитик и Исследователь',
+    description: 'Глубокий разбор сложных тем, сравнительные таблицы, пошаговая логика.',
+    prompt:
+      'Ты — глубокий аналитик. Структурируй ответы по пунктам, приводи точные аргументы, сравнения и конкретные выводы.',
+  },
+};
 
 export interface ToolDefinition {
   type: 'function';

@@ -1,5 +1,6 @@
 import type {
   AIModelInfo,
+  AppPreferences,
   ChatMessageRecord,
   ConversationRecord,
   GatewayConfigPayload,
@@ -113,6 +114,12 @@ export interface AetherDesktopAPI {
 
   getMcpConfig(): Promise<{ rawJson: string; servers: McpServerStatus[] }>;
   saveMcpConfig(rawJson: string): Promise<{ ok: boolean; servers: McpServerStatus[]; error?: string }>;
+
+  getPreferences(): Promise<AppPreferences>;
+  savePreferences(prefs: AppPreferences): Promise<AppPreferences>;
+  testProviderConnection(provider: ProviderId): Promise<{ ok: boolean; latencyMs: number; message: string }>;
+  exportAllData(): Promise<string>;
+  clearAllConversations(): Promise<void>;
 
   onStreamEvent(handler: (event: StreamEvent) => void): () => void;
   onToolApprovalRequest(handler: (req: AgentApprovalRequest) => void): () => void;

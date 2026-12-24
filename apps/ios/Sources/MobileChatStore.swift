@@ -1,0 +1,458 @@
+import Foundation
+import UIKit
+
+struct MobilePersona: Identifiable {
+    let id: String
+    let name: String
+    let icon: String
+    let systemPrompt: String
+
+    static let all: [MobilePersona] = [
+        MobilePersona(
+            id: "universal",
+            name: "Универсал",
+            icon: "sparkles",
+            systemPrompt: "Ты — Aether, умный ассистент. Отвечай ясно, структурированно и без воды на языке пользователя."
+        ),
+        MobilePersona(
+            id: "hardcore",
+            name: "Агент / Код",
+            icon: "terminal.fill",
+            systemPrompt: "Ты — Aether Hardcore Engineering Agent. Пиши чистый продакшн-код, предлагай точные шаги, проверяй граничные случаи и давай конкретные решения."
+        ),
+        MobilePersona(
+            id: "analyst",
+            name: "Аналитик",
+            icon: "chart.bar.doc.horizontal",
+            systemPrompt: "Ты — глубокий аналитик. Разбирай задачи по пунктам, сравнивай варианты и делай чёткие выводы."
+        ),
+        MobilePersona(
+            id: "concise",
+            name: "Кратко",
+            icon: "bolt.fill",
+            systemPrompt: "Отвечай максимально кратко, чётко и по существу — только главный ответ."
+        )
+    ]
+
+    static func find(_ id: String) -> MobilePersona {
+        all.first(where: { $0.id == id }) ?? all[0]
+    }
+}
+
+struct MobileChatPreferences: Codable {
+    var temperature: Double = 0.4
+    var defaultPersonaId: String = "universal"
+    var customSystemPrompt: String = ""
+    var hapticsEnabled: Bool = true
+    var autoScroll: Bool = true
+}
+
+struct MobileChatMessage: Codable, Identifiable {
+    let id: String
+    let role: String
+    var content: String
+    var reasoning: String?
+    var provider: String?
+    var model: String?
+    var imageBase64: String?
+    var imageMimeType: String?
+    let createdAt: Int64
+}
+
+struct MobileConversation: Codable, Identifiable {
+    let id: String
+    var title: String
+    var pinned: Bool
+    var provider: String
+    var model: String
+    var personaId: String
+    var messages: [MobileChatMessage]
+    let createdAt: Int64
+    var updatedAt: Int64
+}
+
+final class MobileChatStore: ObservableObject {
+    @Published var conversations: [MobileConversation] = []
+    @Published var activeConversationId: String?
+    @Published var isStreaming: Bool = false
+    @Published var preferences: MobileChatPreferences = MobileChatPreferences()
+    @Published var liveModelsByProvider: [AetherProvider: [AetherModelInfo]] = [:]
+    @Published var isLoadingModels: Bool = false
+
+    private var streamTask: Task<Void, Never>?
+
+    init() {
+        loadPreferences()
+        loadConversations()
+        if conversations.isEmpty {
+            let first = makeConversation(provider: "auto", model: "")
+            conversations = [first]
+            activeConversationId = first.id
+            saveConversations()
+        } else {
+            activeConversationId = sortedConversations.first?.id
+        }
+    }
+
+    var sortedConversations: [MobileConversation] {
+        conversations.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    var activeConversation: MobileConversation? {
+        guard let id = activeConversationId else { return nil }
+        return conversations.first(where: { $0.id == id })
+    }
+
+    func activeIndex() -> Int? {
+        guard let id = activeConversationId else { return nil }
+        return conversations.firstIndex(where: { $0.id == id })
+    }
+
+    func readyProviders(using router: ProviderRouter) -> [AetherProvider] {
+        AetherProvider.allCases.filter { router.isReady($0) }
+    }
+
+    func models(for provider: AetherProvider, router: ProviderRouter) -> [AetherModelInfo] {
+        if let live = liveModelsByProvider[provider], !live.isEmpty {
+            return live
+        }
+        return router.fallbackModels(for: provider)
+    }
+
+    func refreshModels(for provider: AetherProvider, router: ProviderRouter) {
+        isLoadingModels = true
+        Task { [weak self] in
+            let res = await router.fetchModels(for: provider)
+            DispatchQueue.main.async {
+                if !res.models.isEmpty {
+                    self?.liveModelsByProvider[provider] = res.models
+                }
+                self?.isLoadingModels = false
+            }
+        }
+    }
+
+    func syncDefaultSelection(router: ProviderRouter) {
+        let ready = readyProviders(using: router)
+        guard let idx = activeIndex() else { return }
+        let curProvider = conversations[idx].provider
+        if curProvider == "auto" {
+            if ready.count == 1, let only = ready.first {
+                conversations[idx].provider = only.rawValue
+                conversations[idx].model = router.defaultModel(for: only)
+                saveConversations()
+            }
+            return
+        }
+        if let p = AetherProvider(rawValue: curProvider), !router.isReady(p) {
+            if ready.count >= 2 {
+                conversations[idx].provider = "auto"
+                conversations[idx].model = ""
+            } else if let first = ready.first {
+                conversations[idx].provider = first.rawValue
+                conversations[idx].model = router.defaultModel(for: first)
+            }
+            saveConversations()
+        }
+    }
+
+    func createNewChat(router: ProviderRouter) {
+        stopStreaming()
+        let ready = readyProviders(using: router)
+        let cur = activeConversation
+        var p = cur?.provider ?? "auto"
+        var m = cur?.model ?? ""
+        if p == "auto" && ready.count == 1, let only = ready.first {
+            p = only.rawValue
+            m = router.defaultModel(for: only)
+        } else if let existingP = AetherProvider(rawValue: p), !router.isReady(existingP) {
+            if let first = ready.first {
+                p = first.rawValue
+                m = router.defaultModel(for: first)
+            } else {
+                p = "auto"
+                m = ""
+            }
+        }
+        let conv = makeConversation(provider: p, model: m)
+        conversations.insert(conv, at: 0)
+        activeConversationId = conv.id
+        saveConversations()
+        haptic(.light)
+    }
+
+    func selectChat(_ id: String) {
+        stopStreaming()
+        activeConversationId = id
+    }
+
+    func updateActiveModel(provider: String, model: String) {
+        guard let idx = activeIndex() else { return }
+        conversations[idx].provider = provider
+        conversations[idx].model = model
+        conversations[idx].updatedAt = nowMs()
+        saveConversations()
+    }
+
+    func updateActivePersona(_ personaId: String) {
+        guard let idx = activeIndex() else { return }
+        conversations[idx].personaId = personaId
+        saveConversations()
+    }
+
+    func togglePin(_ id: String) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[idx].pinned.toggle()
+        saveConversations()
+    }
+
+    func renameChat(_ id: String, title: String) {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let idx = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[idx].title = clean
+        saveConversations()
+    }
+
+    func deleteChat(_ id: String) {
+        if activeConversationId == id { stopStreaming() }
+        conversations.removeAll(where: { $0.id == id })
+        if conversations.isEmpty {
+            let fresh = makeConversation(provider: "auto", model: "")
+            conversations = [fresh]
+            activeConversationId = fresh.id
+        } else if activeConversationId == id {
+            activeConversationId = sortedConversations.first?.id
+        }
+        saveConversations()
+    }
+
+    func clearActiveMessages() {
+        stopStreaming()
+        guard let idx = activeIndex() else { return }
+        conversations[idx].messages.removeAll()
+        conversations[idx].title = "Новый чат"
+        conversations[idx].updatedAt = nowMs()
+        saveConversations()
+    }
+
+    func clearAllChats() {
+        stopStreaming()
+        let fresh = makeConversation(provider: "auto", model: "")
+        conversations = [fresh]
+        activeConversationId = fresh.id
+        saveConversations()
+    }
+
+    func send(
+        prompt: String,
+        imageBase64: String? = nil,
+        imageMimeType: String? = nil,
+        router: ProviderRouter
+    ) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (!trimmed.isEmpty || imageBase64 != nil), !isStreaming else { return }
+        guard let convIdx = activeIndex() else { return }
+
+        let convId = conversations[convIdx].id
+        let providerRaw = conversations[convIdx].provider
+        let model = conversations[convIdx].model
+        let persona = MobilePersona.find(conversations[convIdx].personaId)
+        let customSys = preferences.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemPrompt = customSys.isEmpty ? persona.systemPrompt : "\(persona.systemPrompt)\n\n\(customSys)"
+
+        if conversations[convIdx].messages.isEmpty {
+            conversations[convIdx].title = trimmed.isEmpty ? "Фото задачи" : String(trimmed.prefix(44))
+        }
+
+        let userMsg = MobileChatMessage(
+            id: UUID().uuidString,
+            role: "user",
+            content: trimmed,
+            reasoning: nil,
+            provider: nil,
+            model: nil,
+            imageBase64: imageBase64,
+            imageMimeType: imageMimeType,
+            createdAt: nowMs()
+        )
+        let assistantId = UUID().uuidString
+        let assistantMsg = MobileChatMessage(
+            id: assistantId,
+            role: "assistant",
+            content: "",
+            reasoning: "",
+            provider: providerRaw,
+            model: model,
+            imageBase64: nil,
+            imageMimeType: nil,
+            createdAt: nowMs() + 1
+        )
+
+        conversations[convIdx].messages.append(userMsg)
+        conversations[convIdx].messages.append(assistantMsg)
+        conversations[convIdx].updatedAt = nowMs()
+        saveConversations()
+
+        isStreaming = true
+        haptic(.light)
+
+        let wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
+            var imgs: [WireImageInput]? = nil
+            if let b64 = m.imageBase64, !b64.isEmpty {
+                imgs = [WireImageInput(base64: b64, mimeType: m.imageMimeType ?? "image/jpeg")]
+            }
+            return WireChatMessage(role: m.role, content: m.content, images: imgs)
+        }
+
+        let temp = preferences.temperature
+        streamTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                _ = try await router.streamCompletion(
+                    providerRaw: providerRaw,
+                    model: model,
+                    systemPrompt: systemPrompt,
+                    messages: wireMessages,
+                    temperature: temp
+                ) { event in
+                    DispatchQueue.main.async {
+                        guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                              let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                        switch event.kind {
+                        case .meta(let p, let m):
+                            self.conversations[cIdx].messages[mIdx].provider = p
+                            self.conversations[cIdx].messages[mIdx].model = m
+                        case .reasoning(let delta):
+                            self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
+                        case .token(let delta):
+                            self.conversations[cIdx].messages[mIdx].content += delta
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                       let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),
+                       self.conversations[cIdx].messages[mIdx].content.isEmpty {
+                        self.conversations[cIdx].messages[mIdx].content = "Ошибка: \(error.localizedDescription)"
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.isStreaming = false
+                self.saveConversations()
+                self.haptic(.soft)
+            }
+        }
+    }
+
+    func regenerateLast(router: ProviderRouter) {
+        guard !isStreaming, let idx = activeIndex() else { return }
+        let msgs = conversations[idx].messages
+        guard msgs.count >= 2, msgs.last?.role == "assistant" else { return }
+        guard let lastUser = msgs.dropLast().last(where: { $0.role == "user" }) else { return }
+        conversations[idx].messages.removeLast()
+        if let uIdx = conversations[idx].messages.lastIndex(where: { $0.id == lastUser.id }) {
+            conversations[idx].messages.remove(at: uIdx)
+        }
+        send(
+            prompt: lastUser.content,
+            imageBase64: lastUser.imageBase64,
+            imageMimeType: lastUser.imageMimeType,
+            router: router
+        )
+    }
+
+    func stopStreaming() {
+        streamTask?.cancel()
+        streamTask = nil
+        isStreaming = false
+    }
+
+    func exportActiveMarkdown() -> String {
+        guard let conv = activeConversation else { return "" }
+        var lines: [String] = ["# \(conv.title)\n"]
+        for m in conv.messages {
+            let author = m.role == "user" ? "**Вы**" : "**Aether** (\(m.model ?? m.provider ?? "AI"))"
+            lines.append("\(author)\n\n\(m.content)\n\n---\n")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func savePreferences() {
+        if let data = try? JSONEncoder().encode(preferences) {
+            try? data.write(to: prefsFileURL(), options: .atomic)
+        }
+    }
+
+    private func makeConversation(provider: String, model: String) -> MobileConversation {
+        let now = nowMs()
+        return MobileConversation(
+            id: UUID().uuidString,
+            title: "Новый чат",
+            pinned: false,
+            provider: provider,
+            model: model,
+            personaId: preferences.defaultPersonaId,
+            messages: [],
+            createdAt: now,
+            updatedAt: now
+        )
+    }
+
+    private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        guard preferences.hapticsEnabled else { return }
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+
+    private func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private func chatsFileURL() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aether_mobile_conversations.json")
+    }
+
+    private func prefsFileURL() -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aether_mobile_prefs.json")
+    }
+
+    private func loadConversations() {
+        guard let data = try? Data(contentsOf: chatsFileURL()),
+              let decoded = try? JSONDecoder().decode([MobileConversation].self, from: data) else {
+            return
+        }
+        conversations = decoded
+    }
+
+    private func saveConversations() {
+        // Keep stored images lightweight to avoid bloated JSON files
+        let slim = conversations.map { conv -> MobileConversation in
+            var copy = conv
+            copy.messages = conv.messages.map { m in
+                var mc = m
+                if let b64 = mc.imageBase64, b64.count > 260_000 {
+                    mc.imageBase64 = nil
+                }
+                return mc
+            }
+            return copy
+        }
+        if let data = try? JSONEncoder().encode(slim) {
+            try? data.write(to: chatsFileURL(), options: .atomic)
+        }
+    }
+
+    private func loadPreferences() {
+        guard let data = try? Data(contentsOf: prefsFileURL()),
+              let decoded = try? JSONDecoder().decode(MobileChatPreferences.self, from: data) else {
+            return
+        }
+        preferences = decoded
+    }
+}

@@ -79,6 +79,20 @@ export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'delete_file',
+      description: 'Delete a single file inside the workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          relativePath: { type: 'string', description: 'File path relative to workspace root' },
+        },
+        required: ['relativePath'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'run_command',
       description: 'Execute a shell command inside the workspace directory.',
       parameters: {
@@ -90,9 +104,28 @@ export const BUILTIN_AGENT_TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_web_page',
+      description: 'Fetch a public web URL (HTTP/HTTPS) and extract readable text for documentation or research.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Full http:// or https:// URL to fetch' },
+        },
+        required: ['url'],
+      },
+    },
+  },
 ];
 
-export const READ_ONLY_TOOLS = new Set(['list_files', 'read_file', 'search_files']);
+export const READ_ONLY_TOOLS = new Set(['list_files', 'read_file', 'search_files', 'fetch_web_page']);
+
+export function getEnabledBuiltinTools(enabledMap?: Record<string, boolean>): ToolDefinition[] {
+  if (!enabledMap) return BUILTIN_AGENT_TOOLS;
+  return BUILTIN_AGENT_TOOLS.filter((t) => enabledMap[t.function.name] !== false);
+}
 
 function resolveSafePath(workspaceRoot: string, rel: string): string {
   const root = path.resolve(workspaceRoot);
@@ -121,8 +154,14 @@ export function buildDiffPreview(toolName: string, args: Record<string, unknown>
       const lines = nextContent.split('\n').slice(0, 40).map((l) => `+ ${l}`).join('\n');
       return `${existed ? 'Overwrite' : 'Create'} ${rel}\n${lines}${nextContent.split('\n').length > 40 ? '\n... (обрезано в превью)' : ''}`;
     }
+    if (toolName === 'delete_file') {
+      return `DELETE ${String(args.relativePath || '')}`;
+    }
     if (toolName === 'run_command') {
-      return `$ ${String(args.command || '')}\n(cwd: ${workspaceRoot})`;
+      return `$ ${String(args.command || '')}\n(cwd: ${workspaceRoot || 'home'})`;
+    }
+    if (toolName === 'fetch_web_page') {
+      return `GET ${String(args.url || '')}`;
     }
   } catch {
     return undefined;
@@ -130,13 +169,48 @@ export function buildDiffPreview(toolName: string, args: Record<string, unknown>
   return undefined;
 }
 
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export async function executeBuiltinTool(
   toolName: string,
   args: Record<string, unknown>,
   workspaceRoot: string
 ): Promise<string> {
+  if (toolName === 'fetch_web_page') {
+    const rawUrl = String(args.url || '').trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      throw new Error('URL должен начинаться с http:// или https://');
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 18_000);
+    try {
+      const res = await fetch(rawUrl, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'Aether-Agent/1.4' },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const ctype = res.headers.get('content-type') || '';
+      const text = await res.text();
+      const cleaned = ctype.includes('html') ? htmlToPlainText(text) : text;
+      return cleaned.length > 24_000 ? `${cleaned.slice(0, 24_000)}\n... [truncated]` : cleaned || '(пустая страница)';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   if (!workspaceRoot) {
-    throw new Error('Не выбрана рабочая папка (Workspace). Нажмите кнопку «Папка...» в нижней панели.');
+    throw new Error('Не выбрана рабочая папка (Workspace). Выберите папку проекта в верхней панели.');
   }
 
   switch (toolName) {
@@ -201,11 +275,24 @@ export async function executeBuiltinTool(
       return `Файл обновлён: ${args.relativePath}`;
     }
 
+    case 'delete_file': {
+      const targetPath = resolveSafePath(workspaceRoot, String(args.relativePath || ''));
+      if (!fs.existsSync(targetPath)) {
+        return `Файл не найден: ${args.relativePath}`;
+      }
+      const stat = fs.statSync(targetPath);
+      if (stat.isDirectory()) {
+        throw new Error('delete_file удаляет только файлы, не папки.');
+      }
+      fs.unlinkSync(targetPath);
+      return `Файл удалён: ${args.relativePath}`;
+    }
+
     case 'run_command': {
       const cmd = String(args.command || '').trim();
       if (!cmd) throw new Error('Пустая команда.');
       return await new Promise<string>((resolve) => {
-        exec(cmd, { cwd: workspaceRoot, timeout: 30_000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+        exec(cmd, { cwd: workspaceRoot, timeout: 45_000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
           const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
           if (err) {
             resolve(`Exit code ${err.code ?? 1}:\n${combined || err.message}`);

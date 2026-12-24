@@ -10,6 +10,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { ConversationRecord, SelectableProvider, WebAccountProfile } from '@aether/ai-core';
+import type { SettingsTabId } from './SettingsModal.js';
 
 export interface PaletteAction {
   id: string;
@@ -32,7 +33,7 @@ interface CommandPaletteProps {
   onPickWorkspace: () => void;
   onToggleAgentMode: () => void;
   onToggleInspector: () => void;
-  onOpenSettings: (tab: 'accounts' | 'keys' | 'mcp' | 'phone') => void;
+  onOpenSettings: (tab: SettingsTabId) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -64,7 +65,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'new_chat',
         group: 'Команды',
-        label: 'Новый чат',
+        label: 'Новый чат / агент',
         hint: 'Ctrl+N',
         icon: <Plus size={14} />,
         run: onNewChat,
@@ -72,9 +73,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'open_settings_keys',
         group: 'Настройки',
-        label: 'Настройки: Ключи API',
+        label: 'Подключить API-провайдер / Ollama',
         icon: <Settings size={14} />,
         run: () => onOpenSettings('keys'),
+      },
+      {
+        id: 'open_settings_agent',
+        group: 'Настройки',
+        label: 'Параметры Агента, инструментов и промпта',
+        icon: <Bot size={14} />,
+        run: () => onOpenSettings('agent'),
+      },
+      {
+        id: 'open_settings_model',
+        group: 'Настройки',
+        label: 'Параметры модели (Temperature / Max Tokens)',
+        icon: <Sparkles size={14} />,
+        run: () => onOpenSettings('model'),
       },
     ];
 
@@ -83,7 +98,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {
           id: 'open_settings_accounts',
           group: 'Настройки',
-          label: 'Настройки: Аккаунты (ChatGPT / Gemini / Claude)',
+          label: 'Аккаунты (Google / ChatGPT / Claude / DeepSeek)',
           icon: <Globe size={14} />,
           run: () => onOpenSettings('accounts'),
         },
@@ -96,15 +111,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
         {
           id: 'toggle_agent',
-          group: 'Workspace',
-          label: 'Переключить Agent Mode (файлы + терминал + MCP)',
+          group: 'Agent',
+          label: 'Переключить Autonomous Agent Mode',
           icon: <Bot size={14} />,
           run: onToggleAgentMode,
         },
         {
           id: 'toggle_inspector',
           group: 'Workspace',
-          label: 'Показать / скрыть панель кода и терминала',
+          label: 'Показать / скрыть Agent Inspector, Код и Терминал',
           hint: 'Ctrl+J',
           icon: <Terminal size={14} />,
           run: onToggleInspector,
@@ -112,19 +127,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {
           id: 'open_settings_mcp',
           group: 'Настройки',
-          label: 'Настройки: MCP-серверы',
+          label: 'MCP-серверы и инструменты',
           icon: <Settings size={14} />,
           run: () => onOpenSettings('mcp'),
         }
       );
 
-      for (const acc of webAccounts) {
+      for (const acc of webAccounts.filter((a) => a.signedIn)) {
         base.push({
           id: `acc_${acc.id}`,
-          group: 'Переключить на аккаунт',
+          group: 'Аккаунт',
           label: acc.label,
-          hint: acc.signedIn ? 'В сети' : 'Войти',
-          icon: <Globe size={14} color={acc.signedIn ? 'var(--green)' : undefined} />,
+          hint: 'Активен',
+          icon: <Globe size={14} color="var(--green)" />,
           run: () => onSelectProvider(`account:${acc.id}`, ''),
         });
       }
@@ -172,7 +187,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <Search size={15} color="var(--text-muted)" />
           <input
             autoFocus
-            placeholder="Введите команду, имя чата или модель..."
+            placeholder="Выполнить команду, найти чат или переключить модель..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

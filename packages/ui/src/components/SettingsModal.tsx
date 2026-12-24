@@ -1,29 +1,81 @@
 import React, { useEffect, useState } from 'react';
-import { Globe, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import type { GatewayConfigPayload, ProviderId, WebAccountProfile } from '@aether/ai-core';
+import {
+  Bot,
+  Check,
+  Globe,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  DEFAULT_APP_PREFERENCES,
+  SYSTEM_PROMPT_PRESETS,
+  type AppPreferences,
+  type GatewayConfigPayload,
+  type ProviderId,
+  type SystemPromptPresetId,
+  type WebAccountProfile,
+} from '@aether/ai-core';
 import type { AetherBridge } from '../adapters/bridge.js';
 import type { McpServerStatus, PhoneGatewayStatus } from '../desktopTypes.js';
 
+export type SettingsTabId = 'accounts' | 'keys' | 'agent' | 'model' | 'mcp' | 'system';
+
 interface SettingsModalProps {
   open: boolean;
-  initialTab: 'accounts' | 'keys' | 'mcp' | 'phone';
+  initialTab: SettingsTabId;
   bridge: AetherBridge;
   config: GatewayConfigPayload | null;
   webAccounts: WebAccountProfile[];
+  preferences: AppPreferences;
   phoneStatus: PhoneGatewayStatus;
   onClose: () => void;
   onConfigUpdated: (cfg: GatewayConfigPayload) => void;
   onAccountsUpdated: (list: WebAccountProfile[]) => void;
+  onPreferencesUpdated: (prefs: AppPreferences) => void;
   onPhoneStatusUpdated: (st: PhoneGatewayStatus) => void;
+  onConversationsCleared: () => void;
 }
 
 const ACCOUNT_TEMPLATES: Array<{ service: WebAccountProfile['service']; name: string; url: string }> = [
-  { service: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com' },
-  { service: 'gemini', name: 'Gemini', url: 'https://gemini.google.com' },
-  { service: 'claude', name: 'Claude', url: 'https://claude.ai' },
+  { service: 'gemini', name: 'Google (Gemini)', url: 'https://gemini.google.com' },
+  { service: 'chatgpt', name: 'OpenAI (ChatGPT)', url: 'https://chatgpt.com' },
+  { service: 'claude', name: 'Anthropic (Claude)', url: 'https://claude.ai' },
   { service: 'deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com' },
   { service: 'mistral', name: 'Le Chat', url: 'https://chat.mistral.ai' },
   { service: 'perplexity', name: 'Perplexity', url: 'https://www.perplexity.ai' },
+];
+
+const MCP_TEMPLATES: Record<string, { label: string; entry: Record<string, unknown> }> = {
+  filesystem: {
+    label: '+ Filesystem',
+    entry: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'] },
+  },
+  github: {
+    label: '+ GitHub',
+    entry: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
+  },
+  fetch: {
+    label: '+ Web Fetch',
+    entry: { command: 'uvx', args: ['mcp-server-fetch'] },
+  },
+  memory: {
+    label: '+ Memory',
+    entry: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
+  },
+};
+
+const TOOL_LABELS: Array<{ id: string; title: string; desc: string }> = [
+  { id: 'list_files', title: 'list_files', desc: 'Просмотр файлов и директорий проекта' },
+  { id: 'read_file', title: 'read_file', desc: 'Чтение исходного кода и конфигов' },
+  { id: 'search_files', title: 'search_files', desc: 'Поиск подстрок по всему проекту' },
+  { id: 'edit_file', title: 'edit_file', desc: 'Точечное редактирование файлов (diff)' },
+  { id: 'write_file', title: 'write_file', desc: 'Создание и перезапись файлов' },
+  { id: 'delete_file', title: 'delete_file', desc: 'Удаление файлов внутри workspace' },
+  { id: 'run_command', title: 'run_command', desc: 'Запуск команд сборки, тестов и git' },
+  { id: 'fetch_web_page', title: 'fetch_web_page', desc: 'Загрузка документации и страниц по URL' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -32,17 +84,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   bridge,
   config,
   webAccounts,
+  preferences,
   phoneStatus,
   onClose,
   onConfigUpdated,
   onAccountsUpdated,
+  onPreferencesUpdated,
   onPhoneStatusUpdated,
+  onConversationsCleared,
 }) => {
-  const [tab, setTab] = useState<'accounts' | 'keys' | 'mcp' | 'phone'>(initialTab);
+  const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [expandedProviders, setExpandedProviders] = useState<ProviderId[]>([]);
+  const [addProviderSelect, setAddProviderSelect] = useState<ProviderId>('gemini');
   const [customBaseURL, setCustomBaseURL] = useState('');
   const [customDefaultModel, setCustomDefaultModel] = useState('');
   const [pinInput, setPinInput] = useState('');
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
+
+  const [prefsDraft, setPrefsDraft] = useState<AppPreferences>(preferences);
 
   const [phoneHost, setPhoneHost] = useState(phoneStatus.host || '172.20.10.1');
   const [phoneApiPort, setPhoneApiPort] = useState(String(phoneStatus.apiPort || 8080));
@@ -56,13 +116,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    setTab(bridge.isDesktop ? initialTab : 'keys');
+    setTab(bridge.isDesktop ? initialTab : initialTab === 'accounts' || initialTab === 'mcp' ? 'keys' : initialTab);
   }, [initialTab, open, bridge.isDesktop]);
 
   useEffect(() => {
     if (!open) return;
     setNotice('');
     setKeyDrafts({});
+    setTestResults({});
+    setPrefsDraft(preferences);
     setCustomBaseURL(config?.customBaseURL || '');
     setCustomDefaultModel(config?.customDefaultModel || '');
     setPinInput(bridge.getPin());
@@ -71,6 +133,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setPhoneProxyPort(String(phoneStatus.proxyPort || 8081));
     setPhonePin(phoneStatus.pin || '');
 
+    const configured = (config?.providerOrder || []).filter((p) => Boolean(config?.providers[p]?.configured));
+    setExpandedProviders(configured);
+
     if (bridge.isDesktop) {
       void bridge.listWebAccounts().then(onAccountsUpdated).catch(() => {});
       void bridge.getMcpConfig().then((res) => {
@@ -78,17 +143,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setMcpServers(res.servers);
       });
     }
-  }, [open, config, phoneStatus, bridge, onAccountsUpdated]);
+  }, [open, config, preferences, phoneStatus, bridge, onAccountsUpdated]);
 
   if (!open) return null;
 
   const providerOrder: ProviderId[] = config?.providerOrder ?? [
-    'openrouter',
-    'groq',
-    'mistral',
+    'gemini',
     'cloudcompute',
     'github',
-    'gemini',
+    'mistral',
+    'groq',
+    'openrouter',
     'cerebras',
     'sambanova',
     'huggingface',
@@ -103,7 +168,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const profile: WebAccountProfile = {
       id,
       service: tpl.service,
-      label: `${tpl.name} (Аккаунт${suffix})`,
+      label: `${tpl.name}${suffix}`,
       url: tpl.url,
       partition: `persist:aether_${id}`,
       usePhoneProxy: phoneStatus.enabled,
@@ -112,7 +177,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated = await bridge.saveWebAccount(profile);
     onAccountsUpdated(updated);
     await bridge.openAccountWindow(id);
-    setNotice(`Открыто окно входа для ${profile.label}. После входа выберите его прямо в поле ввода чата.`);
+    setNotice(`Открыто окно входа для ${profile.label}. Войдите один раз — модели аккаунта появятся в чате.`);
   };
 
   const handleSaveKeys = async () => {
@@ -135,9 +200,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       onConfigUpdated(updated);
       setKeyDrafts({});
-      setNotice('Ключи сохранены!');
+      setNotice('Подключения API сохранены. В списке чата видны только активные модели.');
     } catch (err) {
       setNotice(`Ошибка сохранения: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveProvider = async (pid: ProviderId) => {
+    setBusy(true);
+    try {
+      const updated = await bridge.saveSettings(
+        pid === 'custom'
+          ? { keys: { custom: '' }, customBaseURL: '', customDefaultModel: '' }
+          : { keys: { [pid]: '' } }
+      );
+      onConfigUpdated(updated);
+      setExpandedProviders((prev) => prev.filter((x) => x !== pid));
+      setNotice(`Провайдер ${config?.providers[pid]?.name || pid} отключён и скрыт из списка моделей.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestProvider = async (pid: ProviderId) => {
+    setTestResults((prev) => ({ ...prev, [pid]: { ok: true, msg: 'Проверка...' } }));
+    const res = await bridge.testProviderConnection(pid);
+    setTestResults((prev) => ({ ...prev, [pid]: { ok: res.ok, msg: res.message } }));
+  };
+
+  const handleSavePreferences = async () => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const saved = await bridge.savePreferences(prefsDraft);
+      onPreferencesUpdated(saved);
+      setNotice('Параметры сохранены и применены!');
+    } catch (err) {
+      setNotice(`Ошибка: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyOllamaPreset = () => {
+    if (!expandedProviders.includes('custom')) {
+      setExpandedProviders((prev) => [...prev, 'custom']);
+    }
+    setCustomBaseURL('http://localhost:11434/v1');
+    setCustomDefaultModel('llama3.2');
+    setNotice('Подставлен шаблон Local Ollama (localhost:11434/v1). Нажмите «Сохранить API».');
+  };
+
+  const handleInsertMcpTemplate = (key: string) => {
+    const tpl = MCP_TEMPLATES[key];
+    if (!tpl) return;
+    try {
+      const parsed = JSON.parse(mcpJson) as { mcpServers?: Record<string, unknown> };
+      const next = {
+        mcpServers: {
+          ...(parsed.mcpServers || {}),
+          [key]: tpl.entry,
+        },
+      };
+      setMcpJson(JSON.stringify(next, null, 2));
+    } catch {
+      setMcpJson(JSON.stringify({ mcpServers: { [key]: tpl.entry } }, null, 2));
+    }
+  };
+
+  const handleSaveMcp = async () => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await bridge.saveMcpConfig(mcpJson);
+      setMcpServers(res.servers);
+      setNotice(res.ok ? 'MCP-серверы обновлены!' : res.error || 'Ошибка MCP');
+    } catch (err) {
+      setNotice(`Ошибка MCP: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -155,7 +296,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         pin: phonePin.trim(),
       });
       onPhoneStatusUpdated(st);
-      setNotice(enabled ? (st.connected ? 'Шлюз телефона включён и подключён!' : 'Включён (ожидание телефона)') : 'Шлюз телефона отключён (прямое соединение ПК).');
+      setNotice(
+        enabled
+          ? st.connected
+            ? 'Шлюз iPhone подключён!'
+            : 'Включён (ожидание телефона)'
+          : 'Шлюз iPhone выключен (прямой интернет ПК).'
+      );
     } catch (err) {
       setNotice(`Ошибка шлюза: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -178,56 +325,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleSaveMcp = async () => {
-    setBusy(true);
-    setNotice('');
-    try {
-      const res = await bridge.saveMcpConfig(mcpJson);
-      setMcpServers(res.servers);
-      setNotice(res.ok ? 'Конфигурация MCP применена!' : res.error || 'Ошибка MCP');
-    } catch (err) {
-      setNotice(`Ошибка MCP: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
+  const handleExportJson = async () => {
+    const data = await bridge.exportAllData();
+    const blob = new Blob([data], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aether-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setNotice('Резервная копия чатов экспортирована в JSON.');
   };
+
+  const remainingProviders = providerOrder.filter((p) => !expandedProviders.includes(p));
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <strong>Настройки Aether</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <strong>Настройки Aether</strong>
+            <span className="mini-chip">v1.4</span>
+          </div>
           <button type="button" className="btn-icon" onClick={onClose}>
-            <X size={16} />
+            <X size={15} />
           </button>
         </div>
 
         <div className="modal-tabs">
           {bridge.isDesktop && (
             <button type="button" className={`modal-tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
-              Аккаунты (подписки)
+              Аккаунты
             </button>
           )}
           <button type="button" className={`modal-tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-            Ключи API
+            API-провайдеры
+          </button>
+          <button type="button" className={`modal-tab ${tab === 'agent' ? 'active' : ''}`} onClick={() => setTab('agent')}>
+            Агент
+          </button>
+          <button type="button" className={`modal-tab ${tab === 'model' ? 'active' : ''}`} onClick={() => setTab('model')}>
+            Модель
           </button>
           {bridge.isDesktop && (
-            <>
-              <button type="button" className={`modal-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
-                MCP-серверы
-              </button>
-              <button type="button" className={`modal-tab ${tab === 'phone' ? 'active' : ''}`} onClick={() => setTab('phone')}>
-                Телефон (доп.)
-              </button>
-            </>
+            <button type="button" className={`modal-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
+              MCP
+            </button>
           )}
+          <button type="button" className={`modal-tab ${tab === 'system' ? 'active' : ''}`} onClick={() => setTab('system')}>
+            Система
+          </button>
         </div>
 
         <div className="modal-body">
+          {/* TAB 1: ACCOUNTS */}
           {tab === 'accounts' && bridge.isDesktop && (
             <>
-              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Войдите в свои аккаунты <strong>ChatGPT</strong>, <strong>Gemini Pro</strong>, <strong>Claude</strong> или <strong>DeepSeek</strong> один раз — после этого их можно выбирать прямо в списке моделей в поле ввода чата наравне с API. Можно добавить несколько аккаунтов одного сервиса.
+              <p className="settings-desc">
+                Подключите свои аккаунты <strong>Google (Gemini)</strong>, <strong>OpenAI (ChatGPT)</strong>, <strong>Anthropic (Claude)</strong> или <strong>DeepSeek</strong>. После входа все модели этого аккаунта сразу доступны в чате и в автономном Agent Mode.
               </p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -249,8 +404,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div key={acc.id} className="key-card">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                       <strong style={{ fontSize: 13 }}>{acc.label}</strong>
-                      <span className={`pill-badge ${acc.signedIn ? 'green' : ''}`} style={{ fontSize: 10.5, padding: '2px 7px' }}>
-                        {acc.signedIn ? 'Вошёл ✓' : 'Нужен вход'}
+                      <span className={`mini-chip ${acc.signedIn ? 'green' : ''}`}>
+                        {acc.signedIn ? 'Активен' : 'Нужен вход'}
                       </span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{acc.url}</div>
@@ -258,20 +413,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         className="btn-primary"
-                        style={{ padding: '5px 10px', fontSize: 11.5 }}
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
                         onClick={async () => {
                           await bridge.openAccountWindow(acc.id);
-                          setNotice(`Открыто окно ${acc.label}. Войдите в аккаунт и закройте окно.`);
+                          setNotice(`Открыто окно ${acc.label}. Войдите и закройте окно.`);
                         }}
                       >
-                        <Globe size={12} />
+                        <Globe size={11} />
                         {acc.signedIn ? 'Открыть окно' : 'Войти'}
                       </button>
-
                       <button
                         type="button"
                         className="btn-ghost"
-                        style={{ padding: '5px 8px', fontSize: 11.5 }}
+                        style={{ padding: '4px 8px', fontSize: 11.5 }}
                         onClick={async () => {
                           const list = await bridge.clearAccountSession(acc.id);
                           onAccountsUpdated(list);
@@ -280,7 +434,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         Выйти
                       </button>
-
                       <button
                         type="button"
                         className="btn-icon"
@@ -300,11 +453,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
+          {/* TAB 2: API PROVIDERS (CLEAN: ONLY ADDED/CONFIGURED SHOWN) */}
           {tab === 'keys' && (
             <>
-              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Оставьте поле пустым, чтобы не менять сохранённый ключ. Можно вставить несколько ключей с новой строки для авторотации при лимите 429. Для удаления введите <code>CLEAR</code>.
+              <p className="settings-desc">
+                Добавляйте только те API-провайдеры, которыми реально пользуетесь — лишние сервисы скрыты и не засоряют выбор моделей в чате. Поддерживается несколько ключей через перенос строки (авторотация при 429).
               </p>
+
+              <div className="add-provider-bar">
+                <select
+                  value={remainingProviders.includes(addProviderSelect) ? addProviderSelect : remainingProviders[0] || 'custom'}
+                  onChange={(e) => setAddProviderSelect(e.target.value as ProviderId)}
+                  style={{ flex: 1, padding: '6px 9px', fontSize: 12.5 }}
+                >
+                  {(remainingProviders.length > 0 ? remainingProviders : providerOrder).map((pid) => (
+                    <option key={pid} value={pid}>
+                      {config?.providers[pid]?.name || pid}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => {
+                    const target = remainingProviders.includes(addProviderSelect)
+                      ? addProviderSelect
+                      : remainingProviders[0];
+                    if (target && !expandedProviders.includes(target)) {
+                      setExpandedProviders((prev) => [...prev, target]);
+                    }
+                  }}
+                >
+                  <Plus size={13} />
+                  Добавить провайдер
+                </button>
+                <button type="button" className="btn-ghost" onClick={handleApplyOllamaPreset}>
+                  + Local Ollama
+                </button>
+              </div>
 
               {!bridge.isDesktop && (
                 <div className="key-card">
@@ -319,74 +505,324 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
-              <div className="keys-grid">
-                {providerOrder.map((pid) => {
-                  const st = config?.providers?.[pid];
-                  return (
-                    <div key={pid} className="key-card">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, fontWeight: 600 }}>
-                        <span>{st?.name ?? pid}</span>
-                        {st?.signupURL && (
-                          <a href={st.signupURL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)', fontSize: 11, textDecoration: 'none' }}>
-                            Ключ ↗
-                          </a>
+              {expandedProviders.length === 0 ? (
+                <div className="settings-empty-box">
+                  Пока нет добавленных API-провайдеров. Выберите нужный выше (например, Gemini, CloudCompute, OpenAI/Custom или Local Ollama) и нажмите «Добавить провайдер».
+                </div>
+              ) : (
+                <div className="keys-grid">
+                  {expandedProviders.map((pid) => {
+                    const st = config?.providers?.[pid];
+                    const tr = testResults[pid];
+                    return (
+                      <div key={pid} className="key-card">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <strong style={{ fontSize: 12.5 }}>{st?.name ?? pid}</strong>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {st?.signupURL && (
+                              <a
+                                href={st.signupURL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ color: 'var(--text-secondary)', fontSize: 11, textDecoration: 'underline' }}
+                              >
+                                Ключ ↗
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-icon"
+                              style={{ width: 22, height: 22 }}
+                              title="Отключить и скрыть провайдер"
+                              onClick={() => void handleRemoveProvider(pid)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: 11, color: st?.configured ? 'var(--green)' : 'var(--text-muted)' }}>
+                          {st?.configured
+                            ? st.keyCount > 0
+                              ? `Подключён (${st.keyCount} кл., ${st.maskedKey ?? '****'})`
+                              : 'Подключён'
+                            : 'Введите ключ и нажмите «Сохранить API»'}
+                        </div>
+
+                        {pid === 'custom' && (
+                          <>
+                            <input
+                              type="url"
+                              placeholder="Base URL (напр. https://api.openai.com/v1 или http://localhost:11434/v1)"
+                              value={customBaseURL}
+                              onChange={(e) => setCustomBaseURL(e.target.value)}
+                              style={{ padding: '5px 8px', fontSize: 11.5 }}
+                            />
+                            <input
+                              type="text"
+                              placeholder="Модель (напр. gpt-4o / llama3.2)"
+                              value={customDefaultModel}
+                              onChange={(e) => setCustomDefaultModel(e.target.value)}
+                              style={{ padding: '5px 8px', fontSize: 11.5 }}
+                            />
+                          </>
+                        )}
+
+                        <textarea
+                          rows={2}
+                          placeholder={st?.keyHint || 'API key...'}
+                          value={keyDrafts[pid] ?? ''}
+                          onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [pid]: e.target.value }))}
+                          style={{ padding: '6px 8px', fontSize: 11.5, resize: 'vertical' }}
+                          className="mono"
+                        />
+
+                        {st?.configured && (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              style={{ padding: '3px 8px', fontSize: 11 }}
+                              onClick={() => void handleTestProvider(pid)}
+                            >
+                              <Zap size={10} />
+                              Тест
+                            </button>
+                            {tr && (
+                              <span style={{ fontSize: 10.5, color: tr.ok ? 'var(--green)' : 'var(--red)' }}>
+                                {tr.msg}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                      <div style={{ fontSize: 11, color: st?.configured ? 'var(--green)' : 'var(--text-muted)' }}>
-                        {st?.configured
-                          ? st.keyCount > 0
-                            ? `Активен (${st.keyCount} шт., ${st.maskedKey ?? '****'})`
-                            : 'Активен'
-                          : 'Не настроен'}
-                      </div>
-                      {pid === 'custom' && (
-                        <>
-                          <input
-                            type="url"
-                            placeholder="Base URL (https://api.deepseek.com/v1)"
-                            value={customBaseURL}
-                            onChange={(e) => setCustomBaseURL(e.target.value)}
-                            style={{ padding: '5px 8px', fontSize: 11.5 }}
-                          />
-                          <input
-                            type="text"
-                            placeholder="Модель (deepseek-chat)"
-                            value={customDefaultModel}
-                            onChange={(e) => setCustomDefaultModel(e.target.value)}
-                            style={{ padding: '5px 8px', fontSize: 11.5 }}
-                          />
-                        </>
-                      )}
-                      <textarea
-                        rows={2}
-                        placeholder={st?.keyHint || 'API key...'}
-                        value={keyDrafts[pid] ?? ''}
-                        onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [pid]: e.target.value }))}
-                        style={{ padding: '6px 8px', fontSize: 11.5, resize: 'vertical', fontFamily: 'ui-monospace, monospace' }}
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* TAB 3: HARDCORE AGENT SETTINGS */}
+          {tab === 'agent' && (
+            <>
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Автономный Agent Mode для аккаунтов подписок</div>
+                  <div className="settings-row-sub">
+                    Позволяет запускать файловые инструменты, терминал и MCP даже через подписки Google / ChatGPT / Claude без API-ключей.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefsDraft.accountAgentBridge}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, accountAgentBridge: e.target.checked }))}
+                />
+              </div>
+
+              <div className="settings-row-card">
+                <div style={{ flex: 1 }}>
+                  <div className="settings-row-title">
+                    Максимум автономных шагов агента: <span className="mono">{prefsDraft.maxAgentSteps}</span>
+                  </div>
+                  <div className="settings-row-sub">
+                    Сколько последовательных вызовов инструментов агент может сделать за один запуск (от 5 до 35).
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={35}
+                  step={1}
+                  value={prefsDraft.maxAgentSteps}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, maxAgentSteps: Number(e.target.value) }))}
+                  style={{ width: 140 }}
+                />
+              </div>
+
+              <div className="key-card">
+                <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Bot size={13} />
+                  Персона и системный промпт по умолчанию
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 6 }}>
+                  {(Object.keys(SYSTEM_PROMPT_PRESETS) as Array<Exclude<SystemPromptPresetId, 'custom'>>).map((key) => {
+                    const item = SYSTEM_PROMPT_PRESETS[key];
+                    const active = prefsDraft.systemPromptPreset === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`preset-pill-card ${active ? 'active' : ''}`}
+                        onClick={() => setPrefsDraft((p) => ({ ...p, systemPromptPreset: key }))}
+                      >
+                        <div style={{ fontWeight: 600, fontSize: 12 }}>{item.name}</div>
+                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{item.description}</div>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`preset-pill-card ${prefsDraft.systemPromptPreset === 'custom' ? 'active' : ''}`}
+                    onClick={() => setPrefsDraft((p) => ({ ...p, systemPromptPreset: 'custom' }))}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 12 }}>Свой промпт</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Задайте собственные инструкции</div>
+                  </button>
+                </div>
+
+                {prefsDraft.systemPromptPreset === 'custom' && (
+                  <textarea
+                    rows={3}
+                    placeholder="Введите системные инструкции для всех чатов и агента..."
+                    value={prefsDraft.customSystemPrompt}
+                    onChange={(e) => setPrefsDraft((p) => ({ ...p, customSystemPrompt: e.target.value }))}
+                    style={{ padding: 8, fontSize: 12, marginTop: 4 }}
+                  />
+                )}
+              </div>
+
+              <div className="key-card">
+                <div className="settings-row-title">Разрешённые встроенные инструменты</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8, marginTop: 4 }}>
+                  {TOOL_LABELS.map((t) => (
+                    <label key={t.id} className="tool-toggle-card">
+                      <input
+                        type="checkbox"
+                        checked={prefsDraft.enabledTools[t.id] !== false}
+                        onChange={(e) =>
+                          setPrefsDraft((p) => ({
+                            ...p,
+                            enabledTools: { ...p.enabledTools, [t.id]: e.target.checked },
+                          }))
+                        }
                       />
-                    </div>
-                  );
-                })}
+                      <div>
+                        <div className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{t.title}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{t.desc}</div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
               </div>
             </>
           )}
 
+          {/* TAB 4: MODEL PARAMETERS */}
+          {tab === 'model' && (
+            <>
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">
+                    Температура (креативность): <span className="mono">{prefsDraft.temperature.toFixed(1)}</span>
+                  </div>
+                  <div className="settings-row-sub">0.0 — максимально точный код, 0.7 — баланс, 1.2+ — креатив.</div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1.5}
+                  step={0.1}
+                  value={prefsDraft.temperature}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, temperature: Number(e.target.value) }))}
+                  style={{ width: 150 }}
+                />
+              </div>
+
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Максимум токенов в ответе (Max Tokens)</div>
+                  <div className="settings-row-sub">Ограничение длины ответа API-модели.</div>
+                </div>
+                <select
+                  value={prefsDraft.maxTokens}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, maxTokens: Number(e.target.value) }))}
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                >
+                  <option value={2048}>2 048</option>
+                  <option value={4096}>4 096 (Стандарт)</option>
+                  <option value={8192}>8 192 (Большие ответы)</option>
+                  <option value={16384}>16 384 (Максимум)</option>
+                </select>
+              </div>
+
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Глубина контекста истории</div>
+                  <div className="settings-row-sub">Сколько последних сообщений передавать модели (экономит токены и ускоряет ответы).</div>
+                </div>
+                <select
+                  value={prefsDraft.historyLimit}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, historyLimit: Number(e.target.value) }))}
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                >
+                  <option value={0}>Вся история</option>
+                  <option value={10}>Последние 10</option>
+                  <option value={20}>Последние 20</option>
+                  <option value={50}>Последние 50</option>
+                </select>
+              </div>
+
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Потоковый вывод (Streaming)</div>
+                  <div className="settings-row-sub">Отображать текст ответа по мере генерации.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefsDraft.streamingEnabled}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, streamingEnabled: e.target.checked }))}
+                />
+              </div>
+
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Раскрывать блок «Размышления» автоматически</div>
+                  <div className="settings-row-sub">Показывать цепочку рассуждений Thinking-моделей сразу открытой.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefsDraft.thinkingDefaultOpen}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, thinkingDefaultOpen: e.target.checked }))}
+                />
+              </div>
+            </>
+          )}
+
+          {/* TAB 5: MCP SERVERS */}
           {tab === 'mcp' && bridge.isDesktop && (
             <>
-              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Укажите MCP-серверы в стандартном JSON-формате (`command` + `args` для stdio или `url` для HTTP/SSE). Инструменты автоматически подключатся к Agent Mode.
+              <p className="settings-desc">
+                Подключайте внешние MCP-серверы (Filesystem, GitHub, Google Drive, Browser, SQLite). Все их инструменты автоматически появятся в Agent Mode и Инспекторе.
               </p>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {Object.entries(MCP_TEMPLATES).map(([k, v]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className="btn-ghost"
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => handleInsertMcpTemplate(k)}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+
               <textarea
-                rows={11}
+                rows={10}
                 value={mcpJson}
                 onChange={(e) => setMcpJson(e.target.value)}
-                style={{ width: '100%', padding: 10, fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
+                className="mono"
+                style={{ width: '100%', padding: 10, fontSize: 12 }}
               />
+
               {mcpServers.length > 0 && (
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {mcpServers.map((s) => (
-                    <span key={s.name} className={`pill-badge ${s.connected ? 'green' : ''}`}>
-                      {s.name} ({s.transport}) • {s.connected ? `${s.toolCount} tools` : s.error || 'offline'}
+                    <span key={s.name} className={`mini-chip ${s.connected ? 'green' : 'red'}`}>
+                      {s.name} ({s.transport}) · {s.connected ? `${s.toolCount} tools` : s.error || 'offline'}
                     </span>
                   ))}
                 </div>
@@ -394,75 +830,130 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {tab === 'phone' && bridge.isDesktop && (
+          {/* TAB 6: SYSTEM, EXPORT & OPTIONAL IPHONE SYNC */}
+          {tab === 'system' && (
             <>
-              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                <strong>Дополнительная функция (по умолчанию выключена):</strong> если на ПК нет VPN, вы можете пустить запросы и аккаунты Aether через ваш iPhone с установленным Aether iOS.
-              </p>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
+              <div className="settings-row-card">
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>IP-адрес iPhone</div>
-                  <input value={phoneHost} onChange={(e) => setPhoneHost(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
+                  <div className="settings-row-title">Размер шрифта в чате</div>
+                  <div className="settings-row-sub">Настройте плотность текста под ваш экран.</div>
                 </div>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>API порт</div>
-                  <input value={phoneApiPort} onChange={(e) => setPhoneApiPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>Прокси порт</div>
-                  <input value={phoneProxyPort} onChange={(e) => setPhoneProxyPort(e.target.value)} style={{ width: '100%', padding: '7px 10px' }} />
+                <div style={{ display: 'flex', gap: 4 }}>
+                  {(['sm', 'md', 'lg'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      className={prefsDraft.fontSize === sz ? 'btn-primary' : 'btn-ghost'}
+                      style={{ padding: '4px 10px', fontSize: 11.5 }}
+                      onClick={() => setPrefsDraft((p) => ({ ...p, fontSize: sz }))}
+                    >
+                      {sz === 'sm' ? 'Компакт' : sz === 'md' ? 'Стандарт' : 'Крупный'}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>PIN-код iPhone (если задан на телефоне)</div>
-                <input type="password" value={phonePin} onChange={(e) => setPhonePin(e.target.value)} placeholder="Пусто, если без PIN" style={{ width: '100%', padding: '7px 10px' }} />
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={async () => {
-                    const st = await bridge.scanPhoneDevices();
-                    onPhoneStatusUpdated(st);
-                    if (st.discoveredDevices[0]) {
-                      setPhoneHost(st.discoveredDevices[0].host);
-                    }
-                  }}
-                >
-                  <RefreshCw size={13} />
-                  Найти iPhone по Bonjour
-                </button>
-                <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSavePhone(true)}>
-                  Включить шлюз iPhone
-                </button>
-                <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleSavePhone(false)}>
-                  Отключить (прямой интернет ПК)
-                </button>
+              <div className="settings-row-card">
+                <div>
+                  <div className="settings-row-title">Отправка по клавише Enter</div>
+                  <div className="settings-row-sub">Если выключено — Enter переносит строку, а отправка по Ctrl+Enter.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefsDraft.enterToSend}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, enterToSend: e.target.checked }))}
+                />
               </div>
 
               <div className="key-card">
-                <div style={{ fontSize: 13, fontWeight: 600 }}>LAN Sync (синхронизация ключей и чатов ПК ↔ iPhone)</div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleLanSync('both')}>
-                    Синхронизировать ↔
+                <div className="settings-row-title">Данные и резервное копирование</div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                  <button type="button" className="btn-ghost" onClick={() => void handleExportJson()}>
+                    Экспорт всех чатов (JSON)
                   </button>
-                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('push')}>
-                    На iPhone →
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      setPrefsDraft({
+                        ...DEFAULT_APP_PREFERENCES,
+                        enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools },
+                      });
+                      setNotice('Параметры сброшены по умолчанию — нажмите «Сохранить».');
+                    }}
+                  >
+                    Сбросить настройки
                   </button>
-                  <button type="button" className="btn-ghost" disabled={busy} onClick={() => void handleLanSync('pull')}>
-                    С iPhone ←
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ color: 'var(--red)', borderColor: 'rgba(248,113,113,0.35)' }}
+                    onClick={async () => {
+                      await bridge.clearAllConversations();
+                      onConversationsCleared();
+                      setNotice('История чатов очищена.');
+                    }}
+                  >
+                    Очистить все чаты
                   </button>
                 </div>
               </div>
+
+              {bridge.isDesktop && (
+                <div className="key-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="settings-row-title">Дополнительно: Связь с iPhone (Aether iOS / LAN Sync)</div>
+                    <span className={`mini-chip ${phoneStatus.enabled ? 'green' : ''}`}>
+                      {phoneStatus.enabled ? (phoneStatus.connected ? 'Подключён' : 'Включён') : 'Выключен'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Необязательная функция: синхронизация чатов/ключей с приложением на iPhone или маршрутизация через VPN телефона.
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 8, marginTop: 4 }}>
+                    <input value={phoneHost} onChange={(e) => setPhoneHost(e.target.value)} placeholder="IP iPhone" style={{ padding: '5px 8px', fontSize: 12 }} />
+                    <input value={phoneApiPort} onChange={(e) => setPhoneApiPort(e.target.value)} placeholder="8080" style={{ padding: '5px 8px', fontSize: 12 }} />
+                    <input value={phoneProxyPort} onChange={(e) => setPhoneProxyPort(e.target.value)} placeholder="8081" style={{ padding: '5px 8px', fontSize: 12 }} />
+                  </div>
+                  <input
+                    type="password"
+                    value={phonePin}
+                    onChange={(e) => setPhonePin(e.target.value)}
+                    placeholder="PIN-код iPhone (опционально)"
+                    style={{ padding: '5px 8px', fontSize: 12 }}
+                  />
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ fontSize: 11.5 }}
+                      onClick={async () => {
+                        const st = await bridge.scanPhoneDevices();
+                        onPhoneStatusUpdated(st);
+                        if (st.discoveredDevices[0]) setPhoneHost(st.discoveredDevices[0].host);
+                      }}
+                    >
+                      <RefreshCw size={11} />
+                      Найти iPhone
+                    </button>
+                    <button type="button" className="btn-primary" style={{ fontSize: 11.5 }} disabled={busy} onClick={() => void handleSavePhone(true)}>
+                      Включить шлюз
+                    </button>
+                    <button type="button" className="btn-ghost" style={{ fontSize: 11.5 }} disabled={busy} onClick={() => void handleSavePhone(false)}>
+                      Выключить
+                    </button>
+                    <button type="button" className="btn-ghost" style={{ fontSize: 11.5 }} disabled={busy} onClick={() => void handleLanSync('both')}>
+                      Синхронизация ↔
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
 
         <div className="modal-footer">
-          <span style={{ fontSize: 12, color: notice.includes('Ошибка') ? 'var(--red)' : 'var(--green)' }}>
+          <span style={{ fontSize: 11.5, color: notice.includes('Ошибка') ? 'var(--red)' : 'var(--green)' }}>
             {notice}
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -471,11 +962,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             {tab === 'keys' && (
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSaveKeys()}>
-                Сохранить ключи
+                <Check size={12} />
+                Сохранить API
+              </button>
+            )}
+            {(tab === 'agent' || tab === 'model' || tab === 'system') && (
+              <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSavePreferences()}>
+                <Check size={12} />
+                Сохранить параметры
               </button>
             )}
             {tab === 'mcp' && bridge.isDesktop && (
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleSaveMcp()}>
+                <Check size={12} />
                 Применить MCP
               </button>
             )}

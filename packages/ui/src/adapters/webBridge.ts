@@ -1,10 +1,12 @@
-import type {
-  AIModelInfo,
-  ChatMessageRecord,
-  ConversationRecord,
-  GatewayConfigPayload,
-  ProviderId,
-  WebAccountProfile,
+import {
+  DEFAULT_APP_PREFERENCES,
+  type AIModelInfo,
+  type AppPreferences,
+  type ChatMessageRecord,
+  type ConversationRecord,
+  type GatewayConfigPayload,
+  type ProviderId,
+  type WebAccountProfile,
 } from '@aether/ai-core';
 import type { StreamEvent } from '../desktopTypes.js';
 import type { AetherBridge } from './bridge.js';
@@ -12,6 +14,7 @@ import type { AetherBridge } from './bridge.js';
 const CONVS_KEY = 'aether_web_conversations_v1';
 const MSGS_PREFIX = 'aether_web_messages_v1_';
 const PIN_KEY = 'aether_web_pin_v1';
+const PREFS_KEY = 'aether_web_prefs_v1';
 
 function safeGet(key: string): string | null {
   try {
@@ -492,6 +495,49 @@ export function createWebBridge(): AetherBridge {
     },
     async saveMcpConfig() {
       return { ok: false, servers: [], error: 'MCP доступен в десктоп-версии Aether (Windows/macOS/Linux).' };
+    },
+
+    async getPreferences(): Promise<AppPreferences> {
+      const raw = safeGet(PREFS_KEY);
+      if (!raw) return { ...DEFAULT_APP_PREFERENCES };
+      try {
+        return { ...DEFAULT_APP_PREFERENCES, ...(JSON.parse(raw) as Partial<AppPreferences>) };
+      } catch {
+        return { ...DEFAULT_APP_PREFERENCES };
+      }
+    },
+
+    async savePreferences(prefs: AppPreferences): Promise<AppPreferences> {
+      const merged = { ...DEFAULT_APP_PREFERENCES, ...prefs };
+      safeSet(PREFS_KEY, JSON.stringify(merged));
+      return merged;
+    },
+
+    async testProviderConnection(provider: ProviderId) {
+      const t0 = Date.now();
+      try {
+        const res = await this.fetchModels(provider);
+        return { ok: !res.warning, latencyMs: Date.now() - t0, message: res.warning || `OK (${res.models.length} моделей)` };
+      } catch (err) {
+        return { ok: false, latencyMs: Date.now() - t0, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async exportAllData(): Promise<string> {
+      const convs = loadConversations();
+      const msgs = convs.flatMap((c) => loadMessages(c.id));
+      return JSON.stringify({ exportedAt: new Date().toISOString(), conversations: convs, messages: msgs }, null, 2);
+    },
+
+    async clearAllConversations(): Promise<void> {
+      for (const c of loadConversations()) {
+        try {
+          localStorage.removeItem(MSGS_PREFIX + c.id);
+        } catch {
+          // ignore
+        }
+      }
+      saveConversations([]);
     },
 
     onStreamEvent(handler) {

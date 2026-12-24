@@ -44,6 +44,9 @@ export interface RunCompletionOptions {
   messages: OpenAIMessagePayload[];
   tools?: ToolDefinition[];
   hasImages?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  stream?: boolean;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   callbacks?: StreamCallbacks;
@@ -287,7 +290,10 @@ export async function runChatCompletion(
           fetchImpl,
           options.tools,
           options.signal,
-          options.callbacks
+          options.callbacks,
+          options.temperature,
+          options.maxTokens,
+          options.stream
         );
       } catch (err) {
         if (options.signal?.aborted) throw err;
@@ -311,7 +317,10 @@ export async function runChatCompletion(
     fetchImpl,
     options.tools,
     options.signal,
-    options.callbacks
+    options.callbacks,
+    options.temperature,
+    options.maxTokens,
+    options.stream
   );
 }
 
@@ -323,7 +332,10 @@ async function runSingleProviderCompletion(
   fetchImpl: typeof fetch,
   tools?: ToolDefinition[],
   signal?: AbortSignal,
-  callbacks?: StreamCallbacks
+  callbacks?: StreamCallbacks,
+  temperature?: number,
+  maxTokens?: number,
+  stream = true
 ): Promise<ChatCompletionOutput> {
   const keys = splitKeyPool(creds.getRawKeys(provider));
   if (provider !== 'custom' && keys.length === 0) {
@@ -349,8 +361,14 @@ async function runSingleProviderCompletion(
     const body: Record<string, unknown> = {
       model,
       messages,
-      stream: true,
+      stream,
     };
+    if (typeof temperature === 'number' && !Number.isNaN(temperature)) {
+      body.temperature = temperature;
+    }
+    if (typeof maxTokens === 'number' && maxTokens > 0) {
+      body.max_tokens = maxTokens;
+    }
     if (tools && tools.length > 0) {
       body.tools = tools;
       body.tool_choice = 'auto';

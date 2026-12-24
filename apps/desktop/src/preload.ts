@@ -44,6 +44,12 @@ const api = {
   getMcpConfig: () => ipcRenderer.invoke('aether:getMcpConfig'),
   saveMcpConfig: (rawJson: string) => ipcRenderer.invoke('aether:saveMcpConfig', rawJson),
 
+  getPreferences: () => ipcRenderer.invoke('aether:getPreferences'),
+  savePreferences: (prefs: unknown) => ipcRenderer.invoke('aether:savePreferences', prefs),
+  testProviderConnection: (provider: string) => ipcRenderer.invoke('aether:testProviderConnection', provider),
+  exportAllData: () => ipcRenderer.invoke('aether:exportAllData'),
+  clearAllConversations: () => ipcRenderer.invoke('aether:clearAllConversations'),
+
   onStreamEvent: (handler: (ev: unknown) => void) => {
     const listener = (_: Electron.IpcRendererEvent, ev: unknown) => handler(ev);
     ipcRenderer.on('aether:stream', listener);

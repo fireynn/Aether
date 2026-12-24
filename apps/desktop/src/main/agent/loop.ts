@@ -1,10 +1,14 @@
 import {
+  DEFAULT_APP_PREFERENCES,
   runChatCompletion,
+  SYSTEM_PROMPT_PRESETS,
   toOpenAIMessages,
+  type AppPreferences,
   type ImageAttachment,
   type OpenAIMessagePayload,
   type SelectableProvider,
   type ToolCallRecord,
+  type ToolDefinition,
 } from '@aether/ai-core';
 import type { AetherDatabase } from '../db';
 import type { SecretVault } from '../secrets';
@@ -13,8 +17,8 @@ import type { AccountSessionManager } from '../accountRunner';
 import type { McpManager } from './mcpClient';
 import {
   buildDiffPreview,
-  BUILTIN_AGENT_TOOLS,
   executeBuiltinTool,
+  getEnabledBuiltinTools,
   READ_ONLY_TOOLS,
 } from './tools';
 
@@ -39,6 +43,54 @@ export interface AgentStreamEvent {
   error?: string;
 }
 
+interface ParsedAccountToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+function parseAccountToolCalls(text: string): ParsedAccountToolCall[] {
+  const out: ParsedAccountToolCall[] = [];
+  const regex = /```aether_tool\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null = regex.exec(text);
+  while (match) {
+    try {
+      const parsed = JSON.parse(match[1].trim()) as {
+        name?: string;
+        arguments?: Record<string, unknown>;
+      };
+      if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
+        out.push({
+          name: parsed.name.trim(),
+          arguments:
+            parsed.arguments && typeof parsed.arguments === 'object' ? parsed.arguments : {},
+        });
+      }
+    } catch {
+      // ignore malformed blocks
+    }
+    match = regex.exec(text);
+  }
+  return out;
+}
+
+function buildAccountAgentPreamble(tools: ToolDefinition[], workspaceRoot: string, baseSystem: string): string {
+  const toolSpec = tools
+    .map((t) => `- ${t.function.name}: ${t.function.description} | params: ${JSON.stringify(t.function.parameters)}`)
+    .join('\n');
+
+  return [
+    baseSystem,
+    `[AETHER AUTONOMOUS AGENT MODE]`,
+    `Рабочая папка: ${workspaceRoot || '(не выбрана — используй fetch_web_page или MCP)'}`,
+    `Доступные инструменты:\n${toolSpec}`,
+    `Если нужно вызвать инструмент, верни блок строго в формате:`,
+    '```aether_tool\n{"name":"read_file","arguments":{"relativePath":"package.json"}}\n```',
+    `Можно вызвать несколько блоков подряд. После получения результата [TOOL_RESULT] продолжи задачу. Когда задача полностью выполнена, дай финальный чистый ответ БЕЗ блоков aether_tool.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 export class AgentRunner {
   private controllers = new Map<string, AbortController>();
   private pendingApprovals = new Map<string, (approved: boolean) => void>();
@@ -52,6 +104,32 @@ export class AgentRunner {
     private readonly emitStream: (ev: AgentStreamEvent) => void,
     private readonly emitApproval: (req: ApprovalPayload) => void
   ) {}
+
+  getPreferences(): AppPreferences {
+    const raw = this.db.getSetting('app.preferences');
+    if (!raw) return { ...DEFAULT_APP_PREFERENCES, enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools } };
+    try {
+      const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+      return {
+        ...DEFAULT_APP_PREFERENCES,
+        ...parsed,
+        enabledTools: {
+          ...DEFAULT_APP_PREFERENCES.enabledTools,
+          ...(parsed.enabledTools || {}),
+        },
+      };
+    } catch {
+      return { ...DEFAULT_APP_PREFERENCES, enabledTools: { ...DEFAULT_APP_PREFERENCES.enabledTools } };
+    }
+  }
+
+  private resolveSystemPrompt(convPrompt: string, prefs: AppPreferences): string {
+    if (convPrompt.trim()) return convPrompt.trim();
+    if (prefs.systemPromptPreset === 'custom') {
+      return prefs.customSystemPrompt.trim();
+    }
+    return SYSTEM_PROMPT_PRESETS[prefs.systemPromptPreset]?.prompt || '';
+  }
 
   abort(conversationId: string): void {
     const ctrl = this.controllers.get(conversationId);
@@ -108,23 +186,136 @@ export class AgentRunner {
     const controller = new AbortController();
     this.controllers.set(params.conversationId, controller);
 
-    const history = [...existingMessages, userMsg];
+    const prefs = this.getPreferences();
+    const rawHistory = [...existingMessages, userMsg];
+    const history =
+      prefs.historyLimit > 0 && rawHistory.length > prefs.historyLimit
+        ? rawHistory.slice(-prefs.historyLimit)
+        : rawHistory;
     const workspaceRoot = conv?.workspacePath || '';
 
     void this.runLoop({
       conversationId: params.conversationId,
       assistantMessageId: assistantMsg.id,
       history,
-      systemPrompt: conv?.systemPrompt || '',
+      systemPrompt: this.resolveSystemPrompt(conv?.systemPrompt || '', prefs),
       provider: params.provider,
       model: params.model,
       agentMode: params.agentMode,
       workspaceRoot,
       approvalPolicy: params.approvalPolicy,
+      prefs,
       signal: controller.signal,
     });
 
     return { userMessageId: userMsg.id, assistantMessageId: assistantMsg.id };
+  }
+
+  private async executeSingleTool(params: {
+    tcId: string;
+    name: string;
+    argumentsJson: string;
+    parsedArgs: Record<string, unknown>;
+    conversationId: string;
+    assistantMessageId: string;
+    workspaceRoot: string;
+    approvalPolicy: 'ask' | 'safe' | 'auto';
+    allToolCalls: ToolCallRecord[];
+  }): Promise<string> {
+    const {
+      tcId,
+      name,
+      argumentsJson,
+      parsedArgs,
+      conversationId,
+      assistantMessageId,
+      workspaceRoot,
+      approvalPolicy,
+      allToolCalls,
+    } = params;
+
+    const diff = buildDiffPreview(name, parsedArgs, workspaceRoot);
+    const record: ToolCallRecord = {
+      id: tcId,
+      name,
+      argumentsJson,
+      status: 'pending',
+      diff,
+    };
+    allToolCalls.push(record);
+    this.emitStream({
+      conversationId,
+      messageId: assistantMessageId,
+      type: 'tool_call',
+      toolCall: { ...record },
+    });
+
+    const needsApproval =
+      approvalPolicy === 'ask' ||
+      (approvalPolicy === 'safe' && !READ_ONLY_TOOLS.has(name));
+
+    let approved = true;
+    if (needsApproval) {
+      approved = await this.requestUserApproval({
+        requestId: `appr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        conversationId,
+        toolCallId: tcId,
+        toolName: name,
+        argumentsJson,
+        previewDiff: diff,
+        summary: `Агент запрашивает выполнение ${name}`,
+      });
+    }
+
+    if (!approved) {
+      record.status = 'rejected';
+      record.result = 'Отклонено пользователем.';
+      this.emitStream({
+        conversationId,
+        messageId: assistantMessageId,
+        type: 'tool_update',
+        toolCall: { ...record },
+      });
+      return 'User rejected this tool call.';
+    }
+
+    record.status = 'running';
+    this.emitStream({
+      conversationId,
+      messageId: assistantMessageId,
+      type: 'tool_update',
+      toolCall: { ...record },
+    });
+
+    const t0 = Date.now();
+    try {
+      const toolOutput = this.mcp.isMcpTool(name)
+        ? await this.mcp.callTool(name, parsedArgs)
+        : await executeBuiltinTool(name, parsedArgs, workspaceRoot);
+
+      record.durationMs = Date.now() - t0;
+      record.status = 'completed';
+      record.result = toolOutput.slice(0, 4000);
+      this.emitStream({
+        conversationId,
+        messageId: assistantMessageId,
+        type: 'tool_update',
+        toolCall: { ...record },
+      });
+      return toolOutput;
+    } catch (toolErr) {
+      const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+      record.durationMs = Date.now() - t0;
+      record.status = 'error';
+      record.result = errMsg;
+      this.emitStream({
+        conversationId,
+        messageId: assistantMessageId,
+        type: 'tool_update',
+        toolCall: { ...record },
+      });
+      return `Tool execution error: ${errMsg}`;
+    }
   }
 
   private async runLoop(ctx: {
@@ -137,6 +328,7 @@ export class AgentRunner {
     agentMode: boolean;
     workspaceRoot: string;
     approvalPolicy: 'ask' | 'safe' | 'auto';
+    prefs: AppPreferences;
     signal: AbortSignal;
   }): Promise<void> {
     let accContent = '';
@@ -144,264 +336,90 @@ export class AgentRunner {
     let usedProvider: string = ctx.provider;
     let usedModel: string = ctx.model;
     const allToolCalls: ToolCallRecord[] = [];
+    const maxSteps = Math.max(1, Math.min(35, ctx.prefs.maxAgentSteps || 20));
+    const activeTools = [
+      ...getEnabledBuiltinTools(ctx.prefs.enabledTools),
+      ...this.mcp.getToolDefinitions(),
+    ];
 
     try {
-      // Account / Subscription mode selected directly in the chat composer!
+      // Account / Subscription mode (supports BOTH normal chat AND Autonomous Agent Mode!)
       if (ctx.provider.startsWith('account:')) {
         const accId = ctx.provider.slice('account:'.length);
         const profile = this.db.listWebAccounts().find((a) => a.id === accId);
         if (!profile) {
           throw new Error('Выбранный аккаунт не найден. Добавьте его в Настройках → Аккаунты.');
         }
+
         const lastUser = ctx.history[ctx.history.length - 1];
-        const result = await this.accounts.runAccountTurn({
-          profile,
-          conversationId: ctx.conversationId,
-          history: ctx.history,
-          prompt: lastUser?.content || '',
-          images: lastUser?.images || [],
-          signal: ctx.signal,
-          callbacks: {
-            onMeta: (p, m) => {
-              usedProvider = p;
-              usedModel = m;
-              this.emitStream({
-                conversationId: ctx.conversationId,
-                messageId: ctx.assistantMessageId,
-                type: 'meta',
-                provider: p,
-                model: m,
-              });
-            },
-            onToken: (delta) => {
-              accContent += delta;
-              this.emitStream({
-                conversationId: ctx.conversationId,
-                messageId: ctx.assistantMessageId,
-                type: 'token',
-                delta,
-              });
-            },
-          },
-        });
-        usedProvider = result.provider;
-        usedModel = result.model;
-      } else {
-        const phoneStatus = this.phoneBridge.getStatus();
+        const useAccountAgent = ctx.agentMode && ctx.prefs.accountAgentBridge && activeTools.length > 0;
+        const loopLimit = useAccountAgent ? maxSteps : 1;
 
-        // If routing via iPhone Gateway and NOT using desktop local Agent tools, stream straight through iPhone :8080!
-        if (phoneStatus.enabled && !ctx.agentMode) {
-        await this.streamViaPhoneGateway(ctx, {
-          onMeta: (p, m) => {
-            usedProvider = p;
-            usedModel = m;
-            this.emitStream({
-              conversationId: ctx.conversationId,
-              messageId: ctx.assistantMessageId,
-              type: 'meta',
-              provider: p,
-              model: m,
-            });
-          },
-          onReasoning: (d) => {
-            accReasoning += d;
-            this.emitStream({
-              conversationId: ctx.conversationId,
-              messageId: ctx.assistantMessageId,
-              type: 'reasoning',
-              delta: d,
-            });
-          },
-          onToken: (d) => {
-            accContent += d;
-            this.emitStream({
-              conversationId: ctx.conversationId,
-              messageId: ctx.assistantMessageId,
-              type: 'token',
-              delta: d,
-            });
-          },
-        });
-      } else {
-        const agentPrompt = ctx.agentMode
-          ? [
-              ctx.systemPrompt,
-              `Ты работаешь в режиме Aether Agent Mode. Рабочая папка: ${ctx.workspaceRoot || '(не выбрана)'}. Используй доступные инструменты для чтения/правки файлов, запуска команд и MCP, а затем дай краткий итог.`,
-            ]
-              .filter(Boolean)
-              .join('\n\n')
-          : ctx.systemPrompt;
+        let currentPrompt = useAccountAgent
+          ? `${buildAccountAgentPreamble(activeTools, ctx.workspaceRoot, ctx.systemPrompt)}\n\nЗадача пользователя:\n${lastUser?.content || ''}`
+          : lastUser?.content || '';
+        let currentImages = lastUser?.images || [];
 
-        const { messages: initialWire, hasImages } = toOpenAIMessages(ctx.history, agentPrompt);
-        const wireMessages: OpenAIMessagePayload[] = [...initialWire];
-        const tools = ctx.agentMode ? [...BUILTIN_AGENT_TOOLS, ...this.mcp.getToolDefinitions()] : undefined;
-
-        const maxSteps = ctx.agentMode ? 8 : 1;
-
-        for (let step = 0; step < maxSteps; step++) {
-          let stepContent = '';
-          const output = await runChatCompletion(
-            {
-              provider: ctx.provider,
-              model: ctx.model,
-              messages: wireMessages,
-              tools,
-              hasImages,
-              signal: ctx.signal,
-              callbacks: {
-                onMeta: (meta) => {
-                  usedProvider = meta.provider;
-                  usedModel = meta.model;
-                  this.emitStream({
-                    conversationId: ctx.conversationId,
-                    messageId: ctx.assistantMessageId,
-                    type: 'meta',
-                    provider: meta.provider,
-                    model: meta.model,
-                  });
-                },
-                onReasoning: (delta) => {
-                  accReasoning += delta;
-                  this.emitStream({
-                    conversationId: ctx.conversationId,
-                    messageId: ctx.assistantMessageId,
-                    type: 'reasoning',
-                    delta,
-                  });
-                },
-                onToken: (delta) => {
-                  stepContent += delta;
-                  accContent += delta;
-                  this.emitStream({
-                    conversationId: ctx.conversationId,
-                    messageId: ctx.assistantMessageId,
-                    type: 'token',
-                    delta,
-                  });
-                },
+        for (let step = 0; step < loopLimit; step++) {
+          let stepOutput = '';
+          const result = await this.accounts.runAccountTurn({
+            profile,
+            selectedModel: ctx.model,
+            conversationId: ctx.conversationId,
+            history: ctx.history,
+            prompt: currentPrompt,
+            images: currentImages,
+            skipContextHandoff: step > 0,
+            signal: ctx.signal,
+            callbacks: {
+              onMeta: (p, m) => {
+                usedProvider = p;
+                usedModel = m;
+                this.emitStream({
+                  conversationId: ctx.conversationId,
+                  messageId: ctx.assistantMessageId,
+                  type: 'meta',
+                  provider: p,
+                  model: m,
+                });
+              },
+              onToken: (delta) => {
+                stepOutput += delta;
+                accContent += delta;
+                this.emitStream({
+                  conversationId: ctx.conversationId,
+                  messageId: ctx.assistantMessageId,
+                  type: 'token',
+                  delta,
+                });
               },
             },
-            this.vault
-          );
-
-          usedProvider = output.provider;
-          usedModel = output.model;
-
-          if (!ctx.agentMode || output.toolCalls.length === 0) {
-            break;
-          }
-
-          // Append assistant message with tool_calls for next agent turn
-          wireMessages.push({
-            role: 'assistant',
-            content: stepContent || null,
-            tool_calls: output.toolCalls.map((tc) => ({
-              id: tc.id,
-              type: 'function',
-              function: { name: tc.name, arguments: tc.arguments },
-            })),
           });
 
-          for (const tc of output.toolCalls) {
-            let parsedArgs: Record<string, unknown> = {};
-            try {
-              parsedArgs = JSON.parse(tc.arguments || '{}') as Record<string, unknown>;
-            } catch {
-              parsedArgs = {};
-            }
+          usedProvider = result.provider;
+          usedModel = result.model;
+          currentImages = [];
 
-            const diff = buildDiffPreview(tc.name, parsedArgs, ctx.workspaceRoot);
-            const record: ToolCallRecord = {
-              id: tc.id,
-              name: tc.name,
-              argumentsJson: tc.arguments,
-              status: 'pending',
-              diff,
-            };
-            allToolCalls.push(record);
-            this.emitStream({
+          if (!useAccountAgent) break;
+
+          const parsedCalls = parseAccountToolCalls(stepOutput || result.content);
+          if (parsedCalls.length === 0) break;
+
+          const resultBlocks: string[] = [];
+          for (let i = 0; i < parsedCalls.length; i++) {
+            const call = parsedCalls[i];
+            const out = await this.executeSingleTool({
+              tcId: `acc_call_${step}_${i}_${Date.now()}`,
+              name: call.name,
+              argumentsJson: JSON.stringify(call.arguments),
+              parsedArgs: call.arguments,
               conversationId: ctx.conversationId,
-              messageId: ctx.assistantMessageId,
-              type: 'tool_call',
-              toolCall: { ...record },
+              assistantMessageId: ctx.assistantMessageId,
+              workspaceRoot: ctx.workspaceRoot,
+              approvalPolicy: ctx.approvalPolicy,
+              allToolCalls,
             });
-
-            const needsApproval =
-              ctx.approvalPolicy === 'ask' ||
-              (ctx.approvalPolicy === 'safe' && !READ_ONLY_TOOLS.has(tc.name));
-
-            let approved = true;
-            if (needsApproval) {
-              approved = await this.requestUserApproval({
-                requestId: `appr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-                conversationId: ctx.conversationId,
-                toolCallId: tc.id,
-                toolName: tc.name,
-                argumentsJson: tc.arguments,
-                previewDiff: diff,
-                summary: `Агент хочет выполнить ${tc.name}`,
-              });
-            }
-
-            if (!approved) {
-              record.status = 'rejected';
-              record.result = 'Отклонено пользователем.';
-              this.emitStream({
-                conversationId: ctx.conversationId,
-                messageId: ctx.assistantMessageId,
-                type: 'tool_update',
-                toolCall: { ...record },
-              });
-              wireMessages.push({
-                role: 'tool',
-                tool_call_id: tc.id,
-                content: 'User rejected this tool call.',
-              });
-              continue;
-            }
-
-            record.status = 'running';
-            this.emitStream({
-              conversationId: ctx.conversationId,
-              messageId: ctx.assistantMessageId,
-              type: 'tool_update',
-              toolCall: { ...record },
-            });
-
-            try {
-              const toolOutput = this.mcp.isMcpTool(tc.name)
-                ? await this.mcp.callTool(tc.name, parsedArgs)
-                : await executeBuiltinTool(tc.name, parsedArgs, ctx.workspaceRoot);
-
-              record.status = 'completed';
-              record.result = toolOutput.slice(0, 4000);
-              this.emitStream({
-                conversationId: ctx.conversationId,
-                messageId: ctx.assistantMessageId,
-                type: 'tool_update',
-                toolCall: { ...record },
-              });
-              wireMessages.push({
-                role: 'tool',
-                tool_call_id: tc.id,
-                content: toolOutput,
-              });
-            } catch (toolErr) {
-              const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
-              record.status = 'error';
-              record.result = errMsg;
-              this.emitStream({
-                conversationId: ctx.conversationId,
-                messageId: ctx.assistantMessageId,
-                type: 'tool_update',
-                toolCall: { ...record },
-              });
-              wireMessages.push({
-                role: 'tool',
-                tool_call_id: tc.id,
-                content: `Tool execution error: ${errMsg}`,
-              });
-            }
+            resultBlocks.push(`[TOOL_RESULT ${call.name}]\n${out.slice(0, 8000)}`);
           }
 
           if (accContent && !accContent.endsWith('\n')) {
@@ -413,8 +431,163 @@ export class AgentRunner {
               delta: '\n\n',
             });
           }
+
+          currentPrompt = `${resultBlocks.join('\n\n')}\n\nПродолжай выполнение задачи. Если нужны ещё инструменты — вызови блок aether_tool; если готово — напиши итоговый ответ.`;
         }
-      }
+      } else {
+        const phoneStatus = this.phoneBridge.getStatus();
+
+        if (phoneStatus.enabled && !ctx.agentMode) {
+          await this.streamViaPhoneGateway(ctx, {
+            onMeta: (p, m) => {
+              usedProvider = p;
+              usedModel = m;
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'meta',
+                provider: p,
+                model: m,
+              });
+            },
+            onReasoning: (d) => {
+              accReasoning += d;
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'reasoning',
+                delta: d,
+              });
+            },
+            onToken: (d) => {
+              accContent += d;
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'token',
+                delta: d,
+              });
+            },
+          });
+        } else {
+          const agentPrompt = ctx.agentMode
+            ? [
+                ctx.systemPrompt,
+                `Ты работаешь в режиме Aether Autonomous Agent Mode (лимит шагов: ${maxSteps}). Рабочая папка: ${ctx.workspaceRoot || '(не выбрана)'}. Планируй шаги, используй доступные инструменты и MCP, проверяй результат и давай точный структурированный итог.`,
+              ]
+                .filter(Boolean)
+                .join('\n\n')
+            : ctx.systemPrompt;
+
+          const { messages: initialWire, hasImages } = toOpenAIMessages(ctx.history, agentPrompt);
+          const wireMessages: OpenAIMessagePayload[] = [...initialWire];
+          const tools = ctx.agentMode && activeTools.length > 0 ? activeTools : undefined;
+          const loopSteps = ctx.agentMode ? maxSteps : 1;
+
+          for (let step = 0; step < loopSteps; step++) {
+            let stepContent = '';
+            const output = await runChatCompletion(
+              {
+                provider: ctx.provider,
+                model: ctx.model,
+                messages: wireMessages,
+                tools,
+                hasImages,
+                temperature: ctx.prefs.temperature,
+                maxTokens: ctx.prefs.maxTokens,
+                stream: ctx.prefs.streamingEnabled,
+                signal: ctx.signal,
+                callbacks: {
+                  onMeta: (meta) => {
+                    usedProvider = meta.provider;
+                    usedModel = meta.model;
+                    this.emitStream({
+                      conversationId: ctx.conversationId,
+                      messageId: ctx.assistantMessageId,
+                      type: 'meta',
+                      provider: meta.provider,
+                      model: meta.model,
+                    });
+                  },
+                  onReasoning: (delta) => {
+                    accReasoning += delta;
+                    this.emitStream({
+                      conversationId: ctx.conversationId,
+                      messageId: ctx.assistantMessageId,
+                      type: 'reasoning',
+                      delta,
+                    });
+                  },
+                  onToken: (delta) => {
+                    stepContent += delta;
+                    accContent += delta;
+                    this.emitStream({
+                      conversationId: ctx.conversationId,
+                      messageId: ctx.assistantMessageId,
+                      type: 'token',
+                      delta,
+                    });
+                  },
+                },
+              },
+              this.vault
+            );
+
+            usedProvider = output.provider;
+            usedModel = output.model;
+
+            if (!ctx.agentMode || output.toolCalls.length === 0) {
+              break;
+            }
+
+            wireMessages.push({
+              role: 'assistant',
+              content: stepContent || null,
+              tool_calls: output.toolCalls.map((tc) => ({
+                id: tc.id,
+                type: 'function',
+                function: { name: tc.name, arguments: tc.arguments },
+              })),
+            });
+
+            for (const tc of output.toolCalls) {
+              let parsedArgs: Record<string, unknown> = {};
+              try {
+                parsedArgs = JSON.parse(tc.arguments || '{}') as Record<string, unknown>;
+              } catch {
+                parsedArgs = {};
+              }
+
+              const toolOutput = await this.executeSingleTool({
+                tcId: tc.id,
+                name: tc.name,
+                argumentsJson: tc.arguments,
+                parsedArgs,
+                conversationId: ctx.conversationId,
+                assistantMessageId: ctx.assistantMessageId,
+                workspaceRoot: ctx.workspaceRoot,
+                approvalPolicy: ctx.approvalPolicy,
+                allToolCalls,
+              });
+
+              wireMessages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: toolOutput,
+              });
+            }
+
+            if (accContent && !accContent.endsWith('\n')) {
+              accContent += '\n\n';
+              this.emitStream({
+                conversationId: ctx.conversationId,
+                messageId: ctx.assistantMessageId,
+                type: 'token',
+                delta: '\n\n',
+              });
+            }
+          }
+        }
       }
 
       this.db.updateMessage(ctx.assistantMessageId, {

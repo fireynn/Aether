@@ -11,20 +11,25 @@ import {
   Smartphone,
   Trash2,
 } from 'lucide-react';
-import type {
-  ConversationRecord,
-  SelectableProvider,
-  WebAccountProfile,
+import {
+  ACCOUNT_MODEL_PRESETS,
+  type ConversationRecord,
+  type GatewayConfigPayload,
+  type ProviderId,
+  type SelectableProvider,
+  type WebAccountProfile,
 } from '@aether/ai-core';
-import type { PhoneGatewayStatus, WorkspaceTreeNode } from '../desktopTypes.js';
+import type { McpServerStatus, PhoneGatewayStatus, WorkspaceTreeNode } from '../desktopTypes.js';
 import { WorkspaceTree } from './WorkspaceTree.js';
 
-export type SidebarMode = 'chats' | 'files' | 'accounts';
+export type SidebarMode = 'chats' | 'providers' | 'files';
 
 interface SidebarProps {
   open: boolean;
   isDesktop: boolean;
   mode: SidebarMode;
+  onModeChange: (m: SidebarMode) => void;
+  config: GatewayConfigPayload | null;
   conversations: ConversationRecord[];
   activeConversationId: string | null;
   searchQuery: string;
@@ -41,11 +46,12 @@ interface SidebarProps {
   onOpenFile: (relativePath: string) => void;
   onAttachFile: (relativePath: string) => void;
   webAccounts: WebAccountProfile[];
+  mcpServers: McpServerStatus[];
   activeProvider: SelectableProvider;
-  onSelectAccountForChat: (accountId: string) => void;
+  onSelectProviderAndModel: (provider: SelectableProvider, model: string) => void;
   onOpenAccountWindow: (accountId: string) => void;
   phoneStatus: PhoneGatewayStatus;
-  onOpenSettings: (tab?: 'accounts' | 'keys' | 'mcp' | 'phone') => void;
+  onOpenSettings: (tab?: 'accounts' | 'keys' | 'agent' | 'model' | 'mcp' | 'system') => void;
 }
 
 function formatConvTag(conv: ConversationRecord, webAccounts: WebAccountProfile[]): string {
@@ -53,7 +59,8 @@ function formatConvTag(conv: ConversationRecord, webAccounts: WebAccountProfile[
   if (conv.provider.startsWith('account:')) {
     const id = conv.provider.slice('account:'.length);
     const acc = webAccounts.find((a) => a.id === id);
-    return acc?.label || 'Аккаунт';
+    const base = acc?.label.replace(/\s*\(Аккаунт.*\)$/i, '') || 'Аккаунт';
+    return conv.model ? `${base} · ${conv.model}` : base;
   }
   if (conv.model) {
     const shortModel = conv.model.includes('/') ? conv.model.split('/').pop() || conv.model : conv.model;
@@ -66,6 +73,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   open,
   isDesktop,
   mode,
+  onModeChange,
+  config,
   conversations,
   activeConversationId,
   searchQuery,
@@ -82,8 +91,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenFile,
   onAttachFile,
   webAccounts,
+  mcpServers,
   activeProvider,
-  onSelectAccountForChat,
+  onSelectProviderAndModel,
   onOpenAccountWindow,
   phoneStatus,
   onOpenSettings,
@@ -91,6 +101,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const pinnedConvs = conversations.filter((c) => c.pinned);
   const regularConvs = conversations.filter((c) => !c.pinned);
   const workspaceName = workspacePath ? workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath : '';
+  const configuredApis: ProviderId[] = (config?.providerOrder || []).filter(
+    (pid) => Boolean(config?.providers[pid]?.configured)
+  );
 
   const renderConvItem = (conv: ConversationRecord) => {
     const isActive = activeConversationId === conv.id;
@@ -139,19 +152,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className={`aether-sidebar ${open ? 'open' : 'collapsed'}`}>
+      {isDesktop && (
+        <div className="sidebar-mode-tabs">
+          <button
+            type="button"
+            className={mode === 'chats' ? 'active' : ''}
+            onClick={() => onModeChange('chats')}
+          >
+            Чаты
+          </button>
+          <button
+            type="button"
+            className={mode === 'providers' ? 'active' : ''}
+            onClick={() => onModeChange('providers')}
+          >
+            Аккаунты
+          </button>
+          <button
+            type="button"
+            className={mode === 'files' ? 'active' : ''}
+            onClick={() => onModeChange('files')}
+          >
+            Файлы
+          </button>
+        </div>
+      )}
+
       {mode === 'chats' && (
         <>
-          <div className="sidebar-pane-head">
-            <span className="sidebar-pane-title">ЧАТЫ</span>
-            <button type="button" className="btn-icon-sm" title="Новый чат (Ctrl+N)" onClick={onNewChat}>
-              <Plus size={14} />
-            </button>
-          </div>
-
           <div className="aether-sidebar-actions">
             <button type="button" className="btn-new-chat" onClick={onNewChat}>
-              <Plus size={14} />
-              <span>Новый чат</span>
+              <Plus size={13} />
+              <span>Новый чат / агент</span>
               <span className="kbd-chip">Ctrl+N</span>
             </button>
             <div className="search-wrap">
@@ -194,18 +226,150 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </>
       )}
 
+      {mode === 'providers' && isDesktop && (
+        <div className="sidebar-scroll" style={{ padding: '10px 10px 12px', gap: 12 }}>
+          <div>
+            <div className="sidebar-section-label">
+              <span>АККАУНТЫ (ПОДПИСКИ)</span>
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Добавить аккаунт"
+                onClick={() => onOpenSettings('accounts')}
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+              {webAccounts.map((acc) => {
+                const isCurrent = activeProvider === `account:${acc.id}`;
+                const presets = (acc.availableModels || ACCOUNT_MODEL_PRESETS[acc.service] || []).slice(1, 4);
+                return (
+                  <div
+                    key={acc.id}
+                    className={`provider-card-mini ${isCurrent ? 'active' : ''}`}
+                    onClick={() => onSelectProviderAndModel(`account:${acc.id}`, '')}
+                  >
+                    <div className="provider-card-top">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span className={`status-dot ${acc.signedIn ? 'green' : ''}`} />
+                        <strong className="provider-card-title">{acc.label}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        className="mini-chip"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenAccountWindow(acc.id);
+                        }}
+                      >
+                        {acc.signedIn ? 'Окно' : 'Войти'}
+                      </button>
+                    </div>
+                    {presets.length > 0 && (
+                      <div className="provider-card-models">{presets.join(' · ')}</div>
+                    )}
+                    <div className="provider-card-foot">
+                      <Globe size={10} />
+                      <span>{acc.signedIn ? 'Сессия активна' : 'Требуется вход'}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="sidebar-section-label">
+              <span>ПОДКЛЮЧЁННЫЕ API</span>
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Добавить API-провайдер"
+                onClick={() => onOpenSettings('keys')}
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+            {configuredApis.length === 0 ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ width: '100%', marginTop: 6, fontSize: 11.5 }}
+                onClick={() => onOpenSettings('keys')}
+              >
+                <Plus size={12} />
+                Добавить API-ключ / Ollama
+              </button>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
+                {configuredApis.map((pid) => {
+                  const info = config?.providers[pid];
+                  if (!info) return null;
+                  const isCurrent = activeProvider === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      className={`provider-api-row ${isCurrent ? 'active' : ''}`}
+                      onClick={() => onSelectProviderAndModel(pid, info.defaultModel)}
+                    >
+                      <span className="status-dot green" style={{ width: 6, height: 6 }} />
+                      <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {info.name}
+                      </span>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {info.maskedKey || 'local'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div className="sidebar-section-label">
+              <span>MCP-СЕРВЕРЫ ({mcpServers.filter((s) => s.connected).length})</span>
+              <button
+                type="button"
+                className="btn-icon-sm"
+                title="Настроить MCP"
+                onClick={() => onOpenSettings('mcp')}
+              >
+                <Settings size={11} />
+              </button>
+            </div>
+            {mcpServers.length === 0 ? (
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '4px 6px' }}>
+                Не подключены — добавьте в Настройках → MCP
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
+                {mcpServers.map((s) => (
+                  <span key={s.name} className={`mini-chip ${s.connected ? 'green' : ''}`}>
+                    {s.name} ({s.toolCount})
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {mode === 'files' && isDesktop && (
         <>
           <div className="sidebar-pane-head">
             <span className="sidebar-pane-title">ПРОВОДНИК</span>
             <div style={{ display: 'flex', gap: 2 }}>
               {workspacePath && (
-                <button type="button" className="btn-icon-sm" title="Обновить дерево файлов" onClick={onRefreshWorkspace}>
-                  <RefreshCw size={13} />
+                <button type="button" className="btn-icon-sm" title="Обновить дерево" onClick={onRefreshWorkspace}>
+                  <RefreshCw size={12} />
                 </button>
               )}
-              <button type="button" className="btn-icon-sm" title="Открыть папку проекта" onClick={onPickWorkspace}>
-                <FolderOpen size={13} />
+              <button type="button" className="btn-icon-sm" title="Открыть папку" onClick={onPickWorkspace}>
+                <FolderOpen size={12} />
               </button>
             </div>
           </div>
@@ -213,7 +377,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {workspacePath ? (
             <>
               <div className="workspace-banner" title={workspacePath}>
-                <FolderOpen size={13} color="var(--cyan)" />
+                <FolderOpen size={13} />
                 <span className="workspace-banner-name">{workspaceName}</span>
               </div>
               <div className="sidebar-scroll" style={{ padding: '4px 6px 12px' }}>
@@ -227,88 +391,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </>
           ) : (
             <div className="sidebar-empty-box">
-              <FolderOpen size={22} color="var(--text-muted)" />
+              <FolderOpen size={20} color="var(--text-muted)" />
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
                 Проект не открыт
               </div>
               <p style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                Откройте папку, чтобы смотреть файлы, прикреплять <code>@file</code> в чат и работать с Agent Mode.
+                Откройте рабочую папку для контекста <code>@file</code>, правок кода и Agent Mode.
               </p>
               <button type="button" className="btn-primary" style={{ width: '100%', fontSize: 12 }} onClick={onPickWorkspace}>
-                <FolderOpen size={13} />
                 Открыть папку
               </button>
             </div>
           )}
-        </>
-      )}
-
-      {mode === 'accounts' && isDesktop && (
-        <>
-          <div className="sidebar-pane-head">
-            <span className="sidebar-pane-title">АККАУНТЫ</span>
-            <button
-              type="button"
-              className="btn-icon-sm"
-              title="Добавить или настроить аккаунт"
-              onClick={() => onOpenSettings('accounts')}
-            >
-              <Plus size={14} />
-            </button>
-          </div>
-
-          <div className="sidebar-scroll" style={{ padding: '8px 10px 12px', gap: 8 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '0 2px 2px' }}>
-              Выберите подписку, чтобы общаться через неё прямо в чате Aether.
-            </div>
-            {webAccounts.map((acc) => {
-              const isCurrent = activeProvider === `account:${acc.id}`;
-              return (
-                <div key={acc.id} className={`account-mini-card ${isCurrent ? 'active' : ''}`}>
-                  <div className="account-mini-top">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                      <span className={`status-dot ${acc.signedIn ? 'green' : ''}`} />
-                      <span className="account-mini-name" title={acc.label}>
-                        {acc.label}
-                      </span>
-                    </div>
-                    <span className={`mini-chip ${acc.signedIn ? 'green' : ''}`}>
-                      {acc.signedIn ? 'В сети' : 'Войти'}
-                    </span>
-                  </div>
-                  <div className="account-mini-actions">
-                    <button
-                      type="button"
-                      className={isCurrent ? 'btn-primary' : 'btn-ghost'}
-                      style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
-                      onClick={() => onSelectAccountForChat(acc.id)}
-                    >
-                      {isCurrent ? 'Активен в чате' : 'Выбрать в чат'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      style={{ padding: '4px 8px', fontSize: 11.5 }}
-                      onClick={() => onOpenAccountWindow(acc.id)}
-                      title="Открыть окно браузера для входа"
-                    >
-                      <Globe size={12} />
-                      {acc.signedIn ? 'Окно' : 'Войти'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              className="btn-ghost"
-              style={{ width: '100%', padding: '7px 10px', fontSize: 12 }}
-              onClick={() => onOpenSettings('accounts')}
-            >
-              <Plus size={13} />
-              Добавить аккаунт
-            </button>
-          </div>
         </>
       )}
 
@@ -317,30 +411,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             className={`phone-pill ${phoneStatus.connected ? 'connected' : ''}`}
-            onClick={() => onOpenSettings('phone')}
+            onClick={() => onOpenSettings('system')}
             style={{ width: '100%', textAlign: 'left' }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
               <span className={`status-dot ${phoneStatus.connected ? 'green' : 'amber'}`} />
               <Smartphone size={13} />
               <span style={{ fontSize: 11.5, fontWeight: 600 }}>
-                Телефон VPN: {phoneStatus.connected ? 'подключён' : 'ожидание'}
+                iPhone Sync: {phoneStatus.connected ? 'онлайн' : 'ожидание'}
               </span>
             </div>
           </button>
         )}
 
-        {!isDesktop && (
+        <div className="sidebar-footer-row">
           <button
             type="button"
-            className="btn-ghost"
-            style={{ width: '100%', justifyContent: 'flex-start', padding: '7px 10px' }}
-            onClick={() => onOpenSettings('keys')}
+            className="sidebar-foot-btn"
+            onClick={() => onOpenSettings(isDesktop ? 'accounts' : 'keys')}
           >
-            <Settings size={14} />
-            Настройки API
+            <Settings size={13} />
+            <span>Настройки</span>
           </button>
-        )}
+          {isDesktop && (
+            <button
+              type="button"
+              className="sidebar-foot-btn"
+              onClick={() => onOpenSettings('system')}
+              title="Синхронизация и шлюз iPhone (.ipa)"
+            >
+              <Smartphone size={13} />
+              <span>iOS Sync</span>
+            </button>
+          )}
+        </div>
       </div>
     </aside>
   );

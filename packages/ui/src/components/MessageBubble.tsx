@@ -15,6 +15,7 @@ import { hydrateMermaidBlocks, renderMarkdownHtml } from '../utils/markdown.js';
 interface MessageBubbleProps {
   message: ChatMessageRecord;
   isStreaming?: boolean;
+  thinkingDefaultOpen?: boolean;
   canRegenerate?: boolean;
   onRegenerate?: () => void;
 }
@@ -36,22 +37,48 @@ function splitUserContentAndFiles(raw: string): { text: string; files: string[] 
   return { text, files };
 }
 
-const ToolCallRow: React.FC<{ tc: ToolCallRecord }> = ({ tc }) => {
+function summarizeArgs(argsJson: string): string {
+  try {
+    const obj = JSON.parse(argsJson) as Record<string, unknown>;
+    const pairs = Object.entries(obj).slice(0, 2);
+    if (pairs.length === 0) return '';
+    return pairs
+      .map(([k, v]) => `${k}: ${typeof v === 'string' ? v.slice(0, 72) : JSON.stringify(v).slice(0, 72)}`)
+      .join(' · ');
+  } catch {
+    return argsJson.slice(0, 90);
+  }
+}
+
+const AgentStepBox: React.FC<{ tc: ToolCallRecord; index: number; total: number }> = ({
+  tc,
+  index,
+  total,
+}) => {
   const [expanded, setExpanded] = useState(Boolean(tc.diff) || tc.status === 'error');
-  const hasDetails = Boolean(tc.diff || tc.result || tc.argumentsJson);
+  const argPreview = summarizeArgs(tc.argumentsJson);
+  const statusLabel =
+    tc.status === 'completed'
+      ? `Success${tc.durationMs !== undefined ? ` (${tc.durationMs}ms)` : ''}`
+      : tc.status === 'running'
+        ? 'Running...'
+        : tc.status === 'error'
+          ? 'Error'
+          : tc.status === 'rejected'
+            ? 'Rejected'
+            : 'Pending approval';
 
   return (
-    <div className="tool-card">
+    <div className="agent-step-box">
       <button
         type="button"
-        className="tool-card-head"
-        onClick={() => hasDetails && setExpanded((v) => !v)}
+        className="agent-step-head"
+        onClick={() => setExpanded((v) => !v)}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--cyan)', minWidth: 0 }}>
-          {hasDetails ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : null}
-          <Terminal size={12} />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {tc.name}
+        <span className="agent-step-title">
+          {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+          <span>
+            [STEP {index + 1}/{total}] EXECUTING {tc.name}
           </span>
         </span>
         <span
@@ -59,10 +86,16 @@ const ToolCallRow: React.FC<{ tc: ToolCallRecord }> = ({ tc }) => {
             tc.status === 'completed' ? 'green' : tc.status === 'error' || tc.status === 'rejected' ? 'red' : ''
           }`}
         >
-          {tc.status}
+          {statusLabel}
         </span>
       </button>
-      {expanded && hasDetails && (
+
+      <div className="agent-step-meta">
+        {argPreview && <div className="agent-step-pipe">│ {argPreview}</div>}
+        <div className="agent-step-pipe">│ Status: {statusLabel}</div>
+      </div>
+
+      {expanded && (tc.diff || tc.result) && (
         <div className="tool-card-body">
           {tc.diff ? (
             tc.diff.split('\n').map((line, i) => (
@@ -74,12 +107,7 @@ const ToolCallRow: React.FC<{ tc: ToolCallRecord }> = ({ tc }) => {
               </div>
             ))
           ) : (
-            <>
-              <div style={{ color: 'var(--text-muted)', marginBottom: tc.result ? 6 : 0 }}>
-                args: {tc.argumentsJson}
-              </div>
-              {tc.result && <div>{tc.result}</div>}
-            </>
+            <div>{tc.result}</div>
           )}
         </div>
       )}
@@ -90,10 +118,11 @@ const ToolCallRow: React.FC<{ tc: ToolCallRecord }> = ({ tc }) => {
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
   message,
   isStreaming,
+  thinkingDefaultOpen = false,
   canRegenerate,
   onRegenerate,
 }) => {
-  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState(thinkingDefaultOpen);
   const [copied, setCopied] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -140,7 +169,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             <div className="msg-file-chips">
               {userParsed.files.map((f) => (
                 <span key={f} className="file-context-chip static" title={f}>
-                  <FileCode size={11} color="var(--cyan)" />
+                  <FileCode size={11} />
                   @{f.split('/').pop()}
                 </span>
               ))}
@@ -183,14 +212,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   return (
     <div className="msg-row assistant">
       <div className="assistant-avatar" aria-hidden="true">
-        <Sparkles size={13} />
+        <Sparkles size={12} />
       </div>
 
       <div className="assistant-body">
         <div className="msg-meta">
           <span className="msg-author">Aether</span>
           {providerBadge && <span className="msg-model-tag">{providerBadge}</span>}
-          {isStreaming && <span className="streaming-dot" title="Генерация ответа..." />}
+          {isStreaming && <span className="streaming-dot" title="Выполнение..." />}
         </div>
 
         {message.reasoning && (
@@ -211,10 +240,26 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         )}
 
         {message.toolCalls && message.toolCalls.length > 0 && (
-          <div className="tool-cards">
-            {message.toolCalls.map((tc) => (
-              <ToolCallRow key={tc.id} tc={tc} />
-            ))}
+          <div className="agent-execution-frame">
+            <div className="agent-frame-banner">
+              <span className="agent-frame-badge">
+                <Terminal size={11} />
+                AETHER AGENT · {isStreaming ? 'RUNNING AUTONOMOUS TASK' : 'AUTONOMOUS EXECUTION'}
+              </span>
+              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                {message.toolCalls.length} шагов
+              </span>
+            </div>
+            <div className="agent-steps-stack">
+              {message.toolCalls.map((tc, idx) => (
+                <AgentStepBox
+                  key={tc.id}
+                  tc={tc}
+                  index={idx}
+                  total={message.toolCalls!.length}
+                />
+              ))}
+            </div>
           </div>
         )}
 
@@ -226,7 +271,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             __html:
               renderedHtml ||
               (isStreaming
-                ? '<span class="thinking-pulse">Генерирую ответ...</span>'
+                ? '<span class="thinking-pulse">Думаю и выполняю задачу...</span>'
                 : ''),
           }}
         />
@@ -247,7 +292,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               <button
                 type="button"
                 className="msg-action-btn"
-                title="Перегенерировать ответ текущей моделью"
+                title="Перегенерировать ответ"
                 onClick={onRegenerate}
               >
                 <RotateCcw size={12} />

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import {
+  DEFAULT_APP_PREFERENCES,
   fetchProviderModels,
   getFallbackModels,
   maskApiKey,
@@ -10,6 +11,7 @@ import {
   PROVIDER_ORDER,
   PROVIDERS,
   splitKeyPool,
+  type AppPreferences,
   type ChatMessageRecord,
   type ConversationRecord,
   type GatewayConfigPayload,
@@ -78,13 +80,13 @@ function createWindow(): void {
     height: 860,
     minWidth: 960,
     minHeight: 620,
-    backgroundColor: '#090c12',
+    backgroundColor: '#09090b',
     title: 'Aether',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#0b0e14',
-      symbolColor: '#94a3b8',
+      color: '#09090b',
+      symbolColor: '#a1a1aa',
       height: 38,
     },
     autoHideMenuBar: true,
@@ -295,6 +297,7 @@ function registerIpc(): void {
       accounts.map(async (acc) => ({
         ...acc,
         signedIn: await accountManager.checkAccountSignedIn(acc),
+        availableModels: accountManager.getAccountModels(acc),
       }))
     );
   });
@@ -305,6 +308,7 @@ function registerIpc(): void {
       list.map(async (acc) => ({
         ...acc,
         signedIn: await accountManager.checkAccountSignedIn(acc),
+        availableModels: accountManager.getAccountModels(acc),
       }))
     );
   });
@@ -318,6 +322,7 @@ function registerIpc(): void {
       list.map(async (acc) => ({
         ...acc,
         signedIn: await accountManager.checkAccountSignedIn(acc),
+        availableModels: accountManager.getAccountModels(acc),
       }))
     );
   });
@@ -337,6 +342,7 @@ function registerIpc(): void {
       list.map(async (acc) => ({
         ...acc,
         signedIn: await accountManager.checkAccountSignedIn(acc),
+        availableModels: accountManager.getAccountModels(acc),
       }))
     );
   });
@@ -358,6 +364,61 @@ function registerIpc(): void {
   ipcMain.handle('aether:saveMcpConfig', async (_, rawJson: string) => {
     db.setSetting('mcp.config', rawJson);
     return mcpManager.reload(rawJson);
+  });
+
+  ipcMain.handle('aether:getPreferences', (): AppPreferences => agentRunner.getPreferences());
+
+  ipcMain.handle('aether:savePreferences', (_, prefs: AppPreferences): AppPreferences => {
+    const merged: AppPreferences = {
+      ...DEFAULT_APP_PREFERENCES,
+      ...prefs,
+      enabledTools: {
+        ...DEFAULT_APP_PREFERENCES.enabledTools,
+        ...(prefs.enabledTools || {}),
+      },
+    };
+    db.setSetting('app.preferences', JSON.stringify(merged));
+    return merged;
+  });
+
+  ipcMain.handle('aether:testProviderConnection', async (_, provider: ProviderId) => {
+    const t0 = Date.now();
+    try {
+      const res = await fetchProviderModels(provider, vault);
+      const latencyMs = Date.now() - t0;
+      if (res.warning) {
+        return { ok: false, latencyMs, message: res.warning };
+      }
+      return {
+        ok: true,
+        latencyMs,
+        message: `Подключено (${res.models.length} моделей, ${latencyMs}ms)`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipcMain.handle('aether:exportAllData', () =>
+    JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        conversations: db.listConversations(),
+        messages: db.listAllMessages(),
+      },
+      null,
+      2
+    )
+  );
+
+  ipcMain.handle('aether:clearAllConversations', () => {
+    for (const conv of db.listConversations()) {
+      db.deleteConversation(conv.id);
+    }
   });
 }
 
