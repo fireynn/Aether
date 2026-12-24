@@ -13,6 +13,7 @@ import {
   Sparkles,
   Star,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -51,6 +52,7 @@ import { ModelPickerPopover } from './components/ModelPickerPopover.js';
 import { ModelsCatalogModal } from './components/ModelsCatalogModal.js';
 import { ArenaModal } from './components/ArenaModal.js';
 import { PluginsSkillsModal } from './components/PluginsSkillsModal.js';
+import { SkydiveModal } from './components/SkydiveModal.js';
 
 const AetherGlyph: React.FC<{ size?: number }> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -90,6 +92,7 @@ export const App: React.FC = () => {
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [arenaOpen, setArenaOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [skydiveOpen, setSkydiveOpen] = useState(false);
   const [composerInsertText, setComposerInsertText] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -1009,6 +1012,7 @@ export const App: React.FC = () => {
           onOpenCatalog={() => setCatalogOpen(true)}
           onOpenArena={() => setArenaOpen(true)}
           onOpenPlugins={() => setPluginsOpen(true)}
+          onOpenSkydive={bridge.isDesktop ? () => setSkydiveOpen(true) : undefined}
           activeExtensionsCount={activeExtensionsCount}
           todayCostLabel={activeModelPricing.isSubscription ? 'Подписка · $0' : `~${formatUsd(chatUsage.costUsd)}`}
           phoneStatus={phoneStatus}
@@ -1211,6 +1215,12 @@ export const App: React.FC = () => {
                         <span>{workspaceShort ? `Проект: ${workspaceShort}` : 'Открыть проект'}</span>
                       </button>
                     )}
+                    {bridge.isDesktop && (
+                      <button type="button" className="clean-chip" onClick={() => setSkydiveOpen(true)}>
+                        <Zap size={13} />
+                        <span>Skydive (Экран)</span>
+                      </button>
+                    )}
                     <button type="button" className="clean-chip" onClick={() => setArenaOpen(true)}>
                       <Bot size={13} />
                       <span>Сравнить в Арене</span>
@@ -1406,6 +1416,19 @@ export const App: React.FC = () => {
         }}
         onInsertSlashCommand={(slug) => setComposerInsertText(`/${slug}`)}
       />
+
+      {bridge.isDesktop && (
+        <SkydiveModal
+          open={skydiveOpen}
+          bridge={bridge}
+          config={config}
+          onClose={() => setSkydiveOpen(false)}
+          onOpenSettings={(tab) => {
+            setSettingsTab(tab);
+            setSettingsOpen(true);
+          }}
+        />
+      )}
 
       <ModelsCatalogModal
         open={catalogOpen}

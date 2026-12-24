@@ -86,6 +86,13 @@ const api = {
     ipcRenderer.on('aether:accountsChanged', listener);
     return () => ipcRenderer.removeListener('aether:accountsChanged', listener);
   },
+  skydiveStart: (params: unknown) => ipcRenderer.invoke('aether:skydiveStart', params),
+  skydiveStop: () => ipcRenderer.invoke('aether:skydiveStop'),
+  onSkydiveEvent: (handler: (ev: unknown) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, ev: unknown) => handler(ev);
+    ipcRenderer.on('aether:skydiveEvent', listener);
+    return () => ipcRenderer.removeListener('aether:skydiveEvent', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('aetherDesktop', api);

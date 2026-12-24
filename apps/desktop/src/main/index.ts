@@ -31,6 +31,7 @@ import { buildDomCaptureScript, buildDomInjectScript } from './domBridge';
 import { McpManager } from './agent/mcpClient';
 import { AgentRunner } from './agent/loop';
 import { applyRollbackSnapshot } from './agent/tools';
+import { SkydiveEngine, type SkydiveStartParams } from './skydive/skydiveEngine';
 
 let mainWindow: BrowserWindow | null = null;
 let db: AetherDatabase;
@@ -39,6 +40,7 @@ let phoneBridge: PhoneBridge;
 let accountManager: AccountSessionManager;
 let mcpManager: McpManager;
 let agentRunner: AgentRunner;
+let skydive: SkydiveEngine | null = null;
 const runningTerminalProcs = new Map<string, ChildProcess>();
 
 async function buildEnrichedAccounts(): Promise<WebAccountProfile[]> {
@@ -468,6 +470,19 @@ function registerIpc(): void {
     }
   );
 
+  ipcMain.handle('aether:skydiveStart', async (_, params: SkydiveStartParams) => {
+    if (!skydive) return { ok: false, message: 'Skydive не инициализирован' };
+    if (params.minimizeMainWindow !== false && params.mode === 'act') {
+      mainWindow?.minimize();
+    }
+    void skydive.start(params);
+    return { ok: true, message: 'Skydive запущен' };
+  });
+  ipcMain.handle('aether:skydiveStop', () => {
+    skydive?.stop('Остановлено пользователем');
+    return { ok: true };
+  });
+
   ipcMain.handle('aether:getPhoneStatus', () => phoneBridge.getStatus());
   ipcMain.handle(
     'aether:setPhoneGateway',
@@ -629,6 +644,13 @@ app.whenReady().then(async () => {
     (req) => mainWindow?.webContents.send('aether:toolApproval', req)
   );
 
+  skydive = new SkydiveEngine(vault, (ev) => {
+    mainWindow?.webContents.send('aether:skydiveEvent', ev);
+    if ((ev.type === 'done' || ev.type === 'error' || (ev.type === 'status' && !ev.running)) && mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+    }
+  });
+
   phoneBridge.onChange((st) => {
     mainWindow?.webContents.send('aether:phoneStatus', st);
   });
@@ -657,6 +679,7 @@ app.on('will-quit', () => {
     }
   }
   runningTerminalProcs.clear();
+  skydive?.dispose();
   accountManager?.destroyAll();
   phoneBridge?.stop();
   mcpManager?.shutdownAll();

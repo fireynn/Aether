@@ -15,6 +15,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import {
   ACCOUNT_MODEL_PRESETS,
@@ -61,6 +62,7 @@ interface SidebarProps {
   onOpenCatalog: () => void;
   onOpenArena: () => void;
   onOpenPlugins: () => void;
+  onOpenSkydive?: () => void;
   activeExtensionsCount: number;
   todayCostLabel: string;
   phoneStatus: PhoneGatewayStatus;
@@ -113,6 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenCatalog,
   onOpenArena,
   onOpenPlugins,
+  onOpenSkydive,
   activeExtensionsCount,
   todayCostLabel,
   phoneStatus,
@@ -322,6 +325,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="mini-chip green">{activeExtensionsCount}</span>
                 )}
               </button>
+              {isDesktop && onOpenSkydive && (
+                <button type="button" className="sidebar-nav-item" onClick={onOpenSkydive}>
+                  <Zap size={14} />
+                  <span>Skydive (Экран)</span>
+                  <span className="mini-chip">AI</span>
+                </button>
+              )}
               <button type="button" className="sidebar-nav-item" onClick={onOpenArena}>
                 <Bot size={14} />
                 <span>Арена моделей</span>

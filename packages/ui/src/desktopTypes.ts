@@ -155,4 +155,30 @@ export interface AetherDesktopAPI {
   onPhoneStatusChange(handler: (status: PhoneGatewayStatus) => void): () => void;
   onTerminalChunk(handler: (chunk: TerminalChunkEvent) => void): () => void;
   onAccountsChanged(handler: (accounts: WebAccountProfile[]) => void): () => void;
+  skydiveStart(params: SkydiveStartPayload): Promise<{ ok: boolean; message: string }>;
+  skydiveStop(): Promise<{ ok: boolean }>;
+  onSkydiveEvent(handler: (ev: SkydiveEventPayload) => void): () => void;
+}
+
+export interface SkydiveStartPayload {
+  goal: string;
+  mode: 'act' | 'guide';
+  provider: string;
+  model: string;
+  maxSteps?: number;
+  minimizeMainWindow?: boolean;
+}
+
+export interface SkydiveEventPayload {
+  type: 'status' | 'step' | 'speak' | 'done' | 'error';
+  running?: boolean;
+  step?: number;
+  maxSteps?: number;
+  thought?: string;
+  actionsSummary?: string;
+  durationMs?: number;
+  costUsd?: number;
+  totalCostUsd?: number;
+  speakText?: string;
+  message?: string;
 }
