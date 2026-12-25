@@ -87,6 +87,7 @@ struct MobileChatMessage: Codable, Identifiable {
     var model: String?
     var imageBase64: String?
     var imageMimeType: String?
+    var attachmentName: String? = nil
     let createdAt: Int64
 }
 
@@ -384,11 +385,14 @@ final class MobileChatStore: ObservableObject {
         prompt: String,
         imageBase64: String? = nil,
         imageMimeType: String? = nil,
+        attachmentName: String? = nil,
+        attachmentBase64: String? = nil,
+        attachmentMimeType: String? = nil,
         router: ProviderRouter,
         accountEngine: AccountWebEngine? = nil
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!trimmed.isEmpty || imageBase64 != nil), !isStreaming else { return }
+        guard (!trimmed.isEmpty || imageBase64 != nil || attachmentBase64 != nil), !isStreaming else { return }
         guard let convIdx = activeIndex() else { return }
 
         let convId = conversations[convIdx].id
@@ -399,7 +403,7 @@ final class MobileChatStore: ObservableObject {
         let systemPrompt = customSys.isEmpty ? persona.systemPrompt : "\(persona.systemPrompt)\n\n\(customSys)"
 
         if conversations[convIdx].messages.isEmpty {
-            conversations[convIdx].title = trimmed.isEmpty ? "Фото задачи" : String(trimmed.prefix(44))
+            conversations[convIdx].title = trimmed.isEmpty ? (attachmentName ?? "Фото задачи") : String(trimmed.prefix(44))
         }
 
         let userMsg = MobileChatMessage(
@@ -411,6 +415,7 @@ final class MobileChatStore: ObservableObject {
             model: nil,
             imageBase64: imageBase64,
             imageMimeType: imageMimeType,
+            attachmentName: attachmentName,
             createdAt: nowMs()
         )
         let assistantId = UUID().uuidString
@@ -423,6 +428,7 @@ final class MobileChatStore: ObservableObject {
             model: model,
             imageBase64: nil,
             imageMimeType: nil,
+            attachmentName: nil,
             createdAt: nowMs() + 1
         )
 
@@ -434,12 +440,55 @@ final class MobileChatStore: ObservableObject {
         isStreaming = true
         haptic(.light)
 
-        let wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
+        var wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
             var imgs: [WireImageInput]? = nil
             if let b64 = m.imageBase64, !b64.isEmpty {
                 imgs = [WireImageInput(base64: b64, mimeType: m.imageMimeType ?? "image/jpeg")]
             }
             return WireChatMessage(role: m.role, content: m.content, images: imgs)
+        }
+
+        // If a text/code/image document was attached for an API provider, include it in the latest wire message
+        if let docB64 = attachmentBase64, !docB64.isEmpty, let lastIdx = wireMessages.indices.last {
+            let docName = attachmentName ?? "document"
+            let docMime = (attachmentMimeType ?? "application/octet-stream").lowercased()
+            let prev = wireMessages[lastIdx]
+            if docMime.hasPrefix("image/") {
+                var imgs = prev.images ?? []
+                imgs.append(WireImageInput(base64: docB64, mimeType: docMime))
+                wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content, images: imgs)
+            } else if let rawData = Data(base64Encoded: docB64),
+                      rawData.count <= 150_000,
+                      let utf8 = String(data: rawData, encoding: .utf8),
+                      !utf8.contains("\0") {
+                let extra = "\n\n[Прикреплённый файл: \(docName)]\n```\n\(utf8)\n```"
+                wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + extra, images: prev.images)
+            } else if let rawData = Data(base64Encoded: docB64) {
+                let kb = max(1, rawData.count / 1024)
+                let note = "\n\n[Прикреплён бинарный файл: \(docName) (\(kb) КБ, \(docMime))]"
+                wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + note, images: prev.images)
+            }
+        }
+
+        var accAttachments: [AccountAttachmentPayload] = []
+        if let b64 = imageBase64, !b64.isEmpty {
+            let ext = (imageMimeType ?? "").lowercased().contains("png") ? "png" : "jpg"
+            accAttachments.append(
+                AccountAttachmentPayload(
+                    fileName: "photo.\(ext)",
+                    mimeType: imageMimeType ?? "image/jpeg",
+                    base64: b64
+                )
+            )
+        }
+        if let docB64 = attachmentBase64, !docB64.isEmpty {
+            accAttachments.append(
+                AccountAttachmentPayload(
+                    fileName: attachmentName ?? "document.pdf",
+                    mimeType: attachmentMimeType ?? "application/octet-stream",
+                    base64: docB64
+                )
+            )
         }
 
         let temp = preferences.temperature
@@ -456,12 +505,20 @@ final class MobileChatStore: ObservableObject {
                         model: model,
                         conversationId: convId,
                         prompt: trimmed,
+                        attachments: accAttachments,
                         onMeta: { p, m in
                             DispatchQueue.main.async {
                                 guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                                       let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
                                 self.conversations[cIdx].messages[mIdx].provider = p
                                 self.conversations[cIdx].messages[mIdx].model = m
+                            }
+                        },
+                        onReasoning: { delta in
+                            DispatchQueue.main.async {
+                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                                self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
                             }
                         },
                         onToken: { delta in
@@ -611,6 +668,7 @@ final class MobileChatStore: ObservableObject {
                 model: item["model"] as? String,
                 imageBase64: nil,
                 imageMimeType: nil,
+                attachmentName: nil,
                 createdAt: createdAt
             )
             msgsByConv[convId, default: []].append(msg)

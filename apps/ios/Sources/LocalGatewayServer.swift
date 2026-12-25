@@ -687,8 +687,37 @@ final class LocalGatewayServer: ObservableObject {
 
         // Bridge iPhone subscription accounts (Google, ChatGPT, Claude, DeepSeek, Perplexity) to :8080 Web UI
         if let accService = MobileAccountService.fromProviderRaw(providerRaw) {
-            let promptText = wireMessages.last(where: { $0.role == "user" })?.content ?? (obj["text"] as? String) ?? ""
+            let lastUserMsg = wireMessages.last(where: { $0.role == "user" })
+            let promptText = lastUserMsg?.content ?? (obj["text"] as? String) ?? ""
             let convKey = (obj["conversationId"] as? String) ?? "web_\(accService.rawValue)"
+
+            var accAttachments: [AccountAttachmentPayload] = []
+            if let imgs = lastUserMsg?.images {
+                for (idx, img) in imgs.enumerated() where !img.base64.isEmpty {
+                    let mime = img.mimeType ?? "image/jpeg"
+                    let ext = mime.lowercased().contains("png") ? "png" : "jpg"
+                    accAttachments.append(
+                        AccountAttachmentPayload(
+                            fileName: "image_\(idx + 1).\(ext)",
+                            mimeType: mime,
+                            base64: img.base64
+                        )
+                    )
+                }
+            }
+            if let rawAtts = obj["attachments"] as? [[String: Any]] {
+                for att in rawAtts {
+                    if let b64 = att["base64"] as? String, !b64.isEmpty {
+                        accAttachments.append(
+                            AccountAttachmentPayload(
+                                fileName: (att["fileName"] as? String) ?? "file.bin",
+                                mimeType: (att["mimeType"] as? String) ?? "application/octet-stream",
+                                base64: b64
+                            )
+                        )
+                    }
+                }
+            }
 
             if streamSSE {
                 let headers = [
@@ -714,8 +743,15 @@ final class LocalGatewayServer: ObservableObject {
                             model: model,
                             conversationId: convKey,
                             prompt: promptText,
+                            attachments: accAttachments,
                             onMeta: { p, m in
                                 if let json = try? JSONSerialization.data(withJSONObject: ["type": "meta", "provider": p, "model": m]),
+                                   let str = String(data: json, encoding: .utf8) {
+                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
+                                }
+                            },
+                            onReasoning: { delta in
+                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "reasoning", "delta": delta]),
                                    let str = String(data: json, encoding: .utf8) {
                                     connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
                                 }
@@ -760,7 +796,9 @@ final class LocalGatewayServer: ObservableObject {
                         model: model,
                         conversationId: convKey,
                         prompt: promptText,
+                        attachments: accAttachments,
                         onMeta: { _, _ in },
+                        onReasoning: nil,
                         onToken: { _ in }
                     )
                     self.sendHTTP(

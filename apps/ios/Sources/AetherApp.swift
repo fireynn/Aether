@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 private func dismissMobileKeyboard() {
@@ -220,8 +221,11 @@ struct MobileChatTabView: View {
     @State private var showModelSheet = false
     @State private var showKeysSheet = false
     @State private var showCameraPicker = false
+    @State private var showFileImporter = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingImageData: Data?
+    @State private var pendingDocument: AccountAttachmentPayload?
+    @State private var fileImportError: String?
 
     private let starterPrompts: [(String, String, String)] = [
         ("Объясни сложное просто", "lightbulb", "Объясни простыми словами с примерами: "),
@@ -401,6 +405,43 @@ struct MobileChatTabView: View {
                 pendingImageData = data
             }
             .ignoresSafeArea()
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.pdf, .plainText, .sourceCode, .json, .commaSeparatedText, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    if data.count > 15 * 1024 * 1024 {
+                        fileImportError = "Файл больше 15 МБ — выберите файл поменьше."
+                        return
+                    }
+                    let ext = url.pathExtension
+                    let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                    if mime.hasPrefix("image/"),
+                       let img = UIImage(data: data),
+                       let jpeg = img.jpegData(compressionQuality: 0.78) {
+                        pendingImageData = jpeg
+                    } else {
+                        pendingDocument = AccountAttachmentPayload(
+                            fileName: url.lastPathComponent,
+                            mimeType: mime,
+                            base64: data.base64EncodedString()
+                        )
+                    }
+                    fileImportError = nil
+                } catch {
+                    fileImportError = "Не удалось прочитать файл: \(error.localizedDescription)"
+                }
+            case .failure(let err):
+                fileImportError = "Ошибка выбора файла: \(err.localizedDescription)"
+            }
         }
         .onChange(of: selectedPhotoItem) { item in
             guard let item = item else { return }
@@ -683,26 +724,75 @@ struct MobileChatTabView: View {
                 .padding(.top, 6)
             }
 
-            if let data = pendingImageData, let uiImg = UIImage(data: data) {
-                HStack {
-                    ZStack(alignment: .topTrailing) {
-                        Image(uiImage: uiImg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
-                        Button {
-                            pendingImageData = nil
-                            selectedPhotoItem = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundColor(.white)
-                                .background(Color.black.clipShape(Circle()))
-                        }
-                        .offset(x: 4, y: -4)
+            if let fileErr = fileImportError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                    Text(fileErr)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.85))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        fileImportError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundColor(theme.muted)
                     }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+
+            if pendingImageData != nil || pendingDocument != nil {
+                HStack(spacing: 10) {
+                    if let data = pendingImageData, let uiImg = UIImage(data: data) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(uiImage: uiImg)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 60, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
+                            Button {
+                                pendingImageData = nil
+                                selectedPhotoItem = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.white)
+                                    .background(Color.black.clipShape(Circle()))
+                            }
+                            .offset(x: 4, y: -4)
+                        }
+                    }
+
+                    if let doc = pendingDocument {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.fill")
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.88))
+                            Text(doc.fileName)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Button {
+                                pendingDocument = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(theme.elevated)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.borderStrong, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+
                     Spacer()
                 }
                 .padding(.horizontal, 12)
@@ -714,7 +804,7 @@ struct MobileChatTabView: View {
                     Image(systemName: "photo.badge.plus")
                         .font(.system(size: 15))
                         .foregroundColor(.white.opacity(0.82))
-                        .frame(width: 34, height: 36)
+                        .frame(width: 32, height: 36)
                         .background(theme.panel)
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -724,9 +814,23 @@ struct MobileChatTabView: View {
                     showCameraPicker = true
                 } label: {
                     Image(systemName: "camera")
-                        .font(.system(size: 15))
+                        .font(.system(size: 14))
                         .foregroundColor(.white.opacity(0.82))
-                        .frame(width: 34, height: 36)
+                        .frame(width: 32, height: 36)
+                        .background(theme.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
+                Button {
+                    isComposerFocused = false
+                    dismissMobileKeyboard()
+                    showFileImporter = true
+                } label: {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.system(size: 14))
+                        .foregroundColor(.white.opacity(0.82))
+                        .frame(width: 32, height: 36)
                         .background(theme.panel)
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -781,20 +885,25 @@ struct MobileChatTabView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
                 } else {
-                    let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil
+                    let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil || pendingDocument != nil
                     Button {
                         voice.stopListening()
                         isComposerFocused = false
                         dismissMobileKeyboard()
                         let txt = inputText
                         let imgB64 = pendingImageData?.base64EncodedString()
+                        let doc = pendingDocument
                         inputText = ""
                         pendingImageData = nil
                         selectedPhotoItem = nil
+                        pendingDocument = nil
                         chatStore.send(
                             prompt: txt,
                             imageBase64: imgB64,
                             imageMimeType: imgB64 != nil ? "image/jpeg" : nil,
+                            attachmentName: doc?.fileName,
+                            attachmentBase64: doc?.base64,
+                            attachmentMimeType: doc?.mimeType,
                             router: gateway.router,
                             accountEngine: accountEngine
                         )
@@ -1017,6 +1126,21 @@ private struct MobileMessageRow: View {
                             .scaledToFit()
                             .frame(maxWidth: 220, maxHeight: 180)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    if let docName = message.attachmentName, !docName.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.fill")
+                                .font(.caption2)
+                            Text(docName)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(theme.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.border, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     if !message.content.isEmpty {
                         Text(message.content)
@@ -1981,6 +2105,7 @@ struct MobileSettingsAndGatewayTabView: View {
 
     @State private var showKeysSheet = false
     @State private var activeLoginService: MobileAccountService?
+    @State private var testingService: MobileAccountService?
     @State private var copied: String?
 
     var body: some View {
@@ -1992,38 +2117,65 @@ struct MobileSettingsAndGatewayTabView: View {
                 ) {
                     ForEach(MobileAccountService.allCases) { service in
                         let signed = accountEngine.isSignedIn(service)
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(signed ? Color.green : Color.gray.opacity(0.45))
-                                .frame(width: 8, height: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(service.displayName)
-                                    .font(.subheadline.weight(.medium))
-                                Text(signed ? "Подключён · \(accountEngine.models(for: service).count) моделей" : "Не подключён")
-                                    .font(.caption2)
-                                    .foregroundColor(signed ? .green : .secondary)
-                            }
-                            Spacer()
-                            if signed {
-                                Button("Открыть") {
-                                    activeLoginService = service
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(signed ? Color.green : Color.gray.opacity(0.45))
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(service.displayName)
+                                        .font(.subheadline.weight(.medium))
+                                    Text(signed ? "Подключён · \(accountEngine.models(for: service).count) моделей" : "Не подключён")
+                                        .font(.caption2)
+                                        .foregroundColor(signed ? .green : .secondary)
                                 }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.bordered)
+                                Spacer()
+                                if signed {
+                                    Button {
+                                        guard testingService == nil else { return }
+                                        testingService = service
+                                        Task {
+                                            _ = await accountEngine.testAccount(service)
+                                            testingService = nil
+                                        }
+                                    } label: {
+                                        if testingService == service {
+                                            ProgressView().scaleEffect(0.7)
+                                        } else {
+                                            Text("Тест")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(testingService != nil || accountEngine.isBusy)
 
-                                Button(role: .destructive) {
-                                    Task { await accountEngine.signOut(service) }
-                                } label: {
-                                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                                        .font(.caption)
+                                    Button("Открыть") {
+                                        activeLoginService = service
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.bordered)
+
+                                    Button(role: .destructive) {
+                                        Task { await accountEngine.signOut(service) }
+                                    } label: {
+                                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.borderless)
+                                } else {
+                                    Button("Войти") {
+                                        activeLoginService = service
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderedProminent)
                                 }
-                                .buttonStyle(.borderless)
-                            } else {
-                                Button("Войти") {
-                                    activeLoginService = service
-                                }
-                                .font(.caption.weight(.semibold))
-                                .buttonStyle(.borderedProminent)
+                            }
+
+                            if let diag = accountEngine.lastDiagnosticByService[service], !diag.isEmpty {
+                                Text(diag)
+                                    .font(.caption2)
+                                    .foregroundColor(diag.hasPrefix("✅") ? .green : .orange)
+                                    .lineLimit(2)
                             }
                         }
                         .padding(.vertical, 2)

@@ -3,6 +3,12 @@ import SwiftUI
 import UIKit
 import WebKit
 
+struct AccountAttachmentPayload {
+    let fileName: String
+    let mimeType: String
+    let base64: String
+}
+
 enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     case gemini
     case chatgpt
@@ -259,6 +265,7 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
 enum AccountEngineError: LocalizedError {
     case notSignedIn(MobileAccountService)
     case inputNotFound(MobileAccountService, String)
+    case insertVerifyFailed(MobileAccountService)
     case emptyResponse(MobileAccountService)
     case busy
 
@@ -269,6 +276,8 @@ enum AccountEngineError: LocalizedError {
         case .inputNotFound(let s, let detail):
             let extra = detail.isEmpty ? "" : " (\(detail))"
             return "Не найдено поле ввода на странице \(s.shortName)\(extra). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте, что чат открыт."
+        case .insertVerifyFailed(let s):
+            return "Не удалось корректно вставить текст в поле \(s.shortName). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте страницу."
         case .emptyResponse(let s):
             return "\(s.shortName) не вернул ответ. Проверьте авторизацию или VPN."
         case .busy:
@@ -277,18 +286,37 @@ enum AccountEngineError: LocalizedError {
     }
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 @MainActor
-final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     static let safariMobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
     @Published var signedInServices: Set<MobileAccountService> = []
     @Published var discoveredModels: [MobileAccountService: [String]] = [:]
     @Published var isBusy: Bool = false
     @Published var isDiscoveringModels: Bool = false
+    @Published var lastDiagnosticByService: [MobileAccountService: String] = [:]
 
     fileprivate weak var hostContainerView: UIView?
     private var sharedWebViews: [MobileAccountService: WKWebView] = [:]
     private var remoteThreadURLs: [String: String] = [:]
+
+    // Active network stream state pushed from WKUserScript (0ms latency original Markdown + Reasoning!)
+    private var activeStreamService: MobileAccountService?
+    private var activeStreamText: String = ""
+    private var activeStreamReasoning: String = ""
+    private var activeStreamDone: Bool = false
+    private var activeStreamCallback: ((String) -> Void)?
+    private var activeReasoningCallback: ((String) -> Void)?
 
     override init() {
         super.init()
@@ -413,6 +441,18 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
+
+        // Inject Network Stream Interceptor BEFORE page scripts load (0ms clean Markdown + Reasoning!)
+        let ucc = WKUserContentController()
+        ucc.add(WeakScriptMessageHandler(target: self), name: "aetherStream")
+        let interceptorScript = WKUserScript(
+            source: Self.buildNetworkInterceptorJS(service: service),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(interceptorScript)
+        cfg.userContentController = ucc
+
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
         wv.customUserAgent = Self.safariMobileUA
         wv.allowsBackForwardNavigationGestures = true
@@ -440,6 +480,48 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         attachToHostIfNeeded(wv)
     }
 
+    // Receive live original Markdown & Reasoning tokens directly from fetch/SSE stream!
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "aetherStream",
+              let body = message.body as? [String: Any],
+              let svcRaw = body["service"] as? String,
+              let svc = MobileAccountService(rawValue: svcRaw),
+              svc == activeStreamService,
+              let kind = body["kind"] as? String else {
+            return
+        }
+
+        switch kind {
+        case "delta":
+            if let text = body["text"] as? String, !text.isEmpty {
+                activeStreamText += text
+                activeStreamCallback?(text)
+            }
+        case "full":
+            if let full = body["text"] as? String, !full.isEmpty {
+                if full.hasPrefix(activeStreamText) {
+                    let delta = String(full.dropFirst(activeStreamText.count))
+                    activeStreamText = full
+                    if !delta.isEmpty { activeStreamCallback?(delta) }
+                } else if full.count > activeStreamText.count {
+                    let common = full.commonPrefix(with: activeStreamText)
+                    let delta = String(full.dropFirst(common.count))
+                    activeStreamText = full
+                    if !delta.isEmpty { activeStreamCallback?(delta) }
+                }
+            }
+        case "reasoning":
+            if let delta = body["text"] as? String, !delta.isEmpty {
+                activeStreamReasoning += delta
+                activeReasoningCallback?(delta)
+            }
+        case "done":
+            activeStreamDone = true
+        default:
+            break
+        }
+    }
+
     func discoverModels(for service: MobileAccountService) async {
         guard !isDiscoveringModels else { return }
         await refreshSignInStatuses()
@@ -464,7 +546,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const sels = \(jsBtnSels);
           let btn = null;
           for (const s of sels) {
-            const nodes = deepQueryAll(document, s);
+            const nodes = fastQueryAll(s);
             for (const n of nodes) {
               const r = n.getBoundingClientRect();
               if (r.width > 20 && r.height > 16 && r.top < 140) {
@@ -479,7 +561,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             if (btn) break;
           }
           if (!btn && \(isGemini ? "true" : "false")) {
-            const allBtns = deepQueryAll(document, 'button, [role="button"]');
+            const allBtns = fastQueryAll('button, [role="button"]');
             for (const b of allBtns) {
               const r = b.getBoundingClientRect();
               const t = (b.innerText || b.textContent || '').trim();
@@ -503,7 +585,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let readScript = """
         (() => {
           \(Self.deepQueryHelperJS)
-          const candidates = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [data-test-id*="mode"] button, [role="menu"] button');
+          const candidates = fastQueryAll('[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [data-test-id*="mode"] button, [role="menu"] button');
           const out = [];
           const seen = new Set();
           for (const el of candidates) {
@@ -543,17 +625,48 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
+    // 1-tap diagnostic test from Settings -> Accounts
+    func testAccount(_ service: MobileAccountService) async -> String {
+        do {
+            let reply = try await runChatTurn(
+                service: service,
+                model: "",
+                conversationId: "diag_\(service.rawValue)_\(Int(Date().timeIntervalSince1970))",
+                prompt: "Ответь одним словом: ок",
+                attachments: [],
+                onMeta: { _, _ in },
+                onReasoning: nil,
+                onToken: { _ in }
+            )
+            let short = String(reply.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            let msg = "✅ Работает · ответ: «\(short)»"
+            lastDiagnosticByService[service] = msg
+            return msg
+        } catch {
+            let msg = "❌ \(error.localizedDescription)"
+            lastDiagnosticByService[service] = msg
+            return msg
+        }
+    }
+
     func runChatTurn(
         service: MobileAccountService,
         model: String,
         conversationId: String,
         prompt: String,
+        attachments: [AccountAttachmentPayload] = [],
         onMeta: @escaping (String, String) -> Void,
+        onReasoning: ((String) -> Void)? = nil,
         onToken: @escaping (String) -> Void
     ) async throws -> String {
         guard !isBusy else { throw AccountEngineError.busy }
         isBusy = true
-        defer { isBusy = false }
+        defer {
+            isBusy = false
+            activeStreamService = nil
+            activeStreamCallback = nil
+            activeReasoningCallback = nil
+        }
 
         if !isSignedIn(service) {
             await refreshSignInStatuses()
@@ -572,7 +685,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let savedThreadURL = remoteThreadURLs[threadKey]
         let curURL = wv.url?.absoluteString ?? ""
 
-        // 1-to-1 Persistent Thread URL Mapping: ZERO duplicate chat spam!
+        // 1-to-1 Persistent Thread URL Mapping (ZERO duplicate chat spam!)
         if let saved = savedThreadURL, let target = URL(string: saved) {
             if Self.normalizeURL(curURL) != Self.normalizeURL(saved) {
                 wv.load(URLRequest(url: target))
@@ -593,44 +706,90 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             throw AccountEngineError.notSignedIn(service)
         }
 
-        // Wait up to 10s for a REAL isContentEditable / textarea editor (clicking collapsed pill first if needed!)
+        // Wait up to 10s for real editor
         let ready = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 10)
         if !ready {
             let diag = (try? await evalJS(wv, "location.pathname + ' · ' + document.title")) as? String ?? ""
             throw AccountEngineError.inputNotFound(service, diag)
         }
 
+        // For Gemini: ensure "Чат" (Chat) mode is selected, NOT "Задача" (Task) which refuses normal prompts!
+        if service == .gemini {
+            _ = try? await ensureGeminiChatMode(wv)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+
+        // Optional subscription model switch
         if !isAuto && !service.modelButtonSelectors.isEmpty {
             _ = try? await switchWebModel(wv, service: service, targetModel: cleanModel)
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+
+        // Upload photos / PDFs / documents via DataTransfer + File BEFORE typing & sending!
+        if !attachments.isEmpty {
+            _ = try? await attachFilesToPage(wv, attachments: attachments, inputSelectors: service.inputSelectors)
+            try? await Task.sleep(nanoseconds: 1_300_000_000)
         }
 
         let beforeCount = (try? await countResponses(wv, selectors: service.responseSelectors)) ?? 0
 
-        let sent = try await injectAndSend(wv, prompt: prompt, inputSelectors: service.inputSelectors, sendSelectors: service.sendSelectors)
-        if !sent {
+        // Arm network stream listener right before sending!
+        activeStreamService = service
+        activeStreamText = ""
+        activeStreamReasoning = ""
+        activeStreamDone = false
+        activeStreamCallback = onToken
+        activeReasoningCallback = onReasoning
+
+        let effectivePrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Посмотри на прикреплённый файл и помоги."
+            : prompt
+
+        // Safe Range-scoped insertion + readback verification (NEVER sends empty/corrupted text!)
+        let insertResult = try await insertVerifyAndSend(
+            wv,
+            prompt: effectivePrompt,
+            inputSelectors: service.inputSelectors,
+            sendSelectors: service.sendSelectors
+        )
+        if insertResult == "no_editor" {
             let diag = (try? await evalJS(wv, "location.pathname")) as? String ?? ""
             throw AccountEngineError.inputNotFound(service, diag)
         }
+        if insertResult == "verify_failed" {
+            throw AccountEngineError.insertVerifyFailed(service)
+        }
 
-        var lastText = ""
+        var lastDomText = ""
         var stableTicks = 0
         var emptyTicks = 0
         var threadSaved = savedThreadURL != nil
-        let maxTicks = 280
+        let maxTicks = 300
 
         for _ in 0..<maxTicks {
             try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: 320_000_000)
+            try await Task.sleep(nanoseconds: 280_000_000)
 
-            // Persist newly created thread URL as soon as the SPA navigates to /app/<id>, /c/<id>, /a/chat/s/<id>
             if !threadSaved, let liveURL = wv.url?.absoluteString, service.isConcreteThreadURL(liveURL) {
                 remoteThreadURLs[threadKey] = liveURL
                 saveCachedThreadURLs()
                 threadSaved = true
             }
 
-            let snap = try await readLatestResponse(
+            // Layer 2 (Network Stream Interceptor) took over cleanly!
+            if !activeStreamText.isEmpty {
+                emptyTicks = 0
+                if activeStreamDone {
+                    stableTicks += 1
+                    if stableTicks >= 2 { break }
+                } else {
+                    stableTicks = 0
+                }
+                continue
+            }
+
+            // Layer 3 (Smart HTML -> Markdown DOM fallback when site doesn't match SSE pattern)
+            let snap = try await readLatestResponseMarkdown(
                 wv,
                 responseSelectors: service.responseSelectors,
                 stopSelectors: service.stopSelectors,
@@ -639,26 +798,25 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
             if snap.text.isEmpty {
                 emptyTicks += 1
-                // Fail fast after ~22s if nothing started generating
-                if emptyTicks > 70 && !snap.isGenerating {
+                if emptyTicks > 75 && !snap.isGenerating {
                     break
                 }
                 continue
             }
 
             emptyTicks = 0
-            if snap.text != lastText {
-                if snap.text.hasPrefix(lastText) {
-                    let delta = String(snap.text.dropFirst(lastText.count))
+            if snap.text != lastDomText {
+                if snap.text.hasPrefix(lastDomText) {
+                    let delta = String(snap.text.dropFirst(lastDomText.count))
                     if !delta.isEmpty { onToken(delta) }
-                } else if lastText.isEmpty {
+                } else if lastDomText.isEmpty {
                     onToken(snap.text)
                 } else {
-                    let common = snap.text.commonPrefix(with: lastText)
+                    let common = snap.text.commonPrefix(with: lastDomText)
                     let delta = String(snap.text.dropFirst(common.count))
                     if !delta.isEmpty { onToken(delta) }
                 }
-                lastText = snap.text
+                lastDomText = snap.text
                 stableTicks = 0
             } else {
                 stableTicks += 1
@@ -676,13 +834,14 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             saveCachedThreadURLs()
         }
 
-        if lastText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let finalAnswer = !activeStreamText.isEmpty ? activeStreamText : lastDomText
+        if finalAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AccountEngineError.emptyResponse(service)
         }
-        return lastText
+        return finalAnswer
     }
 
-    // MARK: - Persistence for Discovered Account Models & 1-to-1 Thread URLs
+    // MARK: - Persistence
 
     private func cachedAccountModelsURL() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -781,13 +940,100 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
+    // Layer 2: Non-invasive fetch() response.clone().body SSE interceptor for ChatGPT, DeepSeek, Claude
+    private static func buildNetworkInterceptorJS(service: MobileAccountService) -> String {
+        let svc = service.rawValue
+        return """
+        (() => {
+          if (window.__aetherFetchHooked) return;
+          window.__aetherFetchHooked = true;
+          const SVC = '\(svc)';
+          const post = (payload) => {
+            try { window.webkit?.messageHandlers?.aetherStream?.postMessage(Object.assign({ service: SVC }, payload)); } catch (_) {}
+          };
+          const origFetch = window.fetch;
+          if (typeof origFetch !== 'function') return;
+
+          window.fetch = async function(...args) {
+            const resp = await origFetch.apply(this, args);
+            try {
+              const req = args[0];
+              const url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
+              const method = (args[1] && args[1].method ? args[1].method : (req && req.method ? req.method : 'GET')).toUpperCase();
+              if (method !== 'POST' || !resp || !resp.ok || !resp.body) return resp;
+
+              const isChatGPT = SVC === 'chatgpt' && /backend-api\\/(?:f\\/)?conversation/i.test(url);
+              const isDeepSeek = SVC === 'deepseek' && /chat\\/completion/i.test(url);
+              const isClaude = SVC === 'claude' && /\\/completion/i.test(url);
+              if (!isChatGPT && !isDeepSeek && !isClaude) return resp;
+
+              const cloned = resp.clone();
+              (async () => {
+                const reader = cloned.body.getReader();
+                const dec = new TextDecoder('utf-8');
+                let buf = '';
+                let gotAny = false;
+                try {
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buf += dec.decode(value, { stream: true });
+                    const lines = buf.split(/\\r?\\n/);
+                    buf = lines.pop() || '';
+                    for (const raw of lines) {
+                      const line = raw.trim();
+                      if (!line.startsWith('data:')) continue;
+                      const dataStr = line.slice(5).trim();
+                      if (!dataStr || dataStr === '[DONE]') continue;
+                      let obj;
+                      try { obj = JSON.parse(dataStr); } catch (_) { continue; }
+
+                      if (isChatGPT) {
+                        const parts = obj?.message?.content?.parts;
+                        const role = obj?.message?.author?.role;
+                        if (role === 'assistant' && Array.isArray(parts)) {
+                          const joined = parts.filter(p => typeof p === 'string').join('');
+                          if (joined) { gotAny = true; post({ kind: 'full', text: joined }); }
+                        } else if (typeof obj?.v === 'string' && (!obj.o || obj.o === 'append')) {
+                          gotAny = true; post({ kind: 'delta', text: obj.v });
+                        }
+                      } else if (isDeepSeek) {
+                        const delta = obj?.choices?.[0]?.delta;
+                        if (delta?.reasoning_content) { gotAny = true; post({ kind: 'reasoning', text: delta.reasoning_content }); }
+                        if (delta?.content) { gotAny = true; post({ kind: 'delta', text: delta.content }); }
+                        if (typeof obj?.v === 'string' && (!obj.p || obj.p === 'response/content')) {
+                          gotAny = true; post({ kind: 'delta', text: obj.v });
+                        }
+                      } else if (isClaude) {
+                        if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'text_delta' && obj?.delta?.text) {
+                          gotAny = true; post({ kind: 'delta', text: obj.delta.text });
+                        } else if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'thinking_delta' && obj?.delta?.thinking) {
+                          gotAny = true; post({ kind: 'reasoning', text: obj.delta.thinking });
+                        } else if (typeof obj?.completion === 'string' && obj.completion) {
+                          gotAny = true; post({ kind: 'delta', text: obj.completion });
+                        }
+                      }
+                    }
+                  }
+                } catch (_) {}
+                if (gotAny) post({ kind: 'done' });
+              })();
+            } catch (_) {}
+            return resp;
+          };
+        })();
+        """
+    }
+
+    // Fast primary querySelectorAll + lazy Shadow DOM fallback (0 CPU thrash!)
     private static let deepQueryHelperJS = """
-    function deepQueryAll(root, selector) {
-      const results = [];
+    function fastQueryAll(selector) {
       try {
-        results.push(...root.querySelectorAll(selector));
+        const direct = Array.from(document.querySelectorAll(selector));
+        if (direct.length > 0) return direct;
       } catch (_) {}
-      const stack = [root];
+      const results = [];
+      const stack = [document];
       while (stack.length > 0) {
         const cur = stack.pop();
         if (!cur || !cur.querySelectorAll) continue;
@@ -803,7 +1049,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
     function findBestEditor(inputSels) {
       for (const s of inputSels) {
-        const nodes = deepQueryAll(document, s);
+        const nodes = fastQueryAll(s);
         for (const el of nodes) {
           if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
           if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -812,8 +1058,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           }
         }
       }
-      // Catch contenteditable="plaintext-only", contenteditable="", or any textbox across Shadow DOM
-      const all = deepQueryAll(document, 'textarea, [contenteditable], [role="textbox"], input[type="text"], input:not([type])');
+      const all = fastQueryAll('textarea, [contenteditable], [role="textbox"], input[type="text"], input:not([type])');
       let best = null;
       let bestScore = -1;
       for (const el of all) {
@@ -826,13 +1071,91 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         if (score > bestScore) { bestScore = score; best = el; }
       }
       if (best) return best;
-      // Final fallback: even if height is momentarily collapsed, return first live isContentEditable / textarea
       for (const el of all) {
         if (!el.disabled && (el.isContentEditable || el.tagName === 'TEXTAREA')) return el;
       }
       return null;
     }
     """
+
+    private func ensureGeminiChatMode(_ wv: WKWebView) async throws -> Bool {
+        let script = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const btns = fastQueryAll('button, [role="tab"], [role="button"]');
+          for (const b of btns) {
+            const t = (b.innerText || b.textContent || '').trim().toLowerCase();
+            if (t === 'чат' || t === 'chat') {
+              const r = b.getBoundingClientRect();
+              if (r.width > 30 && r.height > 20 && r.top > 120) {
+                const pressed = b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true';
+                if (!pressed) b.click();
+                return true;
+              }
+            }
+          }
+          return false;
+        })();
+        """
+        return ((try? await evalJS(wv, script)) as? Bool) ?? false
+    }
+
+    private func attachFilesToPage(_ wv: WKWebView, attachments: [AccountAttachmentPayload], inputSelectors: [String]) async throws -> Bool {
+        let payloadArr: [[String: String]] = attachments.map {
+            ["name": $0.fileName, "mime": $0.mimeType, "b64": $0.base64]
+        }
+        let jsFiles = Self.jsonLiteral(payloadArr)
+        let jsInputs = Self.jsonLiteral(inputSelectors)
+
+        let script = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const filesData = \(jsFiles);
+          const inSels = \(jsInputs);
+          const dt = new DataTransfer();
+          for (const item of filesData) {
+            try {
+              const bin = atob(item.b64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const blob = new Blob([bytes], { type: item.mime || 'application/octet-stream' });
+              const file = new File([blob], item.name || 'attachment.jpg', { type: item.mime || 'application/octet-stream' });
+              dt.items.add(file);
+            } catch (_) {}
+          }
+          if (dt.files.length === 0) return false;
+
+          // Strategy 1: direct <input type="file">
+          const fileInputs = fastQueryAll('input[type="file"]');
+          for (const inp of fileInputs) {
+            try {
+              inp.files = dt.files;
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+              return true;
+            } catch (_) {}
+          }
+
+          // Strategy 2: ClipboardEvent('paste') + DragEvent('drop') onto the editor
+          const editor = findBestEditor(inSels);
+          if (editor) {
+            editor.focus();
+            try {
+              const pasteEv = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+              editor.dispatchEvent(pasteEv);
+              return true;
+            } catch (_) {}
+            try {
+              const dropEv = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+              editor.dispatchEvent(dropEv);
+              return true;
+            } catch (_) {}
+          }
+          return false;
+        })();
+        """
+        return ((try? await evalJS(wv, script)) as? Bool) ?? false
+    }
 
     private func waitForInputReady(_ wv: WKWebView, selectors: [String], maxSeconds: Double) async throws -> Bool {
         let jsSels = Self.jsonLiteral(selectors)
@@ -843,8 +1166,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const editor = findBestEditor(sels);
           if (editor) return true;
 
-          // If mobile pill is collapsed ("Спросить Gemini" / "Введите @..."), tap it and let next poll verify editor mounted!
-          const pills = deepQueryAll(document, 'rich-textarea, input-area-v2, [data-placeholder], [placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
+          const pills = fastQueryAll('rich-textarea, input-area-v2, [data-placeholder], [placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
           for (const p of pills) {
             const r = p.getBoundingClientRect();
             if (r.width > 40 && r.height > 16) {
@@ -879,7 +1201,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const parts = \(jsParts);
           let btn = null;
           for (const s of sels) {
-            const nodes = deepQueryAll(document, s);
+            const nodes = fastQueryAll(s);
             for (const n of nodes) {
               const r = n.getBoundingClientRect();
               const t = (n.innerText || n.textContent || '').trim();
@@ -898,7 +1220,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           if (parts.some(p => p.length > 2 && btnLow.includes(p))) return true;
           btn.click();
           setTimeout(() => {
-            const items = deepQueryAll(document, '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [role="menu"] button');
+            const items = fastQueryAll('[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [role="menu"] button');
             for (const it of items) {
               const txt = (it.innerText || '').trim().toLowerCase();
               if (txt && parts.some(p => txt.includes(p))) {
@@ -921,7 +1243,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
           for (const s of sels) {
-            const nodes = deepQueryAll(document, s);
+            const nodes = fastQueryAll(s);
             if (nodes.length > 0) return nodes.length;
           }
           return 0;
@@ -933,7 +1255,8 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         return 0
     }
 
-    private func injectAndSend(_ wv: WKWebView, prompt: String, inputSelectors: [String], sendSelectors: [String]) async throws -> Bool {
+    // Layer 1: Range-scoped safe text insertion + readback verification (NEVER uses global selectAll!)
+    private func insertVerifyAndSend(_ wv: WKWebView, prompt: String, inputSelectors: [String], sendSelectors: [String]) async throws -> String {
         let jsPrompt = Self.jsonLiteral(prompt)
         let jsInputs = Self.jsonLiteral(inputSelectors)
         let jsSends = Self.jsonLiteral(sendSelectors)
@@ -945,9 +1268,15 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const sendSels = \(jsSends);
 
           const el = findBestEditor(inSels);
-          if (!el) return false;
+          if (!el) return 'no_editor';
           el.click();
           el.focus();
+
+          function readVal() {
+            return (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+              ? (el.value || '').trim()
+              : (el.innerText || el.textContent || '').trim();
+          }
 
           if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
             const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -956,22 +1285,46 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
           } else {
-            try {
-              document.execCommand('selectAll', false);
-              document.execCommand('insertText', false, prompt);
-            } catch (_) {
-              el.innerText = prompt;
+            // Strictly scope selection to the editor element itself (never document-wide selectAll!)
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.deleteContents();
+            el.innerHTML = '';
+
+            // Insert lines cleanly as <p> nodes for Quill/ProseMirror/rich-textarea compatibility
+            const lines = prompt.split('\\n');
+            for (const line of lines) {
+              const p = document.createElement('p');
+              p.textContent = line || '\\u200B';
+              el.appendChild(p);
             }
-            if (!(el.innerText || el.textContent || '').trim()) {
-              el.textContent = prompt;
+            if (sel) {
+              const endRange = document.createRange();
+              endRange.selectNodeContents(el);
+              endRange.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(endRange);
             }
             el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
+
+            // Verify readback; if Quill cleared it, fall back to direct textNode + execCommand strictly inside el
+            if (!readVal().includes(prompt.trim().slice(0, Math.min(12, prompt.trim().length)))) {
+              el.textContent = prompt;
+              el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
+            }
+          }
+
+          const verified = readVal();
+          const probe = prompt.trim().slice(0, Math.min(10, prompt.trim().length));
+          if (probe.length > 0 && !verified.includes(probe)) {
+            return 'verify_failed';
           }
 
           function clickSend() {
             for (const s of sendSels) {
-              const btns = deepQueryAll(document, s);
+              const btns = fastQueryAll(s);
               for (const b of btns) {
                 const r = b.getBoundingClientRect();
                 if (r.width > 12 && r.height > 12 && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
@@ -980,7 +1333,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 }
               }
             }
-            const allBtns = deepQueryAll(document, 'button, [role="button"]');
+            const allBtns = fastQueryAll('button, [role="button"]');
             for (const b of allBtns) {
               const r = b.getBoundingClientRect();
               const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '') + ' ' + (b.innerText || '')).toLowerCase();
@@ -996,22 +1349,20 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           setTimeout(() => {
             clickSend();
             setTimeout(() => {
-              const stillHas = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
-                ? Boolean((el.value || '').trim())
-                : Boolean((el.innerText || el.textContent || '').trim());
-              if (stillHas) {
+              if (readVal().length > 0) {
                 el.focus();
                 el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
               }
             }, 450);
           }, 260);
-          return true;
+          return 'ok';
         })();
         """
-        return ((try? await evalJS(wv, script)) as? Bool) ?? false
+        return ((try? await evalJS(wv, script)) as? String) ?? "no_editor"
     }
 
-    private func readLatestResponse(
+    // Layer 3: Smart HTML -> Markdown converter (preserves headings, code fences, lists, tables, and KaTeX formulas!)
+    private func readLatestResponseMarkdown(
         _ wv: WKWebView,
         responseSelectors: [String],
         stopSelectors: [String],
@@ -1026,7 +1377,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           const sSels = \(jsStops);
           let isGen = false;
           for (const s of sSels) {
-            const btns = deepQueryAll(document, s);
+            const btns = fastQueryAll(s);
             for (const b of btns) {
               const r = b.getBoundingClientRect();
               if (r.width > 8 && r.height > 8) { isGen = true; break; }
@@ -1035,16 +1386,64 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           }
           let nodes = [];
           for (const s of rSels) {
-            const found = deepQueryAll(document, s);
+            const found = fastQueryAll(s);
             if (found.length > 0) { nodes = found; break; }
           }
+
+          function nodeToMd(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            const tag = node.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BUTTON' || tag === 'SVG') return '';
+            // KaTeX math recovery!
+            if (node.classList && (node.classList.contains('katex') || node.classList.contains('math-inline') || node.classList.contains('math-block'))) {
+              const ann = node.querySelector('annotation[encoding="application/x-tex"]');
+              if (ann && ann.textContent) {
+                const isBlock = node.classList.contains('katex-display') || node.classList.contains('math-block');
+                return isBlock ? ('\\n$$\\n' + ann.textContent.trim() + '\\n$$\\n') : ('$' + ann.textContent.trim() + '$');
+              }
+            }
+            if (tag === 'PRE') {
+              const codeEl = node.querySelector('code');
+              const cls = (codeEl && codeEl.className) || '';
+              const m = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+              const lang = m ? m[1] : '';
+              const codeText = (codeEl ? codeEl.innerText : node.innerText) || '';
+              return '\\n```' + lang + '\\n' + codeText.replace(/\\n$/, '') + '\\n```\\n';
+            }
+            if (tag === 'CODE') {
+              return '`' + (node.textContent || '') + '`';
+            }
+            if (tag === 'BR') return '\\n';
+            if (tag === 'HR') return '\\n---\\n';
+            const inner = Array.from(node.childNodes).map(nodeToMd).join('');
+            if (tag === 'H1') return '\\n# ' + inner.trim() + '\\n';
+            if (tag === 'H2') return '\\n## ' + inner.trim() + '\\n';
+            if (tag === 'H3') return '\\n### ' + inner.trim() + '\\n';
+            if (tag === 'H4') return '\\n#### ' + inner.trim() + '\\n';
+            if (tag === 'STRONG' || tag === 'B') return inner.trim() ? ('**' + inner.trim() + '**') : '';
+            if (tag === 'EM' || tag === 'I') return inner.trim() ? ('*' + inner.trim() + '*') : '';
+            if (tag === 'LI') return '- ' + inner.trim() + '\\n';
+            if (tag === 'P' || tag === 'DIV') return inner + (inner.endsWith('\\n') ? '' : '\\n');
+            if (tag === 'TABLE') {
+              const rows = Array.from(node.querySelectorAll('tr')).map(tr =>
+                Array.from(tr.querySelectorAll('th,td')).map(td => (td.innerText || '').replace(/\\n+/g, ' ').trim())
+              ).filter(r => r.length > 0);
+              if (rows.length === 0) return '';
+              const hdr = '| ' + rows[0].join(' | ') + ' |';
+              const sep = '| ' + rows[0].map(() => '---').join(' | ') + ' |';
+              const body = rows.slice(1).map(r => '| ' + r.join(' | ') + ' |').join('\\n');
+              return '\\n' + hdr + '\\n' + sep + (body ? '\\n' + body : '') + '\\n';
+            }
+            return inner;
+          }
+
           let text = '';
-          if (nodes.length > \(beforeCount)) {
+          if (nodes.length > \(beforeCount) || (nodes.length > 0 && \(beforeCount) === 0)) {
             const last = nodes[nodes.length - 1];
-            text = (last.innerText || last.textContent || '').trim();
-          } else if (nodes.length > 0 && \(beforeCount) === 0) {
-            const last = nodes[nodes.length - 1];
-            text = (last.innerText || last.textContent || '').trim();
+            const md = nodeToMd(last).replace(/\\n{3,}/g, '\\n\\n').trim();
+            text = md || (last.innerText || last.textContent || '').trim();
           }
           return JSON.stringify({ text, isGen });
         })();
