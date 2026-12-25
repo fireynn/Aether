@@ -90,11 +90,14 @@ struct AetherRootView: View {
 
     var body: some View {
         ZStack {
-            // Full-viewport offscreen host keeping background WKWebViews alive & uncollapsed for Google/DeepSeek/etc.
+            // Full-alpha 390x844 live host placed BEHIND an opaque black shield + TabView
+            // so iOS WebKit NEVER suspends WKWebViews AND zero pixels bleed through!
             AccountWebHostView(engine: accountEngine)
                 .frame(width: 390, height: 844)
-                .opacity(0.01)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            Color.black.ignoresSafeArea()
 
             TabView(selection: $selectedTab) {
                 MobileChatTabView(
@@ -137,6 +140,7 @@ struct AetherRootView: View {
             gateway.start()
             Task {
                 await accountEngine.refreshSignInStatuses()
+                accountEngine.prewarmSignedInAccounts()
                 chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
                 // Only auto-fetch providers that don't have a cached model list in DB yet
                 let missingCache = chatStore.readyProviders(using: gateway.router).filter {
@@ -2173,19 +2177,39 @@ struct MobileSettingsAndGatewayTabView: View {
 
                             if let diag = accountEngine.lastDiagnosticByService[service], !diag.isEmpty {
                                 Text(diag)
-                                    .font(.caption2)
+                                    .font(.system(.caption2, design: .monospaced))
                                     .foregroundColor(diag.hasPrefix("✅") ? .green : .orange)
-                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.vertical, 2)
                     }
 
                     Button {
-                        Task { await accountEngine.refreshSignInStatuses() }
+                        Task {
+                            await accountEngine.refreshSignInStatuses()
+                            accountEngine.prewarmSignedInAccounts()
+                        }
                     } label: {
-                        Label("Обновить статус аккаунтов", systemImage: "arrow.clockwise")
+                        Label("Обновить и прогреть аккаунты", systemImage: "arrow.clockwise")
                             .font(.caption)
+                    }
+
+                    if !accountEngine.diagnosticLog.isEmpty {
+                        Button {
+                            let text = accountEngine.exportDiagnosticLogText()
+                            UIPasteboard.general.string = text
+                            copied = "diag_log"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                if copied == "diag_log" { copied = nil }
+                            }
+                        } label: {
+                            Label(
+                                copied == "diag_log" ? "Лог диагностики скопирован ✓" : "Скопировать лог диагностики (\(accountEngine.diagnosticLog.count))",
+                                systemImage: copied == "diag_log" ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.caption)
+                        }
                     }
                 }
 

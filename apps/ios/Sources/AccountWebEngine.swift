@@ -9,6 +9,17 @@ struct AccountAttachmentPayload {
     let base64: String
 }
 
+struct AccountDiagnosticEntry: Identifiable {
+    let id = UUID()
+    let time: String
+    let service: MobileAccountService
+    let ok: Bool
+    let layer: String
+    let ttftMs: Int?
+    let summary: String
+    let steps: [String]
+}
+
 enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     case gemini
     case chatgpt
@@ -17,7 +28,6 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     case perplexity
 
     var id: String { rawValue }
-
     var providerKey: String { "account:\(rawValue)" }
 
     var displayName: String {
@@ -133,24 +143,39 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .gemini:
             return [
-                "rich-textarea .ql-editor",
-                "rich-textarea [contenteditable]",
-                "div.ql-editor",
-                "[role='textbox']",
-                "[aria-label*='Спросить']",
-                "[aria-label*='Ask']",
-                "[aria-label*='Введите']",
-                "[contenteditable]",
+                "rich-textarea .ql-editor[contenteditable='true']",
+                "rich-textarea div[contenteditable='true']",
+                "div.ql-editor[contenteditable='true']",
+                "div[role='textbox'][contenteditable='true']",
+                "[aria-label*='Спросить'][contenteditable='true']",
+                "[aria-label*='Ask'][contenteditable='true']",
+                "[aria-label*='Введите'][contenteditable='true']",
+                "[contenteditable='true']",
                 "textarea"
             ]
         case .chatgpt:
-            return ["#prompt-textarea", "div.ProseMirror", "[contenteditable]", "textarea"]
+            return [
+                "#prompt-textarea",
+                "div.ProseMirror[contenteditable='true']",
+                "[contenteditable='true']",
+                "textarea"
+            ]
         case .claude:
-            return ["div.ProseMirror", "[contenteditable]", "textarea"]
+            return [
+                "div.ProseMirror[contenteditable='true']",
+                "[data-testid='chat-input']",
+                "[contenteditable='true']",
+                "textarea"
+            ]
         case .deepseek:
-            return ["textarea#chat-input", "textarea[placeholder]", "textarea", "[contenteditable]"]
+            return [
+                "textarea#chat-input",
+                "textarea[placeholder]",
+                "textarea",
+                "[contenteditable='true']"
+            ]
         case .perplexity:
-            return ["textarea", "[contenteditable]"]
+            return ["textarea", "[contenteditable='true']"]
         }
     }
 
@@ -161,16 +186,30 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
                 "button.send-button",
                 "button[aria-label*='Отправить']",
                 "button[aria-label*='Send']",
-                "button[mattooltip*='Send']",
                 "button[mattooltip*='Отправить']",
-                ".send-button-container button"
+                "button[mattooltip*='Send']",
+                ".send-button-container button",
+                "button[data-test-id='send-button']"
             ]
         case .chatgpt:
-            return ["button[data-testid='send-button']", "button[aria-label*='Send']", "button[aria-label*='Отправить']"]
+            return [
+                "button[data-testid='send-button']",
+                "button[aria-label*='Send']",
+                "button[aria-label*='Отправить']",
+                "form button[type='submit']"
+            ]
         case .claude:
-            return ["button[aria-label*='Send']", "button[aria-label*='Отправить']", "button[type='submit']"]
+            return [
+                "button[aria-label*='Send']",
+                "button[aria-label*='Отправить']",
+                "button[type='submit']"
+            ]
         case .deepseek:
-            return ["div[role='button'][aria-disabled='false']", "button[type='submit']"]
+            return [
+                "div[role='button'][aria-disabled='false']",
+                "button[type='submit']",
+                "button[aria-label*='Send']"
+            ]
         case .perplexity:
             return ["button[aria-label*='Submit']", "button[type='submit']"]
         }
@@ -184,13 +223,22 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
                 "message-content .markdown",
                 "response-container .markdown",
                 ".response-container-content .markdown",
+                "model-response message-content",
                 "model-response",
                 "message-content"
             ]
         case .chatgpt:
-            return ["[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"]
+            return [
+                "[data-message-author-role='assistant'] .markdown",
+                "[data-message-author-role='assistant']"
+            ]
         case .claude:
-            return [".font-claude-message", "[data-testid='chat-message-content']"]
+            return [
+                ".font-claude-message",
+                ".font-claude-response",
+                "[data-testid='chat-message-content']",
+                "[data-is-streaming]"
+            ]
         case .deepseek:
             return [".ds-markdown", ".markdown-body"]
         case .perplexity:
@@ -201,13 +249,19 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
     var stopSelectors: [String] {
         switch self {
         case .gemini:
-            return ["button[aria-label*='Stop']", "button[aria-label*='Остановить']", "button.stop-button", ".stop-icon"]
+            return [
+                "button[aria-label*='Stop']",
+                "button[aria-label*='Остановить']",
+                "button.stop-button",
+                ".stop-icon",
+                "[data-test-id='stop-button']"
+            ]
         case .chatgpt:
             return ["button[data-testid='stop-button']", "button[aria-label*='Stop']"]
         case .claude:
-            return ["button[aria-label*='Stop']"]
+            return ["button[aria-label*='Stop']", "button[aria-label*='Остановить']"]
         case .deepseek:
-            return ["button[aria-label*='Stop']"]
+            return ["button[aria-label*='Stop']", ".ds-stop-button"]
         case .perplexity:
             return ["button[aria-label*='Stop']"]
         }
@@ -264,22 +318,29 @@ enum MobileAccountService: String, CaseIterable, Identifiable, Codable {
 
 enum AccountEngineError: LocalizedError {
     case notSignedIn(MobileAccountService)
+    case captchaRequired(MobileAccountService)
     case inputNotFound(MobileAccountService, String)
-    case insertVerifyFailed(MobileAccountService)
-    case emptyResponse(MobileAccountService)
+    case insertVerifyFailed(MobileAccountService, String)
+    case sendFailed(MobileAccountService, String)
+    case emptyResponse(MobileAccountService, String)
     case busy
 
     var errorDescription: String? {
         switch self {
         case .notSignedIn(let s):
-            return "Нужно войти в аккаунт \(s.displayName) в Настройках → Аккаунты."
+            return "Нужен вход в \(s.displayName): откройте Настройки → Аккаунты → \(s.shortName) и войдите."
+        case .captchaRequired(let s):
+            return "На странице \(s.shortName) появилась проверка безопасности (CAPTCHA). Откройте Настройки → Аккаунты → \(s.shortName) → «Открыть» и пройдите её вручную."
         case .inputNotFound(let s, let detail):
             let extra = detail.isEmpty ? "" : " (\(detail))"
-            return "Не найдено поле ввода на странице \(s.shortName)\(extra). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте, что чат открыт."
-        case .insertVerifyFailed(let s):
-            return "Не удалось корректно вставить текст в поле \(s.shortName). Откройте Настройки → Аккаунты → \(s.shortName) и проверьте страницу."
-        case .emptyResponse(let s):
-            return "\(s.shortName) не вернул ответ. Проверьте авторизацию или VPN."
+            return "Не найдено поле ввода \(s.shortName)\(extra). Откройте Настройки → Аккаунты → \(s.shortName) → «Открыть» и убедитесь, что чат загружен."
+        case .insertVerifyFailed(let s, let detail):
+            return "Не удалось вставить текст в поле \(s.shortName) (\(detail)). Откройте Настройки → Аккаунты → \(s.shortName) → «Открыть»."
+        case .sendFailed(let s, let detail):
+            return "Текст вставлен, но кнопка отправки \(s.shortName) не сработала (\(detail))."
+        case .emptyResponse(let s, let detail):
+            let extra = detail.isEmpty ? "" : " (\(detail))"
+            return "\(s.shortName) не вернул ответ за 45 сек\(extra). Проверьте VPN или нажмите «Открыть» в Настройках → Аккаунты."
         case .busy:
             return "Аккаунт уже обрабатывает другой запрос. Подождите пару секунд."
         }
@@ -305,18 +366,29 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     @Published var isBusy: Bool = false
     @Published var isDiscoveringModels: Bool = false
     @Published var lastDiagnosticByService: [MobileAccountService: String] = [:]
+    @Published var diagnosticLog: [AccountDiagnosticEntry] = []
 
     fileprivate weak var hostContainerView: UIView?
+    fileprivate var interactiveLoginService: MobileAccountService?
     private var sharedWebViews: [MobileAccountService: WKWebView] = [:]
     private var remoteThreadURLs: [String: String] = [:]
 
-    // Active network stream state pushed from WKUserScript (0ms latency original Markdown + Reasoning!)
+    // Active Layer 2 (Network SSE/XHR) + Layer 3 (MutationObserver) stream state
     private var activeStreamService: MobileAccountService?
+    private var activeStreamNetStarted: Bool = false
     private var activeStreamText: String = ""
     private var activeStreamReasoning: String = ""
     private var activeStreamDone: Bool = false
+    private var activeStreamSource: String = ""
+    private var activeStreamFirstTokenAt: Date?
     private var activeStreamCallback: ((String) -> Void)?
     private var activeReasoningCallback: ((String) -> Void)?
+
+    private static let clockFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     override init() {
         super.init()
@@ -340,6 +412,35 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             return live
         }
         return service.defaultModels
+    }
+
+    func prewarmSignedInAccounts() {
+        Task {
+            await refreshSignInStatuses()
+            for svc in signedInList {
+                guard interactiveLoginService != svc else { continue }
+                let wv = sharedWebView(for: svc, forInteractiveLogin: false)
+                let cur = wv.url?.absoluteString ?? ""
+                if cur.isEmpty || cur == "about:blank" {
+                    wv.load(URLRequest(url: svc.chatURL))
+                }
+            }
+        }
+    }
+
+    func reloadPage(for service: MobileAccountService) {
+        let wv = sharedWebView(for: service, forInteractiveLogin: false)
+        wv.load(URLRequest(url: service.chatURL))
+    }
+
+    func exportDiagnosticLogText() -> String {
+        guard !diagnosticLog.isEmpty else { return "Лог диагностики аккаунтов пуст." }
+        return diagnosticLog.prefix(20).map { entry in
+            let status = entry.ok ? "OK" : "FAIL"
+            let ttft = entry.ttftMs.map { " TTFT=\($0)ms" } ?? ""
+            let stepsText = entry.steps.joined(separator: " | ")
+            return "[\(entry.time)] \(entry.service.shortName) [\(status)] layer=\(entry.layer)\(ttft): \(entry.summary)\n  \(stepsText)"
+        }.joined(separator: "\n\n")
     }
 
     func refreshSignInStatuses() async {
@@ -373,6 +474,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         saveCachedThreadURLs()
         discoveredModels.removeValue(forKey: service)
         saveCachedAccountModels()
+        lastDiagnosticByService.removeValue(forKey: service)
 
         let store = WKWebsiteDataStore.default()
         let cookies = await fetchAllCookies()
@@ -424,6 +526,10 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     func sharedWebView(for service: MobileAccountService, forInteractiveLogin: Bool) -> WKWebView {
+        if forInteractiveLogin {
+            interactiveLoginService = service
+        }
+
         if let existing = sharedWebViews[service] {
             if forInteractiveLogin {
                 existing.alpha = 1.0
@@ -432,7 +538,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 if cur.isEmpty || cur == "about:blank" {
                     existing.load(URLRequest(url: isSignedIn(service) ? service.chatURL : service.loginURL))
                 }
-            } else {
+            } else if interactiveLoginService != service {
                 attachToHostIfNeeded(existing)
             }
             return existing
@@ -442,11 +548,11 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
 
-        // Inject Network Stream Interceptor BEFORE page scripts load (0ms clean Markdown + Reasoning!)
+        // Inject unified Aether v4 Bridge (Layer 2 fetch + XHR stream interceptor for Gemini, ChatGPT, DeepSeek, Claude!)
         let ucc = WKUserContentController()
         ucc.add(WeakScriptMessageHandler(target: self), name: "aetherStream")
         let interceptorScript = WKUserScript(
-            source: Self.buildNetworkInterceptorJS(service: service),
+            source: Self.buildAetherBridgeJS(service: service),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
@@ -456,7 +562,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
         wv.customUserAgent = Self.safariMobileUA
         wv.allowsBackForwardNavigationGestures = true
-        wv.isOpaque = false
+        wv.isOpaque = true
         wv.backgroundColor = .black
         wv.navigationDelegate = self
         wv.uiDelegate = self
@@ -474,13 +580,16 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     func reclaimWebView(for service: MobileAccountService) {
+        if interactiveLoginService == service {
+            interactiveLoginService = nil
+        }
         guard let wv = sharedWebViews[service] else { return }
         wv.navigationDelegate = self
         wv.uiDelegate = self
         attachToHostIfNeeded(wv)
     }
 
-    // Receive live original Markdown & Reasoning tokens directly from fetch/SSE stream!
+    // Receive live Layer 2 (Network fetch/XHR) & Layer 3 (MutationObserver) events from aether-bridge.js!
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "aetherStream",
               let body = message.body as? [String: Any],
@@ -492,13 +601,19 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
 
         switch kind {
+        case "net_start":
+            activeStreamNetStarted = true
         case "delta":
             if let text = body["text"] as? String, !text.isEmpty {
+                if activeStreamFirstTokenAt == nil { activeStreamFirstTokenAt = Date() }
+                if activeStreamSource.isEmpty { activeStreamSource = "Слой 2 (SSE)" }
                 activeStreamText += text
                 activeStreamCallback?(text)
             }
         case "full":
             if let full = body["text"] as? String, !full.isEmpty {
+                if activeStreamFirstTokenAt == nil { activeStreamFirstTokenAt = Date() }
+                if activeStreamSource.isEmpty { activeStreamSource = "Слой 2 (Stream)" }
                 if full.hasPrefix(activeStreamText) {
                     let delta = String(full.dropFirst(activeStreamText.count))
                     activeStreamText = full
@@ -625,7 +740,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
-    // 1-tap diagnostic test from Settings -> Accounts
+    // Step-by-step diagnostic test from Settings -> Accounts (per plan section 5!)
     func testAccount(_ service: MobileAccountService) async -> String {
         do {
             let reply = try await runChatTurn(
@@ -639,10 +754,21 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 onToken: { _ in }
             )
             let short = String(reply.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            if let last = diagnosticLog.first(where: { $0.service == service }) {
+                let ttftText = last.ttftMs.map { " · \($0) мс" } ?? ""
+                let msg = "✅ \(last.layer)\(ttftText) · ответ: «\(short)»\n\(last.steps.joined(separator: " → "))"
+                lastDiagnosticByService[service] = msg
+                return msg
+            }
             let msg = "✅ Работает · ответ: «\(short)»"
             lastDiagnosticByService[service] = msg
             return msg
         } catch {
+            if let last = diagnosticLog.first(where: { $0.service == service }) {
+                let msg = "❌ \(error.localizedDescription)\n\(last.steps.joined(separator: " → "))"
+                lastDiagnosticByService[service] = msg
+                return msg
+            }
             let msg = "❌ \(error.localizedDescription)"
             lastDiagnosticByService[service] = msg
             return msg
@@ -659,8 +785,56 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         onReasoning: ((String) -> Void)? = nil,
         onToken: @escaping (String) -> Void
     ) async throws -> String {
+        try await executeChatTurn(
+            service: service,
+            model: model,
+            conversationId: conversationId,
+            prompt: prompt,
+            attachments: attachments,
+            allowRefusalRetry: true,
+            onMeta: onMeta,
+            onReasoning: onReasoning,
+            onToken: onToken
+        )
+    }
+
+    private func executeChatTurn(
+        service: MobileAccountService,
+        model: String,
+        conversationId: String,
+        prompt: String,
+        attachments: [AccountAttachmentPayload],
+        allowRefusalRetry: Bool,
+        onMeta: @escaping (String, String) -> Void,
+        onReasoning: ((String) -> Void)?,
+        onToken: @escaping (String) -> Void
+    ) async throws -> String {
         guard !isBusy else { throw AccountEngineError.busy }
         isBusy = true
+        let turnStart = Date()
+        var steps: [String] = []
+        var capturedLayer = "—"
+        var capturedTtft: Int? = nil
+
+        func recordDiag(ok: Bool, summary: String) {
+            let entry = AccountDiagnosticEntry(
+                time: Self.clockFmt.string(from: Date()),
+                service: service,
+                ok: ok,
+                layer: capturedLayer,
+                ttftMs: capturedTtft,
+                summary: summary,
+                steps: steps
+            )
+            diagnosticLog.insert(entry, at: 0)
+            if diagnosticLog.count > 25 {
+                diagnosticLog.removeLast(diagnosticLog.count - 25)
+            }
+            let prefix = ok ? "✅" : "❌"
+            let ttftStr = capturedTtft.map { " · \($0) мс" } ?? ""
+            lastDiagnosticByService[service] = "\(prefix) \(summary)\(ttftStr)\n\(steps.joined(separator: " → "))"
+        }
+
         defer {
             isBusy = false
             activeStreamService = nil
@@ -668,76 +842,107 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             activeReasoningCallback = nil
         }
 
+        // Step 1: Verify cookies / sign-in
         if !isSignedIn(service) {
             await refreshSignInStatuses()
         }
         guard isSignedIn(service) else {
+            steps.append("1. Вход ❌")
+            recordDiag(ok: false, summary: "Нет авторизации")
             throw AccountEngineError.notSignedIn(service)
         }
+        steps.append("1. Вход ✅")
 
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let isAuto = cleanModel.isEmpty || cleanModel.lowercased().hasPrefix("auto") || cleanModel.lowercased().hasPrefix("авто")
         let displayModel = isAuto ? "Авто" : cleanModel
         onMeta(service.shortName, displayModel)
 
+        // Step 2: Load / reuse 1-to-1 thread URL
         let wv = sharedWebView(for: service, forInteractiveLogin: false)
+        attachToHostIfNeeded(wv)
         let threadKey = "\(conversationId)::\(service.rawValue)"
         let savedThreadURL = remoteThreadURLs[threadKey]
         let curURL = wv.url?.absoluteString ?? ""
 
-        // 1-to-1 Persistent Thread URL Mapping (ZERO duplicate chat spam!)
         if let saved = savedThreadURL, let target = URL(string: saved) {
             if Self.normalizeURL(curURL) != Self.normalizeURL(saved) {
                 wv.load(URLRequest(url: target))
-                try await waitUntilLoaded(wv, maxSeconds: 14)
+                try await waitUntilLoaded(wv, maxSeconds: 15)
             }
         } else {
             let onOldThread = service.isConcreteThreadURL(curURL)
             let onAuth = service.authHostPatterns.contains(where: { curURL.lowercased().contains($0) })
             if curURL.isEmpty || curURL == "about:blank" || onOldThread || onAuth {
                 wv.load(URLRequest(url: service.chatURL))
-                try await waitUntilLoaded(wv, maxSeconds: 14)
+                try await waitUntilLoaded(wv, maxSeconds: 15)
             }
         }
 
         let loadedURL = (wv.url?.absoluteString ?? "").lowercased()
         if service.authHostPatterns.contains(where: { loadedURL.contains($0) }) {
             await refreshSignInStatuses()
+            steps.append("2. Страница ❌ (редирект на вход)")
+            recordDiag(ok: false, summary: "Редирект на вход")
             throw AccountEngineError.notSignedIn(service)
         }
 
-        // Wait up to 10s for real editor
-        let ready = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 10)
-        if !ready {
-            let diag = (try? await evalJS(wv, "location.pathname + ' · ' + document.title")) as? String ?? ""
-            throw AccountEngineError.inputNotFound(service, diag)
+        // Check for CAPTCHA / Cloudflare challenge immediately (never hang!)
+        if let challenge = try? await detectCaptchaOrBlock(wv), !challenge.isEmpty {
+            steps.append("2. Страница ❌ (CAPTCHA)")
+            recordDiag(ok: false, summary: "CAPTCHA: \(challenge)")
+            throw AccountEngineError.captchaRequired(service)
         }
+        steps.append("2. Страница ✅")
 
-        // For Gemini: ensure "Чат" (Chat) mode is selected, NOT "Задача" (Task) which refuses normal prompts!
+        // Step 3: Wait for real interactive editor (up to 12s)
+        let editorInfo = try await waitForInputReady(wv, selectors: service.inputSelectors, maxSeconds: 12)
+        if !editorInfo.found {
+            steps.append("3. Поле ❌ (\(editorInfo.diag))")
+            recordDiag(ok: false, summary: "Поле ввода не найдено")
+            throw AccountEngineError.inputNotFound(service, editorInfo.diag)
+        }
+        steps.append("3. Поле ✅ (\(editorInfo.tag))")
+
+        // For Gemini: enforce "Чат" mode (NOT "Задача" which causes false refusals!)
         if service == .gemini {
             _ = try? await ensureGeminiChatMode(wv)
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
 
         // Optional subscription model switch
         if !isAuto && !service.modelButtonSelectors.isEmpty {
             _ = try? await switchWebModel(wv, service: service, targetModel: cleanModel)
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
         }
 
-        // Upload photos / PDFs / documents via DataTransfer + File BEFORE typing & sending!
+        // Upload photos / PDFs / documents via DataTransfer BEFORE typing & sending
         if !attachments.isEmpty {
-            _ = try? await attachFilesToPage(wv, attachments: attachments, inputSelectors: service.inputSelectors)
-            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            let attached = (try? await attachFilesToPage(wv, attachments: attachments, inputSelectors: service.inputSelectors)) ?? false
+            steps.append(attached ? "Файлы ✅ (\(attachments.count))" : "Файлы ⚠️")
+            // Wait up to 4.5s for preview thumbnail / upload completion
+            try? await waitForAttachmentReady(wv, maxSeconds: 4.5)
         }
 
-        let beforeCount = (try? await countResponses(wv, selectors: service.responseSelectors)) ?? 0
+        // Snapshot BEFORE sending (both count AND last text so old turns are NEVER mistaken for new!)
+        let beforeSnap = (try? await readLatestResponseMarkdown(
+            wv,
+            responseSelectors: service.responseSelectors,
+            stopSelectors: service.stopSelectors,
+            beforeCount: 0,
+            beforeLastText: ""
+        )) ?? (text: "", count: 0, isGenerating: false)
+        let beforeCount = beforeSnap.count
+        let beforeLastText = beforeSnap.text
 
-        // Arm network stream listener right before sending!
+        // Arm Layer 2 (Network fetch + XHR) stream interceptor right before inserting & sending
         activeStreamService = service
+        activeStreamNetStarted = false
         activeStreamText = ""
         activeStreamReasoning = ""
         activeStreamDone = false
+        activeStreamSource = ""
+        activeStreamFirstTokenAt = nil
         activeStreamCallback = onToken
         activeReasoningCallback = onReasoning
 
@@ -745,30 +950,56 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             ? "Посмотри на прикреплённый файл и помоги."
             : prompt
 
-        // Safe Range-scoped insertion + readback verification (NEVER sends empty/corrupted text!)
-        let insertResult = try await insertVerifyAndSend(
-            wv,
-            prompt: effectivePrompt,
-            inputSelectors: service.inputSelectors,
-            sendSelectors: service.sendSelectors
-        )
-        if insertResult == "no_editor" {
-            let diag = (try? await evalJS(wv, "location.pathname")) as? String ?? ""
-            throw AccountEngineError.inputNotFound(service, diag)
+        // Step 4: Native Range-scoped insertText + Readback verification (up to 2 attempts!)
+        var insertedOK = false
+        var insertDetail = ""
+        for attempt in 1...2 {
+            let res = try await insertTextAndVerify(
+                wv,
+                prompt: effectivePrompt,
+                inputSelectors: service.inputSelectors
+            )
+            if res.ok {
+                insertedOK = true
+                insertDetail = res.detail
+                break
+            }
+            insertDetail = "попытка \(attempt): \(res.detail)"
+            try? await Task.sleep(nanoseconds: 350_000_000)
         }
-        if insertResult == "verify_failed" {
-            throw AccountEngineError.insertVerifyFailed(service)
+        guard insertedOK else {
+            steps.append("4. Вставка ❌ (\(insertDetail))")
+            recordDiag(ok: false, summary: "Ошибка вставки текста")
+            throw AccountEngineError.insertVerifyFailed(service, insertDetail)
         }
+        steps.append("4. Вставка ✅")
 
+        // Step 5: Awaited Send button click + Enter fallback + verification that submission actually triggered!
+        let sendRes = try await clickSendAndVerify(
+            wv,
+            inputSelectors: service.inputSelectors,
+            sendSelectors: service.sendSelectors,
+            stopSelectors: service.stopSelectors,
+            beforeCount: beforeCount,
+            responseSelectors: service.responseSelectors
+        )
+        if !sendRes.sent && !activeStreamNetStarted {
+            steps.append("5. Отправка ❌ (\(sendRes.detail))")
+            recordDiag(ok: false, summary: "Отправка не сработала")
+            throw AccountEngineError.sendFailed(service, sendRes.detail)
+        }
+        steps.append("5. Отправка ✅ (\(sendRes.detail))")
+
+        // Step 6: Stream response via Layer 2 (fetch/XHR SSE) with automatic Layer 3 (HTML -> Markdown DOM) safety net!
         var lastDomText = ""
         var stableTicks = 0
         var emptyTicks = 0
         var threadSaved = savedThreadURL != nil
-        let maxTicks = 300
+        let maxTicks = 220 // ~60s max
 
         for _ in 0..<maxTicks {
             try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: 280_000_000)
+            try await Task.sleep(nanoseconds: 260_000_000)
 
             if !threadSaved, let liveURL = wv.url?.absoluteString, service.isConcreteThreadURL(liveURL) {
                 remoteThreadURLs[threadKey] = liveURL
@@ -776,9 +1007,15 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 threadSaved = true
             }
 
-            // Layer 2 (Network Stream Interceptor) took over cleanly!
+            // Layer 2 (Network Stream Interceptor) active!
             if !activeStreamText.isEmpty {
                 emptyTicks = 0
+                if capturedLayer == "—" {
+                    capturedLayer = activeStreamSource.isEmpty ? "Слой 2 (SSE)" : activeStreamSource
+                }
+                if capturedTtft == nil, let t = activeStreamFirstTokenAt {
+                    capturedTtft = Int(t.timeIntervalSince(turnStart) * 1000)
+                }
                 if activeStreamDone {
                     stableTicks += 1
                     if stableTicks >= 2 { break }
@@ -788,23 +1025,32 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 continue
             }
 
-            // Layer 3 (Smart HTML -> Markdown DOM fallback when site doesn't match SSE pattern)
+            // Layer 3 (Smart HTML -> Markdown DOM fallback)
             let snap = try await readLatestResponseMarkdown(
                 wv,
                 responseSelectors: service.responseSelectors,
                 stopSelectors: service.stopSelectors,
-                beforeCount: beforeCount
+                beforeCount: beforeCount,
+                beforeLastText: beforeLastText
             )
 
             if snap.text.isEmpty {
                 emptyTicks += 1
-                if emptyTicks > 75 && !snap.isGenerating {
+                // After ~45 seconds with no text and not generating, bail cleanly with diagnostic info
+                if emptyTicks >= 165 && !snap.isGenerating {
                     break
                 }
                 continue
             }
 
             emptyTicks = 0
+            if capturedLayer == "—" {
+                capturedLayer = "Слой 3 (DOM MD)"
+            }
+            if capturedTtft == nil {
+                capturedTtft = Int(Date().timeIntervalSince(turnStart) * 1000)
+            }
+
             if snap.text != lastDomText {
                 if snap.text.hasPrefix(lastDomText) {
                     let delta = String(snap.text.dropFirst(lastDomText.count))
@@ -820,10 +1066,10 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
                 stableTicks = 0
             } else {
                 stableTicks += 1
-                if !snap.isGenerating && stableTicks >= 6 {
+                if !snap.isGenerating && stableTicks >= 5 {
                     break
                 }
-                if snap.isGenerating && stableTicks >= 35 {
+                if snap.isGenerating && stableTicks >= 38 {
                     break
                 }
             }
@@ -835,10 +1081,55 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
 
         let finalAnswer = !activeStreamText.isEmpty ? activeStreamText : lastDomText
-        if finalAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw AccountEngineError.emptyResponse(service)
+        let trimmedAnswer = finalAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmedAnswer.isEmpty {
+            let pageDiag = (try? await evalJS(wv, "location.pathname + ' | ' + document.title")) as? String ?? ""
+            steps.append("6. Поток ❌ (net=\(activeStreamNetStarted))")
+            recordDiag(ok: false, summary: "Пустой ответ (\(pageDiag))")
+            throw AccountEngineError.emptyResponse(service, pageDiag)
         }
+
+        // Plan Section 3: Auto-retry ONCE on Gemini false refusal ("я просто языковая модель") in a clean new chat!
+        if service == .gemini && allowRefusalRetry && Self.looksLikeFalseRefusal(answer: trimmedAnswer, prompt: effectivePrompt) {
+            steps.append("6. Ложный отказ → авто-повтор в новом чате")
+            remoteThreadURLs.removeValue(forKey: threadKey)
+            saveCachedThreadURLs()
+            isBusy = false
+            onToken("\n\n---\n\n")
+            wv.load(URLRequest(url: service.chatURL))
+            try? await waitUntilLoaded(wv, maxSeconds: 12)
+            return try await executeChatTurn(
+                service: service,
+                model: model,
+                conversationId: conversationId,
+                prompt: prompt,
+                attachments: attachments,
+                allowRefusalRetry: false,
+                onMeta: onMeta,
+                onReasoning: onReasoning,
+                onToken: onToken
+            )
+        }
+
+        steps.append("6. Поток ✅ (\(capturedLayer))")
+        steps.append("7. Ответ ✅ (\(trimmedAnswer.count) симв.)")
+        recordDiag(ok: true, summary: "\(capturedLayer) · OK")
         return finalAnswer
+    }
+
+    private static func looksLikeFalseRefusal(answer: String, prompt: String) -> Bool {
+        guard answer.count < 180, prompt.count < 240 else { return false }
+        let low = answer.lowercased()
+        let patterns = [
+            "просто языковая модель",
+            "я не могу помочь вам с этим",
+            "не могу помочь с этим",
+            "i'm just a language model",
+            "i cannot help with that",
+            "i can't help with that"
+        ]
+        return patterns.contains(where: { low.contains($0) })
     }
 
     // MARK: - Persistence
@@ -903,7 +1194,9 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
     fileprivate func attachToHostIfNeeded(_ webView: WKWebView) {
         guard let host = hostContainerView else { return }
-        webView.alpha = 0.01
+        // CRITICAL iOS WebKit fix: ALWAYS keep alpha = 1.0 (never 0.01 * 0.01!),
+        // placed behind the opaque TabView so WebKit never suspends JS, focus(), or execCommand!
+        webView.alpha = 1.0
         webView.isUserInteractionEnabled = false
         webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         if webView.superview !== host {
@@ -912,8 +1205,8 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     fileprivate func reattachAllRunners() {
-        for wv in sharedWebViews.values {
-            if wv.alpha < 0.5 {
+        for (svc, wv) in sharedWebViews {
+            if interactiveLoginService != svc {
                 attachToHostIfNeeded(wv)
             }
         }
@@ -929,103 +1222,239 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
     private func waitUntilLoaded(_ wv: WKWebView, maxSeconds: Double) async throws {
         let steps = Int(maxSeconds / 0.25)
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(nanoseconds: 450_000_000)
         for _ in 0..<steps {
             try Task.checkCancellation()
             if !wv.isLoading {
-                try await Task.sleep(nanoseconds: 800_000_000)
+                try await Task.sleep(nanoseconds: 700_000_000)
                 return
             }
             try await Task.sleep(nanoseconds: 250_000_000)
         }
     }
 
-    // Layer 2: Non-invasive fetch() response.clone().body SSE interceptor for ChatGPT, DeepSeek, Claude
-    private static func buildNetworkInterceptorJS(service: MobileAccountService) -> String {
+    // Layer 2: Unified Aether v4 Network Stream Interceptor (hooks BOTH fetch() AND XMLHttpRequest for Gemini, ChatGPT, DeepSeek, Claude!)
+    private static func buildAetherBridgeJS(service: MobileAccountService) -> String {
         let svc = service.rawValue
         return """
         (() => {
-          if (window.__aetherFetchHooked) return;
-          window.__aetherFetchHooked = true;
+          if (window.__aetherV4Hooked) return;
+          window.__aetherV4Hooked = true;
           const SVC = '\(svc)';
           const post = (payload) => {
             try { window.webkit?.messageHandlers?.aetherStream?.postMessage(Object.assign({ service: SVC }, payload)); } catch (_) {}
           };
-          const origFetch = window.fetch;
-          if (typeof origFetch !== 'function') return;
 
-          window.fetch = async function(...args) {
-            const resp = await origFetch.apply(this, args);
-            try {
+          function matchesEndpoint(url, method) {
+            if (!url || method !== 'POST') return null;
+            if (SVC === 'gemini' && /StreamGenerate|BardFrontendService/i.test(url)) return 'gemini';
+            if (SVC === 'chatgpt' && /backend-api\\/(?:f\\/)?conversation/i.test(url)) return 'chatgpt';
+            if (SVC === 'deepseek' && /chat\\/completion/i.test(url)) return 'deepseek';
+            if (SVC === 'claude' && /\\/completion/i.test(url)) return 'claude';
+            return null;
+          }
+
+          // Parse Google Gemini StreamGenerate wrb.fr frames cleanly
+          function parseGeminiChunk(rawText, state) {
+            const lines = rawText.split(/\\r?\\n/);
+            for (const line of lines) {
+              const t = line.trim();
+              if (!t || t.startsWith(')]') || /^\\d+$/.test(t)) continue;
+              let outer;
+              try { outer = JSON.parse(t); } catch (_) { continue; }
+              if (!Array.isArray(outer)) continue;
+              for (const frame of outer) {
+                if (!Array.isArray(frame) || frame[0] !== 'wrb.fr' || typeof frame[2] !== 'string') continue;
+                let inner;
+                try { inner = JSON.parse(frame[2]); } catch (_) { continue; }
+                if (!Array.isArray(inner)) continue;
+                // Candidates array lives at inner[4] in Bard/Gemini StreamGenerate payloads
+                const cands = inner[4];
+                if (Array.isArray(cands) && cands.length > 0 && Array.isArray(cands[0])) {
+                  const cand = cands[0];
+                  // Text parts at cand[1] (array of strings)
+                  if (Array.isArray(cand[1]) && typeof cand[1][0] === 'string') {
+                    const fullText = cand[1][0];
+                    if (fullText && fullText.length > state.bestLen) {
+                      state.bestLen = fullText.length;
+                      state.gotAny = true;
+                      post({ kind: 'full', text: fullText });
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Parse ChatGPT (both legacy message.content.parts AND 2025/2026 delta_encoding patch frames!)
+          function parseChatGPTLine(obj, state) {
+            // Classic format
+            const parts = obj?.message?.content?.parts;
+            const role = obj?.message?.author?.role;
+            if (role === 'assistant' && Array.isArray(parts)) {
+              const joined = parts.filter(p => typeof p === 'string').join('');
+              if (joined) { state.gotAny = true; post({ kind: 'full', text: joined }); return; }
+            }
+            // New delta_encoding v1: { v: "chunk" } or { o: "append", p: "/message/content/parts/0", v: "chunk" }
+            if (typeof obj?.v === 'string' && obj.v.length > 0) {
+              const p = obj.p || '';
+              if (!p || p.includes('/content/parts/0') || p === '') {
+                if (!obj.o || obj.o === 'append' || obj.o === 'add') {
+                  state.gotAny = true;
+                  post({ kind: 'delta', text: obj.v });
+                  return;
+                }
+              }
+            }
+            // Batch patch array: { o: "patch", v: [ { p: "/message/content/parts/0", o: "append", v: "text" }, ... ] }
+            if (Array.isArray(obj?.v)) {
+              for (const item of obj.v) {
+                if (item && typeof item.v === 'string' && item.v.length > 0) {
+                  const p = item.p || '';
+                  if (!p || p.includes('/content/parts/0')) {
+                    if (!item.o || item.o === 'append' || item.o === 'add') {
+                      state.gotAny = true;
+                      post({ kind: 'delta', text: item.v });
+                    }
+                  }
+                }
+              }
+            }
+            // Nested message inside v: { v: { message: { author: { role: "assistant" }, content: { parts: [...] } } } }
+            const nestedParts = obj?.v?.message?.content?.parts;
+            if (obj?.v?.message?.author?.role === 'assistant' && Array.isArray(nestedParts)) {
+              const joined = nestedParts.filter(p => typeof p === 'string').join('');
+              if (joined) { state.gotAny = true; post({ kind: 'full', text: joined }); }
+            }
+          }
+
+          function parseDeepSeekLine(obj, state) {
+            const delta = obj?.choices?.[0]?.delta;
+            if (delta?.reasoning_content) { state.gotAny = true; post({ kind: 'reasoning', text: delta.reasoning_content }); }
+            if (delta?.content) { state.gotAny = true; post({ kind: 'delta', text: delta.content }); return; }
+            if (typeof obj?.v === 'string' && obj.v.length > 0) {
+              const p = obj.p || '';
+              if (p.includes('thinking')) { state.gotAny = true; post({ kind: 'reasoning', text: obj.v }); }
+              else if (!p || p.includes('content')) { state.gotAny = true; post({ kind: 'delta', text: obj.v }); }
+            }
+            if (Array.isArray(obj?.v)) {
+              for (const item of obj.v) {
+                if (item && typeof item.v === 'string' && item.v.length > 0) {
+                  const p = item.p || '';
+                  if (p.includes('thinking')) { state.gotAny = true; post({ kind: 'reasoning', text: item.v }); }
+                  else if (p.includes('content')) { state.gotAny = true; post({ kind: 'delta', text: item.v }); }
+                }
+              }
+            }
+          }
+
+          function parseClaudeLine(obj, state) {
+            if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'text_delta' && obj?.delta?.text) {
+              state.gotAny = true; post({ kind: 'delta', text: obj.delta.text });
+            } else if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'thinking_delta' && obj?.delta?.thinking) {
+              state.gotAny = true; post({ kind: 'reasoning', text: obj.delta.thinking });
+            } else if (typeof obj?.completion === 'string' && obj.completion) {
+              state.gotAny = true; post({ kind: 'delta', text: obj.completion });
+            }
+          }
+
+          // Hook 1: window.fetch
+          const origFetch = window.fetch;
+          if (typeof origFetch === 'function') {
+            window.fetch = async function(...args) {
               const req = args[0];
               const url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
               const method = (args[1] && args[1].method ? args[1].method : (req && req.method ? req.method : 'GET')).toUpperCase();
-              if (method !== 'POST' || !resp || !resp.ok || !resp.body) return resp;
+              const kind = matchesEndpoint(url, method);
+              if (kind) post({ kind: 'net_start' });
 
-              const isChatGPT = SVC === 'chatgpt' && /backend-api\\/(?:f\\/)?conversation/i.test(url);
-              const isDeepSeek = SVC === 'deepseek' && /chat\\/completion/i.test(url);
-              const isClaude = SVC === 'claude' && /\\/completion/i.test(url);
-              if (!isChatGPT && !isDeepSeek && !isClaude) return resp;
+              const resp = await origFetch.apply(this, args);
+              if (!kind || !resp || !resp.ok || !resp.body) return resp;
 
-              const cloned = resp.clone();
-              (async () => {
-                const reader = cloned.body.getReader();
-                const dec = new TextDecoder('utf-8');
-                let buf = '';
-                let gotAny = false;
-                try {
-                  while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    buf += dec.decode(value, { stream: true });
-                    const lines = buf.split(/\\r?\\n/);
-                    buf = lines.pop() || '';
-                    for (const raw of lines) {
-                      const line = raw.trim();
-                      if (!line.startsWith('data:')) continue;
-                      const dataStr = line.slice(5).trim();
-                      if (!dataStr || dataStr === '[DONE]') continue;
-                      let obj;
-                      try { obj = JSON.parse(dataStr); } catch (_) { continue; }
-
-                      if (isChatGPT) {
-                        const parts = obj?.message?.content?.parts;
-                        const role = obj?.message?.author?.role;
-                        if (role === 'assistant' && Array.isArray(parts)) {
-                          const joined = parts.filter(p => typeof p === 'string').join('');
-                          if (joined) { gotAny = true; post({ kind: 'full', text: joined }); }
-                        } else if (typeof obj?.v === 'string' && (!obj.o || obj.o === 'append')) {
-                          gotAny = true; post({ kind: 'delta', text: obj.v });
-                        }
-                      } else if (isDeepSeek) {
-                        const delta = obj?.choices?.[0]?.delta;
-                        if (delta?.reasoning_content) { gotAny = true; post({ kind: 'reasoning', text: delta.reasoning_content }); }
-                        if (delta?.content) { gotAny = true; post({ kind: 'delta', text: delta.content }); }
-                        if (typeof obj?.v === 'string' && (!obj.p || obj.p === 'response/content')) {
-                          gotAny = true; post({ kind: 'delta', text: obj.v });
-                        }
-                      } else if (isClaude) {
-                        if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'text_delta' && obj?.delta?.text) {
-                          gotAny = true; post({ kind: 'delta', text: obj.delta.text });
-                        } else if (obj?.type === 'content_block_delta' && obj?.delta?.type === 'thinking_delta' && obj?.delta?.thinking) {
-                          gotAny = true; post({ kind: 'reasoning', text: obj.delta.thinking });
-                        } else if (typeof obj?.completion === 'string' && obj.completion) {
-                          gotAny = true; post({ kind: 'delta', text: obj.completion });
+              try {
+                const cloned = resp.clone();
+                (async () => {
+                  const reader = cloned.body.getReader();
+                  const dec = new TextDecoder('utf-8');
+                  let buf = '';
+                  const state = { gotAny: false, bestLen: 0 };
+                  try {
+                    while (true) {
+                      const { value, done } = await reader.read();
+                      if (done) break;
+                      const chunk = dec.decode(value, { stream: true });
+                      buf += chunk;
+                      if (kind === 'gemini') {
+                        parseGeminiChunk(buf, state);
+                        const lastNl = buf.lastIndexOf('\\n');
+                        if (lastNl > 0) buf = buf.slice(lastNl + 1);
+                      } else {
+                        const lines = buf.split(/\\r?\\n/);
+                        buf = lines.pop() || '';
+                        for (const raw of lines) {
+                          const line = raw.trim();
+                          if (!line.startsWith('data:')) continue;
+                          const dataStr = line.slice(5).trim();
+                          if (!dataStr || dataStr === '[DONE]') continue;
+                          let obj;
+                          try { obj = JSON.parse(dataStr); } catch (_) { continue; }
+                          if (kind === 'chatgpt') parseChatGPTLine(obj, state);
+                          else if (kind === 'deepseek') parseDeepSeekLine(obj, state);
+                          else if (kind === 'claude') parseClaudeLine(obj, state);
                         }
                       }
                     }
-                  }
-                } catch (_) {}
-                if (gotAny) post({ kind: 'done' });
-              })();
-            } catch (_) {}
-            return resp;
-          };
+                    if (kind === 'gemini' && buf.trim()) parseGeminiChunk(buf, state);
+                  } catch (_) {}
+                  if (state.gotAny) post({ kind: 'done' });
+                })();
+              } catch (_) {}
+              return resp;
+            };
+          }
+
+          // Hook 2: XMLHttpRequest (Gemini StreamGenerate frequently uses XHR!)
+          const OrigXHR = window.XMLHttpRequest;
+          if (OrigXHR && OrigXHR.prototype) {
+            const origOpen = OrigXHR.prototype.open;
+            const origSend = OrigXHR.prototype.send;
+            OrigXHR.prototype.open = function(method, url, ...rest) {
+              this.__aetherMethod = (method || 'GET').toUpperCase();
+              this.__aetherUrl = typeof url === 'string' ? url : String(url || '');
+              return origOpen.apply(this, [method, url, ...rest]);
+            };
+            OrigXHR.prototype.send = function(...args) {
+              const kind = matchesEndpoint(this.__aetherUrl, this.__aetherMethod);
+              if (kind) {
+                post({ kind: 'net_start' });
+                const state = { gotAny: false, bestLen: 0, cursor: 0 };
+                this.addEventListener('progress', () => {
+                  try {
+                    const txt = this.responseText || '';
+                    if (txt.length <= state.cursor) return;
+                    const delta = txt.slice(state.cursor);
+                    state.cursor = txt.length;
+                    if (kind === 'gemini') parseGeminiChunk(delta, state);
+                  } catch (_) {}
+                });
+                this.addEventListener('load', () => {
+                  try {
+                    const txt = this.responseText || '';
+                    if (txt.length > state.cursor && kind === 'gemini') {
+                      parseGeminiChunk(txt.slice(state.cursor), state);
+                    }
+                    if (state.gotAny) post({ kind: 'done' });
+                  } catch (_) {}
+                });
+              }
+              return origSend.apply(this, args);
+            };
+          }
         })();
         """
     }
 
-    // Fast primary querySelectorAll + lazy Shadow DOM fallback (0 CPU thrash!)
+    // Fast primary querySelectorAll + lazy Shadow DOM fallback
     private static let deepQueryHelperJS = """
     function fastQueryAll(selector) {
       try {
@@ -1054,19 +1483,19 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
           if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
             const r = el.getBoundingClientRect();
-            if (r.width > 10 && r.height > 8) return el;
+            if (r.width > 12 && r.height > 10) return el;
           }
         }
       }
-      const all = fastQueryAll('textarea, [contenteditable], [role="textbox"], input[type="text"], input:not([type])');
+      const all = fastQueryAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]');
       let best = null;
       let bestScore = -1;
       for (const el of all) {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-        const editable = el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.getAttribute('role') === 'textbox';
+        const editable = el.isContentEditable || el.tagName === 'TEXTAREA' || el.getAttribute('role') === 'textbox';
         if (!editable) continue;
         const r = el.getBoundingClientRect();
-        if (r.width < 16 || r.height < 8) continue;
+        if (r.width < 24 || r.height < 12) continue;
         const score = r.top + r.width * 0.25;
         if (score > bestScore) { bestScore = score; best = el; }
       }
@@ -1076,7 +1505,42 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       }
       return null;
     }
+    function isButtonEnabled(b) {
+      if (!b) return false;
+      if (b.disabled) return false;
+      if (b.getAttribute('aria-disabled') === 'true') return false;
+      const cls = (b.className && typeof b.className === 'string') ? b.className.toLowerCase() : '';
+      if (cls.includes('disabled')) return false;
+      const style = window.getComputedStyle(b);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false;
+      const r = b.getBoundingClientRect();
+      return r.width > 10 && r.height > 10;
+    }
+    function simulateRealClick(el) {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+      try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+      try { el.click(); } catch (_) {}
+    }
     """
+
+    private func detectCaptchaOrBlock(_ wv: WKWebView) async throws -> String {
+        let script = """
+        (() => {
+          const title = (document.title || '').toLowerCase();
+          const body = (document.body ? (document.body.innerText || '') : '').slice(0, 600).toLowerCase();
+          if (title.includes('just a moment') || body.includes('verify you are human') || body.includes('checking your browser') || document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"]')) {
+            return document.title || 'Challenge';
+          }
+          return '';
+        })();
+        """
+        return ((try? await evalJS(wv, script)) as? String) ?? ""
+    }
 
     private func ensureGeminiChatMode(_ wv: WKWebView) async throws -> Bool {
         let script = """
@@ -1087,9 +1551,9 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             const t = (b.innerText || b.textContent || '').trim().toLowerCase();
             if (t === 'чат' || t === 'chat') {
               const r = b.getBoundingClientRect();
-              if (r.width > 30 && r.height > 20 && r.top > 120) {
-                const pressed = b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true';
-                if (!pressed) b.click();
+              if (r.width > 28 && r.height > 18 && r.top > 100) {
+                const selected = b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true';
+                if (!selected) simulateRealClick(b);
                 return true;
               }
             }
@@ -1136,7 +1600,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             } catch (_) {}
           }
 
-          // Strategy 2: ClipboardEvent('paste') + DragEvent('drop') onto the editor
+          // Strategy 2: Paste / Drop DataTransfer directly onto the editor
           const editor = findBestEditor(inSels);
           if (editor) {
             editor.focus();
@@ -1157,35 +1621,63 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         return ((try? await evalJS(wv, script)) as? Bool) ?? false
     }
 
-    private func waitForInputReady(_ wv: WKWebView, selectors: [String], maxSeconds: Double) async throws -> Bool {
+    private func waitForAttachmentReady(_ wv: WKWebView, maxSeconds: Double) async throws {
+        let steps = Int(maxSeconds / 0.35)
+        let checkScript = """
+        (() => {
+          const preview = document.querySelector('img[src^="blob:"], img[src^="data:"], [data-test-id*="file-preview"], [data-testid*="attachment"], .file-preview, [aria-label*="Remove"], [aria-label*="Удалить"]');
+          const spinner = document.querySelector('[role="progressbar"], .loading-spinner, mat-spinner');
+          return Boolean(preview) && !Boolean(spinner);
+        })();
+        """
+        try await Task.sleep(nanoseconds: 650_000_000)
+        for _ in 0..<steps {
+            try Task.checkCancellation()
+            if ((try? await evalJS(wv, checkScript)) as? Bool) == true {
+                return
+            }
+            try await Task.sleep(nanoseconds: 350_000_000)
+        }
+    }
+
+    private func waitForInputReady(_ wv: WKWebView, selectors: [String], maxSeconds: Double) async throws -> (found: Bool, tag: String, diag: String) {
         let jsSels = Self.jsonLiteral(selectors)
         let script = """
         (() => {
           \(Self.deepQueryHelperJS)
           const sels = \(jsSels);
           const editor = findBestEditor(sels);
-          if (editor) return true;
-
+          if (editor) {
+            return JSON.stringify({ found: true, tag: editor.tagName + (editor.id ? '#' + editor.id : ''), diag: location.pathname });
+          }
           const pills = fastQueryAll('rich-textarea, input-area-v2, [data-placeholder], [placeholder], [aria-label*="Спросить"], [aria-label*="Ask"], [aria-label*="Введите"]');
           for (const p of pills) {
             const r = p.getBoundingClientRect();
             if (r.width > 40 && r.height > 16) {
-              p.click();
+              simulateRealClick(p);
               break;
             }
           }
-          return false;
+          return JSON.stringify({ found: false, tag: '', diag: location.pathname + ' · ' + (document.title || '').slice(0, 30) });
         })();
         """
         let steps = Int(maxSeconds / 0.45)
+        var lastDiag = ""
         for _ in 0..<steps {
             try Task.checkCancellation()
-            if let ok = (try? await evalJS(wv, script)) as? Bool, ok {
-                return true
+            if let jsonStr = (try? await evalJS(wv, script)) as? String,
+               let data = jsonStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let found = (obj["found"] as? Bool) ?? false
+                let tag = (obj["tag"] as? String) ?? ""
+                lastDiag = (obj["diag"] as? String) ?? ""
+                if found {
+                    return (true, tag, lastDiag)
+                }
             }
             try await Task.sleep(nanoseconds: 450_000_000)
         }
-        return false
+        return (false, "", lastDiag)
     }
 
     private func switchWebModel(_ wv: WKWebView, service: MobileAccountService, targetModel: String) async throws -> Bool {
@@ -1218,13 +1710,13 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           if (!btn) return false;
           const btnLow = (btn.innerText || '').toLowerCase();
           if (parts.some(p => p.length > 2 && btnLow.includes(p))) return true;
-          btn.click();
+          simulateRealClick(btn);
           setTimeout(() => {
             const items = fastQueryAll('[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, [role="menu"] button');
             for (const it of items) {
               const txt = (it.innerText || '').trim().toLowerCase();
               if (txt && parts.some(p => txt.includes(p))) {
-                it.click();
+                simulateRealClick(it);
                 return;
               }
             }
@@ -1236,129 +1728,209 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         return ((try? await evalJS(wv, script)) as? Bool) ?? false
     }
 
-    private func countResponses(_ wv: WKWebView, selectors: [String]) async throws -> Int {
-        let jsSels = Self.jsonLiteral(selectors)
-        let script = """
-        (() => {
-          \(Self.deepQueryHelperJS)
-          const sels = \(jsSels);
-          for (const s of sels) {
-            const nodes = fastQueryAll(s);
-            if (nodes.length > 0) return nodes.length;
-          }
-          return 0;
-        })();
-        """
-        let val = try await evalJS(wv, script)
-        if let n = val as? Int { return n }
-        if let n = val as? NSNumber { return n.intValue }
-        return 0
-    }
-
-    // Layer 1: Range-scoped safe text insertion + readback verification (NEVER uses global selectAll!)
-    private func insertVerifyAndSend(_ wv: WKWebView, prompt: String, inputSelectors: [String], sendSelectors: [String]) async throws -> String {
+    // Layer 1a: Strictly Range-scoped native insertText (works natively in Quill/ProseMirror/React!) + readback verification
+    private func insertTextAndVerify(_ wv: WKWebView, prompt: String, inputSelectors: [String]) async throws -> (ok: Bool, detail: String) {
         let jsPrompt = Self.jsonLiteral(prompt)
         let jsInputs = Self.jsonLiteral(inputSelectors)
-        let jsSends = Self.jsonLiteral(sendSelectors)
         let script = """
         (() => {
           \(Self.deepQueryHelperJS)
           const prompt = \(jsPrompt);
           const inSels = \(jsInputs);
-          const sendSels = \(jsSends);
-
           const el = findBestEditor(inSels);
-          if (!el) return 'no_editor';
-          el.click();
+          if (!el) return JSON.stringify({ ok: false, detail: 'no_editor' });
+
+          simulateRealClick(el);
           el.focus();
 
           function readVal() {
             return (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
               ? (el.value || '').trim()
-              : (el.innerText || el.textContent || '').trim();
+              : (el.innerText || el.textContent || '').replace(/[\\u200B\\u00A0]/g, ' ').trim();
           }
 
+          const probe = prompt.trim().slice(0, Math.min(12, prompt.trim().length));
+
           if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+            // Reset React 18 _valueTracker so React always notices the change and enables Send!
+            const tracker = el._valueTracker;
+            if (tracker && typeof tracker.setValue === 'function') {
+              tracker.setValue('__aether_prev__');
+            }
             const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
             if (setter) setter.call(el, prompt); else el.value = prompt;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-          } else {
-            // Strictly scope selection to the editor element itself (never document-wide selectAll!)
-            const sel = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(el);
-            range.deleteContents();
-            el.innerHTML = '';
-
-            // Insert lines cleanly as <p> nodes for Quill/ProseMirror/rich-textarea compatibility
-            const lines = prompt.split('\\n');
-            for (const line of lines) {
-              const p = document.createElement('p');
-              p.textContent = line || '\\u200B';
-              el.appendChild(p);
-            }
-            if (sel) {
-              const endRange = document.createRange();
-              endRange.selectNodeContents(el);
-              endRange.collapse(false);
-              sel.removeAllRanges();
-              sel.addRange(endRange);
-            }
             el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
+          } else {
+            // Strictly scope selection to INSIDE `el` (NEVER document-wide selectAll!)
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            // Native execCommand('insertText') fires real browser input events that Quill (Gemini) & ProseMirror (ChatGPT/Claude) natively accept!
+            let usedExec = false;
+            try {
+              usedExec = document.execCommand('insertText', false, prompt);
+            } catch (_) {}
 
-            // Verify readback; if Quill cleared it, fall back to direct textNode + execCommand strictly inside el
-            if (!readVal().includes(prompt.trim().slice(0, Math.min(12, prompt.trim().length)))) {
-              el.textContent = prompt;
+            if (!usedExec || (probe.length > 0 && !readVal().includes(probe))) {
+              // Fallback: clear only inside el + <p> nodes + input event
+              el.innerHTML = '';
+              for (const line of prompt.split('\\n')) {
+                const p = document.createElement('p');
+                p.textContent = line || '\\u200B';
+                el.appendChild(p);
+              }
+              el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: prompt, inputType: 'insertText' }));
               el.dispatchEvent(new InputEvent('input', { bubbles: true, data: prompt, inputType: 'insertText' }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
             }
           }
 
-          const verified = readVal();
-          const probe = prompt.trim().slice(0, Math.min(10, prompt.trim().length));
-          if (probe.length > 0 && !verified.includes(probe)) {
-            return 'verify_failed';
-          }
-
-          function clickSend() {
-            for (const s of sendSels) {
-              const btns = fastQueryAll(s);
-              for (const b of btns) {
-                const r = b.getBoundingClientRect();
-                if (r.width > 12 && r.height > 12 && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
-                  b.click();
-                  return true;
-                }
-              }
-            }
-            const allBtns = fastQueryAll('button, [role="button"]');
-            for (const b of allBtns) {
-              const r = b.getBoundingClientRect();
-              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '') + ' ' + (b.innerText || '')).toLowerCase();
-              if (r.top > 250 && r.width > 16 && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && /send|отправ|submit|arrow_upward/i.test(label)) {
-                b.click();
-                return true;
-              }
-            }
-            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-            return true;
-          }
-
-          setTimeout(() => {
-            clickSend();
-            setTimeout(() => {
-              if (readVal().length > 0) {
-                el.focus();
-                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-              }
-            }, 450);
-          }, 260);
-          return 'ok';
+          const after = readVal();
+          const matched = probe.length === 0 || after.includes(probe);
+          return JSON.stringify({
+            ok: matched,
+            detail: matched ? (el.tagName + ':' + after.length) : ('readback="' + after.slice(0, 24) + '"')
+          });
         })();
         """
-        return ((try? await evalJS(wv, script)) as? String) ?? "no_editor"
+        guard let jsonStr = (try? await evalJS(wv, script)) as? String,
+              let data = jsonStr.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (false, "js_parse_err")
+        }
+        return ((obj["ok"] as? Bool) ?? false, (obj["detail"] as? String) ?? "")
+    }
+
+    // Layer 1b: Awaited Send button click (polls until enabled!) + Enter fallback + submission check
+    private func clickSendAndVerify(
+        _ wv: WKWebView,
+        inputSelectors: [String],
+        sendSelectors: [String],
+        stopSelectors: [String],
+        beforeCount: Int,
+        responseSelectors: [String]
+    ) async throws -> (sent: Bool, detail: String) {
+        let jsInputs = Self.jsonLiteral(inputSelectors)
+        let jsSends = Self.jsonLiteral(sendSelectors)
+        let jsStops = Self.jsonLiteral(stopSelectors)
+        let jsResps = Self.jsonLiteral(responseSelectors)
+
+        let clickScript = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const sendSels = \(jsSends);
+          for (const s of sendSels) {
+            const btns = fastQueryAll(s);
+            for (const b of btns) {
+              if (isButtonEnabled(b)) {
+                simulateRealClick(b);
+                return 'btn:' + s;
+              }
+            }
+          }
+          const allBtns = fastQueryAll('button, [role="button"]');
+          for (const b of allBtns) {
+            if (!isButtonEnabled(b)) continue;
+            const r = b.getBoundingClientRect();
+            const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('mattooltip') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).toLowerCase();
+            if (r.top > 200 && /send|отправ|submit|arrow_upward/i.test(label) && !/voice|голос|mic|микрофон|attach|прикреп|plus|добав/i.test(label)) {
+              simulateRealClick(b);
+              return 'heur:' + label.slice(0, 18).trim();
+            }
+          }
+          return 'waiting';
+        })();
+        """
+
+        let enterScript = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const el = findBestEditor(\(jsInputs));
+          if (!el) return false;
+          el.focus();
+          const evInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+          el.dispatchEvent(new KeyboardEvent('keydown', evInit));
+          el.dispatchEvent(new KeyboardEvent('keypress', evInit));
+          el.dispatchEvent(new KeyboardEvent('keyup', evInit));
+          return true;
+        })();
+        """
+
+        let verifySentScript = """
+        (() => {
+          \(Self.deepQueryHelperJS)
+          const el = findBestEditor(\(jsInputs));
+          const val = !el ? '' : (
+            (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+              ? (el.value || '').trim()
+              : (el.innerText || el.textContent || '').replace(/[\\u200B\\u00A0]/g, ' ').trim()
+          );
+          let hasStop = false;
+          for (const s of \(jsStops)) {
+            if (fastQueryAll(s).length > 0) { hasStop = true; break; }
+          }
+          let respCount = 0;
+          for (const s of \(jsResps)) {
+            const n = fastQueryAll(s);
+            if (n.length > 0) { respCount = n.length; break; }
+          }
+          return JSON.stringify({ cleared: val.length === 0, hasStop, respCount });
+        })();
+        """
+
+        var clickMethod = "none"
+        // Poll up to 2.5s for Send button to become enabled and click it
+        for _ in 0..<14 {
+            try Task.checkCancellation()
+            let res = ((try? await evalJS(wv, clickScript)) as? String) ?? "waiting"
+            if res != "waiting" {
+                clickMethod = res
+                break
+            }
+            try await Task.sleep(nanoseconds: 180_000_000)
+        }
+
+        // Wait 450ms and verify submission; if editor still holds text and no network/stop, trigger Enter!
+        try await Task.sleep(nanoseconds: 450_000_000)
+        if activeStreamNetStarted {
+            return (true, clickMethod)
+        }
+
+        if let jsonStr = (try? await evalJS(wv, verifySentScript)) as? String,
+           let data = jsonStr.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let cleared = (obj["cleared"] as? Bool) ?? false
+            let hasStop = (obj["hasStop"] as? Bool) ?? false
+            let respCount = (obj["respCount"] as? Int) ?? 0
+            if cleared || hasStop || respCount > beforeCount {
+                return (true, clickMethod)
+            }
+        }
+
+        // Fallback: fire Enter key + one more click attempt
+        _ = try? await evalJS(wv, enterScript)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        if activeStreamNetStarted {
+            return (true, "enter")
+        }
+        if let jsonStr = (try? await evalJS(wv, verifySentScript)) as? String,
+           let data = jsonStr.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let cleared = (obj["cleared"] as? Bool) ?? false
+            let hasStop = (obj["hasStop"] as? Bool) ?? false
+            let respCount = (obj["respCount"] as? Int) ?? 0
+            if cleared || hasStop || respCount > beforeCount {
+                return (true, clickMethod == "none" ? "enter" : "\(clickMethod)+enter")
+            }
+        }
+
+        return (clickMethod != "none", clickMethod == "none" ? "send_disabled" : "\(clickMethod)?")
     }
 
     // Layer 3: Smart HTML -> Markdown converter (preserves headings, code fences, lists, tables, and KaTeX formulas!)
@@ -1366,15 +1938,18 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         _ wv: WKWebView,
         responseSelectors: [String],
         stopSelectors: [String],
-        beforeCount: Int
-    ) async throws -> (text: String, isGenerating: Bool) {
+        beforeCount: Int,
+        beforeLastText: String
+    ) async throws -> (text: String, count: Int, isGenerating: Bool) {
         let jsResps = Self.jsonLiteral(responseSelectors)
         let jsStops = Self.jsonLiteral(stopSelectors)
+        let jsBeforeLast = Self.jsonLiteral(beforeLastText)
         let script = """
         (() => {
           \(Self.deepQueryHelperJS)
           const rSels = \(jsResps);
           const sSels = \(jsStops);
+          const beforeLast = \(jsBeforeLast);
           let isGen = false;
           for (const s of sSels) {
             const btns = fastQueryAll(s);
@@ -1396,7 +1971,6 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             if (node.nodeType !== 1) return '';
             const tag = node.tagName;
             if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'BUTTON' || tag === 'SVG') return '';
-            // KaTeX math recovery!
             if (node.classList && (node.classList.contains('katex') || node.classList.contains('math-inline') || node.classList.contains('math-block'))) {
               const ann = node.querySelector('annotation[encoding="application/x-tex"]');
               if (ann && ann.textContent) {
@@ -1440,20 +2014,27 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           }
 
           let text = '';
-          if (nodes.length > \(beforeCount) || (nodes.length > 0 && \(beforeCount) === 0)) {
+          if (nodes.length > 0) {
             const last = nodes[nodes.length - 1];
             const md = nodeToMd(last).replace(/\\n{3,}/g, '\\n\\n').trim();
-            text = md || (last.innerText || last.textContent || '').trim();
+            const candidate = md || (last.innerText || last.textContent || '').trim();
+            if (nodes.length > \(beforeCount) || (beforeLast.length > 0 && candidate !== beforeLast) || (\(beforeCount) === 0 && beforeLast.length === 0)) {
+              text = candidate;
+            }
           }
-          return JSON.stringify({ text, isGen });
+          return JSON.stringify({ text, count: nodes.length, isGen });
         })();
         """
         guard let jsonStr = try await evalJS(wv, script) as? String,
               let data = jsonStr.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return ("", false)
+            return ("", 0, false)
         }
-        return ((obj["text"] as? String) ?? "", (obj["isGen"] as? Bool) ?? false)
+        return (
+            (obj["text"] as? String) ?? "",
+            (obj["count"] as? Int) ?? 0,
+            (obj["isGen"] as? Bool) ?? false
+        )
     }
 
     private func evalJS(_ wv: WKWebView, _ script: String) async throws -> Any? {
@@ -1497,7 +2078,7 @@ final class AccountWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 }
 
-// MARK: - Full-Viewport Offscreen Host View keeping background WKWebViews alive & uncollapsed on iOS
+// MARK: - Full-Alpha Background Host View (Placed behind opaque TabView so iOS WebKit NEVER suspends WKWebViews!)
 
 struct AccountWebHostView: UIViewRepresentable {
     @ObservedObject var engine: AccountWebEngine
@@ -1505,7 +2086,8 @@ struct AccountWebHostView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let v = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         v.isUserInteractionEnabled = false
-        v.alpha = 0.01
+        v.alpha = 1.0
+        v.backgroundColor = .black
         engine.hostContainerView = v
         engine.reattachAllRunners()
         return v
