@@ -123,7 +123,7 @@ export const App: React.FC = () => {
   });
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('accounts');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('keys');
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const hydrateConfig = useCallback(
@@ -204,7 +204,7 @@ export const App: React.FC = () => {
 
       if (convs[0]) {
         setActiveConversationId(convs[0].id);
-        setProvider(convs[0].provider);
+        setProvider(convs[0].provider.startsWith('account:') ? 'auto' : convs[0].provider);
         setModel(convs[0].model);
         setAgentMode(Boolean(convs[0].agentMode));
         setWorkspacePath(convs[0].workspacePath || '');
@@ -1028,10 +1028,10 @@ export const App: React.FC = () => {
             type="button"
             className="titlebar-icon-btn"
             onClick={() => {
-              setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
+              setSettingsTab('keys');
               setSettingsOpen(true);
             }}
-            title="Настройки и Аккаунты"
+            title="Настройки API"
           >
             <Settings size={15} />
           </button>
@@ -1061,7 +1061,7 @@ export const App: React.FC = () => {
           todayCostLabel={activeModelPricing.isSubscription ? 'Подписка' : `~${formatMoney(displayedCostUsd, currency)}`}
           onResetCost={handleResetCost}
           phoneStatus={phoneStatus}
-          onOpenSettings={(tab = 'accounts') => {
+          onOpenSettings={(tab = 'keys') => {
             setSettingsTab(tab);
             setSettingsOpen(true);
           }}
@@ -1149,7 +1149,7 @@ export const App: React.FC = () => {
                     )}
                   </div>
 
-                  {bridge.isDesktop && unsignedAccounts.length > 0 && (
+                  {false && bridge.isDesktop && unsignedAccounts.length > 0 && (
                     <div className="empty-google-cta">
                       {unsignedAccounts.slice(0, 4).map((acc, idx) => (
                         <button
@@ -1206,8 +1206,8 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {accountAttention && (
-            <div style={{ padding: '0 18px' }}>
+          {accountAttention ? (
+            <div style={{ padding: '0 18px', display: 'none' }}>
               <div className="approval-banner">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12.5 }}>{accountAttention.message}</span>
@@ -1231,7 +1231,7 @@ export const App: React.FC = () => {
                 </div>
               </div>
             </div>
-          )}
+          ) : null}
 
           {pendingApproval && (
             <div style={{ padding: '0 18px' }}>
@@ -1335,7 +1335,7 @@ export const App: React.FC = () => {
             }}
             onOpenPlugins={() => setPluginsOpen(true)}
             onOpenSettings={() => {
-              setSettingsTab(bridge.isDesktop ? 'accounts' : 'keys');
+              setSettingsTab('keys');
               setSettingsOpen(true);
             }}
             onOpenCatalog={() => setCatalogOpen(true)}

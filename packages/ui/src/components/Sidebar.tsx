@@ -381,10 +381,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           className="sidebar-foot-btn"
           style={{ width: '100%' }}
-          onClick={() => onOpenSettings(isDesktop ? 'accounts' : 'keys')}
+          onClick={() => onOpenSettings('keys')}
         >
           <Settings size={13} />
-          <span>Настройки и Аккаунты</span>
+          <span>Настройки API</span>
         </button>
       </div>
     </aside>

@@ -88,8 +88,8 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({
   const groups = useMemo<AccordionGroup[]>(() => {
     const out: AccordionGroup[] = [];
 
-    const signed = webAccounts.filter((a) => a.signedIn);
-    const accountList = isDesktop ? (signed.length > 0 ? signed : webAccounts) : signed;
+    // Account sessions are intentionally unavailable in the UI. API and Custom/Sub2API remain available.
+    const accountList: WebAccountProfile[] = [];
     for (const acc of accountList) {
       const providerKey: SelectableProvider = `account:${acc.id}`;
       const subModels =

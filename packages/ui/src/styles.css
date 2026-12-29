@@ -45,6 +45,26 @@
   --bg-hover: #19191f;
 }
 
+/* Gemini-inspired conversation workspace. Keep the existing dark theme option, while
+   giving the default chat a calm canvas, rounded controls, and a centered composer. */
+:root {
+  --bg-chrome: #f8fafd;
+  --bg-root: #ffffff;
+  --bg-sidebar: #f7f9fc;
+  --bg-panel: #ffffff;
+  --bg-elevated: #eef2f8;
+  --bg-hover: #e8edf5;
+  --border: #e1e6ef;
+  --border-strong: #cbd5e1;
+  --text-primary: #202124;
+  --text-secondary: #5f6368;
+  --text-muted: #80868b;
+  --accent: #1a73e8;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -328,6 +348,27 @@ input[type="range"] {
   height: 100%;
   flex-shrink: 0;
 }
+
+.aether-sidebar {
+  border-right: 0;
+  background: #f7f9fc;
+  padding: 14px 10px;
+}
+.sidebar-nav-item,
+.sidebar-foot-btn {
+  border-radius: 22px;
+  padding: 10px 14px;
+}
+.sidebar-nav-item:hover,
+.sidebar-foot-btn:hover { background: #e8f0fe; color: #174ea6; }
+.conv-item { border-radius: 18px; margin: 2px 0; padding: 9px 12px; }
+.conv-item.active { background: #dfe8f9; }
+.composer-shell,
+.composer-box { border-radius: 26px; border-color: #d7dce5; box-shadow: 0 1px 3px rgba(60,64,67,.12); }
+.composer-box:focus-within { border-color: #a8c7fa; box-shadow: 0 1px 5px rgba(66,133,244,.18); }
+.composer-send-circle { background: #1a73e8; color: #fff; }
+.composer-send-circle:hover:not(:disabled) { background: #1769d1; }
+.chat-scroll { max-width: 900px; margin: 0 auto; }
 .aether-sidebar.collapsed {
   display: none;
 }

@@ -123,7 +123,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    setTab(bridge.isDesktop ? initialTab : initialTab === 'accounts' || initialTab === 'mcp' ? 'keys' : initialTab);
+    setTab(initialTab === 'accounts' || initialTab === 'mcp' ? 'keys' : initialTab);
   }, [initialTab, open, bridge.isDesktop]);
 
   useEffect(() => {
@@ -144,7 +144,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setExpandedProviders(configured);
 
     if (bridge.isDesktop) {
-      void bridge.listWebAccounts().then(onAccountsUpdated).catch(() => {});
       void bridge.getMcpConfig().then((res) => {
         setMcpJson(res.rawJson);
         setMcpServers(res.servers);
@@ -375,13 +374,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-tabs">
-          {bridge.isDesktop && (
-            <button type="button" className={`modal-tab ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
-              Аккаунты
-            </button>
-          )}
           <button type="button" className={`modal-tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-            API
+            API и Sub2API
           </button>
           <button type="button" className={`modal-tab ${tab === 'agent' ? 'active' : ''}`} onClick={() => setTab('agent')}>
             Агент и Память
@@ -404,7 +398,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <div className="modal-body">
           {/* TAB 1: ACCOUNTS */}
-          {tab === 'accounts' && bridge.isDesktop && (
+          {false && tab === 'accounts' && bridge.isDesktop && (
             <>
               <p className="settings-desc">
                 Подключите <strong>Google (Gemini)</strong>, <strong>OpenAI (ChatGPT)</strong>, <strong>Anthropic (Claude)</strong> или <strong>DeepSeek</strong>. После закрытия окна входа Aether автоматически проверит сессию и считает доступные модели аккаунта.
@@ -508,7 +502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'keys' && (
             <>
               <p className="settings-desc">
-                Добавляйте только нужные API-провайдеры — неподключённые скрыты из списка моделей. Несколько ключей через перенос строки автоматически ротируются при лимите 429.
+                Подключайте API-провайдеров и совместимые с OpenAI шлюзы Sub2API. Для Sub2API выберите «Custom», укажите базовый URL и ключ. Несколько ключей через перенос строки автоматически ротируются при лимите 429.
               </p>
 
               <div className="add-provider-bar">
