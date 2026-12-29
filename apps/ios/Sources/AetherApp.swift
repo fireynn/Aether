@@ -44,14 +44,14 @@ private func mobileApproxTokens(_ text: String) -> Int {
 private struct AetherTheme {
     let oled: Bool
 
-    var chrome: Color { oled ? .black : Color(red: 0.973, green: 0.980, blue: 0.992) }
-    var root: Color { oled ? .black : .white }
-    var panel: Color { oled ? Color(red: 0.035, green: 0.035, blue: 0.042) : .white }
-    var elevated: Color { oled ? Color(red: 0.075, green: 0.075, blue: 0.09) : Color(red: 0.933, green: 0.949, blue: 0.976) }
+    var chrome: Color { oled ? .black : Color(red: 0.035, green: 0.035, blue: 0.043) }
+    var root: Color { oled ? .black : Color(red: 0.047, green: 0.047, blue: 0.059) }
+    var panel: Color { oled ? Color(red: 0.035, green: 0.035, blue: 0.042) : Color(red: 0.078, green: 0.078, blue: 0.094) }
+    var elevated: Color { oled ? Color(red: 0.075, green: 0.075, blue: 0.09) : Color(red: 0.110, green: 0.110, blue: 0.133) }
     var codeBg: Color { oled ? Color(red: 0.02, green: 0.02, blue: 0.026) : Color(red: 0.043, green: 0.043, blue: 0.055) }
     var border: Color { Color.white.opacity(oled ? 0.12 : 0.09) }
     var borderStrong: Color { Color.white.opacity(oled ? 0.22 : 0.18) }
-    var muted: Color { Color(red: 0.37, green: 0.40, blue: 0.45) }
+    var muted: Color { Color(red: 0.56, green: 0.56, blue: 0.62) }
 
     static func bodyFont(for sizeKey: String) -> Font {
         switch sizeKey {
@@ -75,7 +75,7 @@ struct AetherApp: App {
     var body: some Scene {
         WindowGroup {
             AetherRootView()
-                .preferredColorScheme(.light)
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -126,7 +126,7 @@ struct AetherRootView: View {
                 }
                 .tag(1)
             }
-            .tint(Color(red: 0.10, green: 0.45, blue: 0.90))
+            .tint(.white)
 
             if pocketMode {
                 OLEDPocketOverlay(gateway: gateway, isPresented: $pocketMode)
