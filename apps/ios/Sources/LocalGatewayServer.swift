@@ -417,6 +417,8 @@ final class LocalGatewayServer: ObservableObject {
                             self.mobileMessages[idx].reasoning = (self.mobileMessages[idx].reasoning ?? "") + delta
                         case .token(let delta):
                             self.mobileMessages[idx].content += delta
+                        case .image:
+                            break
                         case .usage:
                             break
                         }
@@ -713,6 +715,8 @@ final class LocalGatewayServer: ObservableObject {
                             frameObj = ["type": "reasoning", "delta": d]
                         case .token(let d):
                             frameObj = ["type": "token", "delta": d]
+                        case .image(let b64, let mime):
+                            frameObj = ["type": "image", "base64": b64, "mimeType": mime]
                         case .usage(let pTok, let cTok, let exactUsd):
                             frameObj = ["type": "usage", "promptTokens": pTok, "completionTokens": cTok]
                             if let usd = exactUsd { frameObj["exactUsdCost"] = usd }

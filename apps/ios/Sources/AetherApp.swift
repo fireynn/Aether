@@ -1332,6 +1332,9 @@ private struct GeminiMessageRow: View {
 
     @State private var thinkingExpanded = false
     @State private var copied = false
+    @State private var savedImageIdx: Int? = nil
+    @State private var copiedImageIdx: Int? = nil
+    @State private var fullscreenImage: UIImage? = nil
 
     var body: some View {
         if message.role == "user" {
@@ -1409,19 +1412,103 @@ private struct GeminiMessageRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
 
-                if message.content.isEmpty {
+                let genImgs = message.generatedImages ?? []
+                let hasGenImgs = !genImgs.isEmpty
+                let isImageModel = AetherModelInfo.isImageGenerationModel(id: message.model ?? "")
+
+                if isStreaming && message.content.isEmpty && !hasGenImgs {
                     HStack(spacing: 8) {
                         GeminiSparkleIcon(size: 16)
-                        Text("Думаю…")
+                        Text(isImageModel ? "Рисую изображение…" : "Думаю…")
                             .font(GeminiTheme.bodyFont(for: fontSizeKey))
                             .foregroundColor(theme.muted)
                     }
                 } else {
-                    MobileRichMarkdownView(
-                        rawText: message.content,
-                        fontSizeKey: fontSizeKey,
-                        oled: theme.oled
-                    )
+                    if hasGenImgs {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(genImgs.enumerated()), id: \.offset) { idx, b64 in
+                                if let data = Data(base64Encoded: b64),
+                                   let uiImg = UIImage(data: data) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Image(uiImage: uiImg)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(maxWidth: .infinity, maxHeight: 420)
+                                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                    .stroke(theme.borderBright, lineWidth: 1)
+                                            )
+                                            .onTapGesture {
+                                                fullscreenImage = uiImg
+                                            }
+
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                UIImageWriteToSavedPhotosAlbum(uiImg, nil, nil, nil)
+                                                savedImageIdx = idx
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                                    if savedImageIdx == idx { savedImageIdx = nil }
+                                                }
+                                            } label: {
+                                                Label(
+                                                    savedImageIdx == idx ? "Сохранено" : "В Фото",
+                                                    systemImage: savedImageIdx == idx ? "checkmark" : "square.and.arrow.down"
+                                                )
+                                                .font(.caption.weight(.medium))
+                                                .foregroundColor(savedImageIdx == idx ? .green : .white.opacity(0.9))
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(theme.card)
+                                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                                                .clipShape(Capsule())
+                                            }
+
+                                            Button {
+                                                UIPasteboard.general.image = uiImg
+                                                copiedImageIdx = idx
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                                    if copiedImageIdx == idx { copiedImageIdx = nil }
+                                                }
+                                            } label: {
+                                                Label(
+                                                    copiedImageIdx == idx ? "Скопировано" : "Копировать",
+                                                    systemImage: copiedImageIdx == idx ? "checkmark" : "doc.on.doc"
+                                                )
+                                                .font(.caption.weight(.medium))
+                                                .foregroundColor(copiedImageIdx == idx ? .green : .white.opacity(0.9))
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(theme.card)
+                                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                                                .clipShape(Capsule())
+                                            }
+
+                                            Button {
+                                                fullscreenImage = uiImg
+                                            } label: {
+                                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(.white.opacity(0.85))
+                                                    .padding(7)
+                                                    .background(theme.card)
+                                                    .overlay(Circle().stroke(theme.border, lineWidth: 1))
+                                                    .clipShape(Circle())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !message.content.isEmpty {
+                        MobileRichMarkdownView(
+                            rawText: message.content,
+                            fontSizeKey: fontSizeKey,
+                            oled: theme.oled
+                        )
+                    }
                 }
 
                 // Real-time streaming RUB telemetry bar
@@ -1453,16 +1540,18 @@ private struct GeminiMessageRow: View {
                 }
 
                 // Minimal Gemini icon action row underneath response
-                if !isStreaming && !message.content.isEmpty {
+                if !isStreaming && (!message.content.isEmpty || hasGenImgs) {
                     HStack(spacing: 16) {
-                        Button {
-                            UIPasteboard.general.string = message.content
-                            copied = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 14))
-                                .foregroundColor(copied ? .green : theme.muted)
+                        if !message.content.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = message.content
+                                copied = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                            } label: {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(copied ? .green : theme.muted)
+                            }
                         }
 
                         if canRegenerate {
@@ -1487,7 +1576,7 @@ private struct GeminiMessageRow: View {
                         let metaText = [
                             shortModel.isEmpty ? nil : shortModel,
                             effortBadge,
-                            "\(formatCompactTokens(totalToks)) ток.",
+                            totalToks > 0 ? "\(formatCompactTokens(totalToks)) ток." : nil,
                             costPart
                         ]
                         .compactMap { $0 }
@@ -1500,17 +1589,74 @@ private struct GeminiMessageRow: View {
                                 .lineLimit(1)
                         }
 
-                        Button(action: onToggleSpeak) {
-                            Image(systemName: isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
-                                .font(.system(size: 14))
-                                .foregroundColor(isSpeaking ? .white : theme.muted)
+                        if !message.content.isEmpty {
+                            Button(action: onToggleSpeak) {
+                                Image(systemName: isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(isSpeaking ? .white : theme.muted)
+                            }
                         }
                     }
                     .padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .fullScreenCover(isPresented: Binding(
+                get: { fullscreenImage != nil },
+                set: { if !$0 { fullscreenImage = nil } }
+            )) {
+                if let img = fullscreenImage {
+                    GeneratedImageFullscreenView(image: img) {
+                        fullscreenImage = nil
+                    }
+                }
+            }
         }
+    }
+}
+
+private struct GeneratedImageFullscreenView: View {
+    let image: UIImage
+    let onClose: () -> Void
+    @State private var saved = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.vertical, 52)
+
+            HStack {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Circle())
+                }
+                Spacer()
+                Button {
+                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                    saved = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { saved = false }
+                } label: {
+                    Label(saved ? "Сохранено" : "Сохранить", systemImage: saved ? "checkmark" : "square.and.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(saved ? .green : .white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -2383,6 +2529,15 @@ struct MobileModelPickerSheet: View {
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.22))
+                                        .clipShape(Capsule())
+                                }
+                                if targetModel.isImageGeneration {
+                                    Text("Картинки")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundColor(.orange)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.orange.opacity(0.18))
                                         .clipShape(Capsule())
                                 }
                                 if card.supportsVision {

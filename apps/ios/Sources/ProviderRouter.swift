@@ -96,11 +96,27 @@ struct AetherModelInfo: Codable {
         return markers.contains(where: { s.contains($0) })
     }
 
+    var isImageGeneration: Bool {
+        Self.isImageGenerationModel(id: id, name: name)
+    }
+
+    static func isImageGenerationModel(id: String, name: String = "") -> Bool {
+        let s = (id + " " + name).lowercased()
+        let markers = [
+            "nano-banana", "nano banana", "nanobanana",
+            "-image", "/image", "image-preview", "image-generation", "image-gen",
+            "imagen", "gpt-image", "dall-e", "dalle",
+            "flux", "sdxl", "stable-diffusion", "seedream", "ideogram",
+            "recraft", "midjourney", "kandinsky", "kolors", "qwen-image", "hidream"
+        ]
+        return markers.contains(where: { s.contains($0) })
+    }
+
     static func detectBrand(id: String, provider: AetherProvider) -> String {
         let low = id.lowercased()
         if low.hasPrefix("anthropic/") || low.contains("claude") || low.contains("fable") { return "Anthropic" }
-        if low.hasPrefix("openai/") || low.hasPrefix("gpt-") || low.hasPrefix("o1") || low.hasPrefix("o3") || low.hasPrefix("o4") || low.contains("/gpt-") || low.contains("/o1") || low.contains("/o3") || low.contains("/o4") || low.contains("chatgpt") { return "OpenAI" }
-        if low.hasPrefix("google/") || low.contains("gemini") || low.contains("gemma") || low.contains("neon") || low.contains("carbon") || low.contains("argon") || low.contains("helium") || low.contains("hydrogen") { return "Google" }
+        if low.hasPrefix("openai/") || low.hasPrefix("gpt-") || low.hasPrefix("o1") || low.hasPrefix("o3") || low.hasPrefix("o4") || low.contains("/gpt-") || low.contains("/o1") || low.contains("/o3") || low.contains("/o4") || low.contains("chatgpt") || low.contains("dall-e") { return "OpenAI" }
+        if low.hasPrefix("google/") || low.contains("gemini") || low.contains("gemma") || low.contains("neon") || low.contains("carbon") || low.contains("argon") || low.contains("helium") || low.contains("hydrogen") || low.contains("nano-banana") || low.contains("nanobanana") || low.contains("imagen") { return "Google" }
         if low.hasPrefix("deepseek") || low.contains("deepseek") { return "DeepSeek" }
         if low.hasPrefix("x-ai/") || low.contains("grok") { return "xAI" }
         if low.hasPrefix("meta") || low.contains("llama") { return "Meta" }
@@ -202,6 +218,7 @@ struct StreamChunkEvent {
         case meta(provider: String, model: String)
         case reasoning(String)
         case token(String)
+        case image(base64: String, mimeType: String)
         case usage(promptTokens: Int, completionTokens: Int, exactUsdCost: Double?)
     }
     let kind: Kind
@@ -490,6 +507,7 @@ final class ProviderRouter {
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
         includeUsage: Bool = true,
+        includeModalities: Bool = true,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
@@ -503,15 +521,19 @@ final class ProviderRouter {
             throw RouterError.invalidEndpoint(provider)
         }
 
+        let isImageGen = AetherModelInfo.isImageGenerationModel(id: model)
+        let shouldStream = !isImageGen
+
         let payloadData = try buildChatBody(
             provider: provider,
             model: model,
             systemPrompt: systemPrompt,
             messages: messages,
-            stream: true,
-            temperature: temperature,
-            reasoningEffort: reasoningEffort,
-            includeUsage: includeUsage
+            stream: shouldStream,
+            temperature: isImageGen ? nil : temperature,
+            reasoningEffort: isImageGen ? nil : reasoningEffort,
+            includeUsage: includeUsage && shouldStream,
+            includeModalities: isImageGen && includeModalities
         )
         let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
         var lastError: Error = RouterError.emptyRequest
@@ -569,6 +591,36 @@ final class ProviderRouter {
                 let rawMsg = extractErrorMessage(from: errData)
                 let lowErr = rawMsg.lowercased()
 
+                // Auto-fallback if provider rejects modalities on image-gen models
+                if http.statusCode == 400 && isImageGen && includeModalities &&
+                    (lowErr.contains("modalit") || lowErr.contains("unknown") || lowErr.contains("unsupported") || lowErr.contains("invalid")) {
+                    return try await streamSingleProvider(
+                        provider: provider,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: messages,
+                        temperature: temperature,
+                        reasoningEffort: reasoningEffort,
+                        includeUsage: includeUsage,
+                        includeModalities: false,
+                        onEvent: onEvent
+                    )
+                }
+
+                // Auto-fallback to /images/generations for dedicated image models (DALL-E / Flux / GPT-Image / Imagen)
+                if isImageGen && [400, 404, 405, 422].contains(http.statusCode) {
+                    if let imgSummary = try? await generateImageViaImagesEndpoint(
+                        provider: provider,
+                        base: base,
+                        key: key,
+                        model: model,
+                        messages: messages,
+                        onEvent: onEvent
+                    ) {
+                        return imgSummary
+                    }
+                }
+
                 // Auto-fallback if provider rejects reasoning_effort or stream_options on a model
                 if http.statusCode == 400 && (reasoningEffort != nil && reasoningEffort != "auto") &&
                     (lowErr.contains("reasoning") || lowErr.contains("effort") || lowErr.contains("unsupported") || lowErr.contains("unknown parameter")) {
@@ -580,6 +632,7 @@ final class ProviderRouter {
                         temperature: temperature,
                         reasoningEffort: nil,
                         includeUsage: includeUsage,
+                        includeModalities: includeModalities,
                         onEvent: onEvent
                     )
                 }
@@ -592,6 +645,7 @@ final class ProviderRouter {
                         temperature: temperature,
                         reasoningEffort: reasoningEffort,
                         includeUsage: false,
+                        includeModalities: includeModalities,
                         onEvent: onEvent
                     )
                 }
@@ -604,6 +658,7 @@ final class ProviderRouter {
 
             var accContent = ""
             var accReasoning = ""
+            var emittedImages = 0
             var usedModel = model
             var metaEmitted = false
             let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
@@ -636,18 +691,21 @@ final class ProviderRouter {
                         }
                     }
 
-                    guard let choices = obj["choices"] as? [[String: Any]],
-                          let delta = choices.first?["delta"] as? [String: Any] else {
-                        continue
-                    }
-
-                    if let r = (delta["reasoning"] as? String) ?? (delta["reasoning_content"] as? String), !r.isEmpty {
-                        accReasoning += r
-                        onEvent(StreamChunkEvent(kind: .reasoning(r)))
-                    }
-                    if let c = delta["content"] as? String, !c.isEmpty {
-                        accContent += c
-                        onEvent(StreamChunkEvent(kind: .token(c)))
+                    if let choices = obj["choices"] as? [[String: Any]], let firstChoice = choices.first {
+                        let container = (firstChoice["delta"] as? [String: Any]) ?? (firstChoice["message"] as? [String: Any]) ?? [:]
+                        if let r = (container["reasoning"] as? String) ?? (container["reasoning_content"] as? String), !r.isEmpty {
+                            accReasoning += r
+                            onEvent(StreamChunkEvent(kind: .reasoning(r)))
+                        }
+                        let extracted = await extractTextAndImages(fromContainer: container)
+                        for img in extracted.images {
+                            emittedImages += 1
+                            onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
+                        }
+                        if !extracted.text.isEmpty {
+                            accContent += extracted.text
+                            onEvent(StreamChunkEvent(kind: .token(extracted.text)))
+                        }
                     }
                 }
             } else {
@@ -670,15 +728,38 @@ final class ProviderRouter {
                             accReasoning = r
                             onEvent(StreamChunkEvent(kind: .reasoning(r)))
                         }
-                        if let c = msg["content"] as? String, !c.isEmpty {
-                            accContent = c
-                            onEvent(StreamChunkEvent(kind: .token(c)))
+                        let extracted = await extractTextAndImages(fromContainer: msg)
+                        for img in extracted.images {
+                            emittedImages += 1
+                            onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
                         }
+                        if !extracted.text.isEmpty {
+                            accContent = extracted.text
+                            onEvent(StreamChunkEvent(kind: .token(extracted.text)))
+                        }
+                    }
+                    // Also handle raw Gemini `candidates` format or OpenAI `data` image format
+                    let extraRoot = await extractRootImages(from: obj)
+                    for img in extraRoot {
+                        emittedImages += 1
+                        onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
                     }
                 }
             }
 
-            if accContent.isEmpty && !accReasoning.isEmpty {
+            // If SSE streamed markdown data-URI image(s) in chunks, extract them cleanly now
+            if emittedImages == 0 && (accContent.contains("data:image/") || accContent.contains("![")) {
+                let mdExtracted = await extractMarkdownImages(from: accContent)
+                if !mdExtracted.images.isEmpty {
+                    for img in mdExtracted.images {
+                        emittedImages += 1
+                        onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
+                    }
+                    accContent = mdExtracted.cleanedText
+                }
+            }
+
+            if accContent.isEmpty && emittedImages == 0 && !accReasoning.isEmpty {
                 accContent = accReasoning
                 onEvent(StreamChunkEvent(kind: .token(accReasoning)))
             }
@@ -689,6 +770,206 @@ final class ProviderRouter {
         throw lastError
     }
 
+    private func generateImageViaImagesEndpoint(
+        provider: AetherProvider,
+        base: String,
+        key: String?,
+        model: String,
+        messages: [WireChatMessage],
+        onEvent: @escaping (StreamChunkEvent) -> Void
+    ) async throws -> CompletionSummary {
+        let prompt = messages.last(where: { $0.role == "user" })?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !prompt.isEmpty else { throw RouterError.emptyRequest }
+        let rootBase = base.replacingOccurrences(of: "/chat/completions", with: "")
+        guard let url = URL(string: rootBase + "/images/generations") else {
+            throw RouterError.invalidEndpoint(provider)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = key, !key.isEmpty {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        let body: [String: Any] = [
+            "model": model,
+            "prompt": prompt,
+            "n": 1
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await streamSession.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw RouterError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0, extractErrorMessage(from: data))
+        }
+        onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: model)))
+        let imgs = await extractRootImages(from: obj)
+        guard !imgs.isEmpty else {
+            throw RouterError.httpStatus(200, "Изображение не найдено в ответе /images/generations")
+        }
+        for img in imgs {
+            onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
+        }
+        return CompletionSummary(provider: provider, model: model, content: "", reasoning: "")
+    }
+
+    private func extractTextAndImages(fromContainer container: [String: Any]) async -> (text: String, images: [(base64: String, mimeType: String)]) {
+        var textOut = ""
+        var imagesOut: [(base64: String, mimeType: String)] = []
+
+        // 1. OpenRouter / CloudCompute / Gemini Image `images: [...]` array
+        if let imgs = container["images"] as? [Any] {
+            for item in imgs {
+                if let resolved = await resolveImageEntry(item) {
+                    imagesOut.append(resolved)
+                }
+            }
+        }
+
+        // 2. `content` as String OR Array of multimodal parts
+        if let str = container["content"] as? String, !str.isEmpty {
+            if str.contains("data:image/") || str.contains("![") {
+                let parsed = await extractMarkdownImages(from: str)
+                textOut += parsed.cleanedText
+                imagesOut.append(contentsOf: parsed.images)
+            } else {
+                textOut += str
+            }
+        } else if let parts = container["content"] as? [[String: Any]] {
+            for part in parts {
+                if let txt = part["text"] as? String, !txt.isEmpty {
+                    textOut += txt
+                }
+                if let resolved = await resolveImageEntry(part) {
+                    imagesOut.append(resolved)
+                }
+            }
+        }
+
+        // 3. Direct `b64_json` / `image_url` / `inline_data` on container itself
+        if let resolved = await resolveImageEntry(container) {
+            imagesOut.append(resolved)
+        }
+
+        return (textOut, imagesOut)
+    }
+
+    private func extractRootImages(from obj: [String: Any]) async -> [(base64: String, mimeType: String)] {
+        var out: [(base64: String, mimeType: String)] = []
+        if let dataArr = obj["data"] as? [Any] {
+            for item in dataArr {
+                if let resolved = await resolveImageEntry(item) {
+                    out.append(resolved)
+                }
+            }
+        }
+        if let candidates = obj["candidates"] as? [[String: Any]] {
+            for cand in candidates {
+                if let content = cand["content"] as? [String: Any],
+                   let parts = content["parts"] as? [[String: Any]] {
+                    for part in parts {
+                        if let resolved = await resolveImageEntry(part) {
+                            out.append(resolved)
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private func resolveImageEntry(_ raw: Any) async -> (base64: String, mimeType: String)? {
+        if let str = raw as? String {
+            return await resolveImageURLOrDataURI(str)
+        }
+        guard let dict = raw as? [String: Any] else { return nil }
+
+        if let b64 = (dict["b64_json"] as? String) ?? (dict["base64"] as? String), !b64.isEmpty {
+            let (clean, mime) = sanitizeBase64(b64, fallbackMime: dict["mime_type"] as? String)
+            return (clean, mime)
+        }
+        if let imgUrlObj = dict["image_url"] as? [String: Any], let urlStr = imgUrlObj["url"] as? String {
+            return await resolveImageURLOrDataURI(urlStr)
+        }
+        if let imgUrlStr = dict["image_url"] as? String {
+            return await resolveImageURLOrDataURI(imgUrlStr)
+        }
+        if let inline = (dict["inline_data"] as? [String: Any]) ?? (dict["inlineData"] as? [String: Any]),
+           let dataStr = inline["data"] as? String, !dataStr.isEmpty {
+            let mime = (inline["mime_type"] as? String) ?? (inline["mimeType"] as? String) ?? "image/png"
+            let (clean, finalMime) = sanitizeBase64(dataStr, fallbackMime: mime)
+            return (clean, finalMime)
+        }
+        if let source = dict["source"] as? [String: Any],
+           let dataStr = source["data"] as? String, !dataStr.isEmpty {
+            let mime = (source["media_type"] as? String) ?? "image/png"
+            let (clean, finalMime) = sanitizeBase64(dataStr, fallbackMime: mime)
+            return (clean, finalMime)
+        }
+        if let urlStr = dict["url"] as? String, (urlStr.hasPrefix("data:image/") || urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://")) {
+            return await resolveImageURLOrDataURI(urlStr)
+        }
+        return nil
+    }
+
+    private func resolveImageURLOrDataURI(_ raw: String) async -> (base64: String, mimeType: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("data:image/") && trimmed.contains("base64,") {
+            let (clean, mime) = sanitizeBase64(trimmed, fallbackMime: "image/png")
+            return clean.isEmpty ? nil : (clean, mime)
+        }
+        if (trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")), let url = URL(string: trimmed) {
+            if let (data, resp) = try? await quickSession.data(from: url),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               !data.isEmpty {
+                let mime = http.mimeType ?? "image/png"
+                return (data.base64EncodedString(), mime)
+            }
+        }
+        return nil
+    }
+
+    private func extractMarkdownImages(from raw: String) async -> (cleanedText: String, images: [(base64: String, mimeType: String)]) {
+        var cleaned = raw
+        var out: [(base64: String, mimeType: String)] = []
+
+        // Match Markdown images: ![alt](data:image/...;base64,...) or ![alt](https://...)
+        if let regex = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\((data:image/[^)]+|https?://[^\\s)]+)\\)", options: []) {
+            let ns = cleaned as NSString
+            let matches = regex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                if m.numberOfRanges >= 2 {
+                    let target = ns.substring(with: m.range(at: 1))
+                    if let resolved = await resolveImageURLOrDataURI(target) {
+                        out.insert(resolved, at: 0)
+                        if let swiftRange = Range(m.range, in: cleaned) {
+                            cleaned.removeSubrange(swiftRange)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also catch raw data:image/...;base64,... not wrapped in markdown
+        if cleaned.contains("data:image/") {
+            if let regex = try? NSRegularExpression(pattern: "data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]+", options: []) {
+                let ns = cleaned as NSString
+                let matches = regex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length))
+                for m in matches.reversed() {
+                    let target = ns.substring(with: m.range)
+                    if let resolved = await resolveImageURLOrDataURI(target) {
+                        out.insert(resolved, at: 0)
+                        if let swiftRange = Range(m.range, in: cleaned) {
+                            cleaned.removeSubrange(swiftRange)
+                        }
+                    }
+                }
+            }
+        }
+
+        return (cleaned.trimmingCharacters(in: .whitespacesAndNewlines), out)
+    }
+
     private func buildChatBody(
         provider: AetherProvider,
         model: String,
@@ -697,7 +978,8 @@ final class ProviderRouter {
         stream: Bool,
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
-        includeUsage: Bool = true
+        includeUsage: Bool = true,
+        includeModalities: Bool = false
     ) throws -> Data {
         var jsonMessages: [[String: Any]] = []
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
@@ -729,6 +1011,9 @@ final class ProviderRouter {
             "messages": jsonMessages,
             "stream": stream
         ]
+        if includeModalities {
+            body["modalities"] = ["image", "text"]
+        }
         if let temp = temperature {
             body["temperature"] = temp
         }
@@ -836,7 +1121,7 @@ final class ProviderRouter {
             return list
         }
 
-        let skip = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "moderation", "embed", "rerank", "ocr", "voxtral", "transcribe", "imagen", "veo-", "lyria", "aqa"]
+        let skip = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "moderation", "embed", "rerank", "ocr", "voxtral", "transcribe", "veo-", "lyria", "aqa"]
         let fbMap = Dictionary(uniqueKeysWithValues: fallback.map { ($0.id, $0) })
         var seen = Set<String>()
         var out: [AetherModelInfo] = []

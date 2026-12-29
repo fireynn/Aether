@@ -130,6 +130,7 @@ struct MobileChatMessage: Codable, Identifiable {
     var reasoningEffort: String? = nil
     var imageBase64: String?
     var imageMimeType: String?
+    var generatedImages: [String]? = nil
     var attachmentName: String? = nil
     var promptTokens: Int? = nil
     var completionTokens: Int? = nil
@@ -659,6 +660,30 @@ final class MobileChatStore: ObservableObject {
                             self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
                             self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
                             self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+                        case .image(let b64, _):
+                            var storedB64 = b64
+                            if b64.count > 2_800_000,
+                               let rawData = Data(base64Encoded: b64),
+                               let uiImg = UIImage(data: rawData),
+                               let compressed = uiImg.jpegData(compressionQuality: 0.88) {
+                                storedB64 = compressed.base64EncodedString()
+                            }
+                            var imgs = self.conversations[cIdx].messages[mIdx].generatedImages ?? []
+                            if !imgs.contains(storedB64) {
+                                imgs.append(storedB64)
+                                self.conversations[cIdx].messages[mIdx].generatedImages = imgs
+                            }
+                            // Strip raw inline data:image markdown if SSE streamed it before extraction
+                            if self.conversations[cIdx].messages[mIdx].content.contains("data:image/") {
+                                var cleaned = self.conversations[cIdx].messages[mIdx].content
+                                if let rx = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\(data:image/[^)]+\\)|data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]+", options: []) {
+                                    cleaned = rx.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "")
+                                }
+                                self.conversations[cIdx].messages[mIdx].content = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            let calc = computeCurrentRub()
+                            self.activeTurnLiveRub = calc.rub
+                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                         case .usage(let pTok, let cTok, let usd):
                             if pTok > 0 { exactPromptToks = pTok }
                             if cTok > 0 { exactCompToks = cTok }
@@ -692,7 +717,12 @@ final class MobileChatStore: ObservableObject {
                 if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                    let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
                     finalText = self.conversations[cIdx].messages[mIdx].content
-                    if !finalText.isEmpty && !finalText.hasPrefix("Ошибка:") && finalText != "Генерация остановлена." {
+                    let hasImages = !(self.conversations[cIdx].messages[mIdx].generatedImages?.isEmpty ?? true)
+                    if finalText.isEmpty && !hasImages {
+                        self.conversations[cIdx].messages[mIdx].content = "Модель завершила ответ без текста и изображения. Попробуйте уточнить запрос или сменить провайдера."
+                        finalText = self.conversations[cIdx].messages[mIdx].content
+                    }
+                    if (!finalText.isEmpty || hasImages) && !finalText.hasPrefix("Ошибка:") && finalText != "Генерация остановлена." {
                         let calc = computeCurrentRub()
                         self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
                         self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok

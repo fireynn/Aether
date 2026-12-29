@@ -393,6 +393,12 @@ enum ModelCatalogParser {
 
         switch brand {
         case "Google":
+            if s.contains("nano-banana") || s.contains("nano banana") || s.contains("nanobanana") {
+                return "Nano Banana"
+            }
+            if s.contains("imagen") {
+                return "Imagen"
+            }
             if s.contains("gemma") {
                 if matchesVersion(s, "4") { return "Gemma 4" }
                 if matchesVersion(s, "3") { return "Gemma 3" }
