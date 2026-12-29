@@ -1386,11 +1386,11 @@ final class ProviderRouter {
                 var errData = Data()
                 for try await b in bytes { errData.append(b); if errData.count >= 4096 { break } }
                 let errMsg = extractErrorMessage(from: errData)
-                if http.statusCode == 400 && reasoningEffort != nil && errMsg.lowercased().contains("thinking") {
-                    return try await streamAnthropicMessages(
+                if http.statusCode == 400 && reasoningEffort != nil && errMsg.lowercased().contains("reasoning") {
+                    return try await streamOpenAIResponses(
                         provider: provider, model: model, systemPrompt: systemPrompt,
-                        messages: messages, temperature: temperature, reasoningEffort: nil,
-                        maxTokens: maxTokens, onEvent: onEvent
+                        messages: messages, reasoningEffort: nil,
+                        enableWebSearch: enableWebSearch, maxTokens: maxTokens, onEvent: onEvent
                     )
                 }
                 lastErr = RouterError.httpStatus(http.statusCode, errMsg)
