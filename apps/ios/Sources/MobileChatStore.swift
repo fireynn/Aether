@@ -616,6 +616,7 @@ final class MobileChatStore: ObservableObject {
             var exactUsdCost: Double? = nil
             var liveContentChars = 0
             var liveReasoningChars = 0
+            var generatedImgCount = 0
 
             func computeCurrentRub() -> (rub: Double, pTok: Int, cTok: Int) {
                 let pTok = exactPromptToks ?? estPromptTokens
@@ -630,8 +631,17 @@ final class MobileChatStore: ObservableObject {
                     modelId: resolvedModelId,
                     info: info
                 )
-                let usd = (Double(pTok) / 1_000_000.0) * rates.input + (Double(cTok) / 1_000_000.0) * rates.output
-                return (usd * rubRate, pTok, cTok)
+                let tokenUsd = (Double(pTok) / 1_000_000.0) * rates.input + (Double(cTok) / 1_000_000.0) * rates.output
+                if generatedImgCount > 0 {
+                    let perImgUsd = AetherModelInfo.effectiveImagePriceUsd(
+                        providerRaw: resolvedProviderRaw,
+                        modelId: resolvedModelId,
+                        info: info
+                    )
+                    let minImgUsd = (Double(pTok) / 1_000_000.0) * rates.input + Double(generatedImgCount) * perImgUsd
+                    return (max(tokenUsd, minImgUsd) * rubRate, pTok, cTok)
+                }
+                return (tokenUsd * rubRate, pTok, cTok)
             }
 
             do {
@@ -697,6 +707,7 @@ final class MobileChatStore: ObservableObject {
                             if !imgs.contains(storedB64) {
                                 imgs.append(storedB64)
                                 self.conversations[cIdx].messages[mIdx].generatedImages = imgs
+                                generatedImgCount = imgs.count
                             }
                             // Strip raw inline data:image markdown if SSE streamed it before extraction
                             if self.conversations[cIdx].messages[mIdx].content.contains("data:image/") {

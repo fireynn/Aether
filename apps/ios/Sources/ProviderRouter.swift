@@ -57,6 +57,7 @@ struct AetherModelInfo: Codable {
     let contextLength: Int?
     let promptPricePerMillion: Double?
     let completionPricePerMillion: Double?
+    let imagePriceUsd: Double?
     let supportsReasoning: Bool?
 
     init(
@@ -66,6 +67,7 @@ struct AetherModelInfo: Codable {
         contextLength: Int?,
         promptPricePerMillion: Double? = nil,
         completionPricePerMillion: Double? = nil,
+        imagePriceUsd: Double? = nil,
         supportsReasoning: Bool? = nil
     ) {
         self.id = id
@@ -74,6 +76,7 @@ struct AetherModelInfo: Codable {
         self.contextLength = contextLength
         self.promptPricePerMillion = promptPricePerMillion
         self.completionPricePerMillion = completionPricePerMillion
+        self.imagePriceUsd = imagePriceUsd
         self.supportsReasoning = supportsReasoning
     }
 
@@ -152,6 +155,13 @@ struct AetherModelInfo: Codable {
         if m.contains("opus") { return (15.0, 75.0) }
         if m.contains("sonnet") || m.contains("fable") { return (3.0, 15.0) }
         if m.contains("haiku") { return (0.80, 4.0) }
+        if isImageGenerationModel(id: modelId) {
+            if m.contains("pro") || m.contains("gpt-image") || m.contains("dall-e-3") {
+                return (1.25, 60.0)
+            }
+            // Gemini Flash Image / Nano Banana / Imagen: ~$30/1M image output tokens (~$0.04 / ~3.70 ₽ per image)
+            return (0.30, 30.0)
+        }
         if m.contains("gpt-5") && m.contains("mini") { return (0.35, 1.40) }
         if m.contains("gpt-5") { return (2.0, 10.0) }
         if m.contains("gpt-4o-mini") { return (0.15, 0.60) }
@@ -174,6 +184,27 @@ struct AetherModelInfo: Codable {
         return (0.50, 1.50)
     }
 
+    static func effectiveImagePriceUsd(
+        providerRaw: String,
+        modelId: String,
+        info: AetherModelInfo?
+    ) -> Double {
+        if let explicit = info?.imagePriceUsd, explicit > 0 {
+            return explicit
+        }
+        let p = providerRaw.lowercased()
+        let m = modelId.lowercased()
+        let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
+        if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
+            return 0
+        }
+        if m.contains("pro") || m.contains("gpt-image") || m.contains("dall-e-3") || m.contains("4k") {
+            return 0.08
+        }
+        // Standard Nano Banana / Gemini Flash Image / Flux / Imagen (~$0.04 = ~3.70 ₽ per image)
+        return 0.04
+    }
+
     static func formatRubPrice(_ rub: Double) -> String {
         if rub <= 0.00001 { return "0 ₽" }
         if rub < 0.01 { return String(format: "%.3f ₽", rub) }
@@ -183,6 +214,13 @@ struct AetherModelInfo: Codable {
     }
 
     static func formatRatesBadgeRub(providerRaw: String, modelId: String, info: AetherModelInfo?, rubPerUsd: Double) -> (badge: String, isFree: Bool) {
+        if isImageGenerationModel(id: modelId, name: info?.name ?? "") {
+            let imgUsd = effectiveImagePriceUsd(providerRaw: providerRaw, modelId: modelId, info: info)
+            if imgUsd <= 0 {
+                return ("Бесплатно", true)
+            }
+            return ("~\(formatRubPrice(imgUsd * rubPerUsd))/карт.", false)
+        }
         let rates = effectiveRatesPerMillion(providerRaw: providerRaw, modelId: modelId, info: info)
         if rates.input == 0 && rates.output == 0 {
             return ("Бесплатно", true)
@@ -1729,9 +1767,10 @@ final class ProviderRouter {
                 let pricing = item["pricing"] as? [String: Any]
                 let promptPerTok = Self.parseDouble(pricing?["prompt"])
                 let compPerTok = Self.parseDouble(pricing?["completion"])
+                let imgPrice = Self.parseDouble(pricing?["image"])
                 let promptPerM = promptPerTok.map { $0 >= 0 ? $0 * 1_000_000.0 : 0 }
                 let compPerM = compPerTok.map { $0 >= 0 ? $0 * 1_000_000.0 : 0 }
-                let isZero = (promptPerTok == 0 && compPerTok == 0)
+                let isZero = (promptPerTok == 0 && compPerTok == 0 && (imgPrice ?? 0) == 0)
                 let isFree = id.hasSuffix(":free") || isZero
 
                 let arch = item["architecture"] as? [String: Any]
@@ -1748,6 +1787,7 @@ final class ProviderRouter {
                     contextLength: item["context_length"] as? Int,
                     promptPricePerMillion: isFree ? 0 : promptPerM,
                     completionPricePerMillion: isFree ? 0 : compPerM,
+                    imagePriceUsd: isFree ? 0 : imgPrice,
                     supportsReasoning: isReasoning
                 )
                 if isFree { free.append(entry) } else { paid.append(entry) }
@@ -1789,15 +1829,19 @@ final class ProviderRouter {
                 (low.contains("vision") || low.contains("llama-4") || low.contains("qwen3.8") || low.contains("gemma-4") || low.contains("-vl") || low.contains("pixtral") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("gpt-5") || low.contains("claude-") || low.contains("gemini") || low.contains("fable"))
             let ctx = (item["context_length"] as? Int) ?? (item["context_window"] as? Int) ?? (item["max_context_length"] as? Int) ?? (item["inputTokenLimit"] as? Int) ?? known?.contextLength
 
-            // Parse optional pricing from CloudCompute / custom OpenAI catalogs (either per-token or per-1M)
+            // Parse optional pricing from CloudCompute / custom OpenAI catalogs (either per-token or per-1M + per-image)
             var pPerM: Double? = known?.promptPricePerMillion
             var cPerM: Double? = known?.completionPricePerMillion
+            var imgUsd: Double? = known?.imagePriceUsd
             if let pricing = item["pricing"] as? [String: Any] {
                 if let pRaw = Self.parseDouble(pricing["prompt"] ?? pricing["input"]) {
                     pPerM = pRaw < 0.01 ? pRaw * 1_000_000.0 : pRaw
                 }
                 if let cRaw = Self.parseDouble(pricing["completion"] ?? pricing["output"]) {
                     cPerM = cRaw < 0.01 ? cRaw * 1_000_000.0 : cRaw
+                }
+                if let iRaw = Self.parseDouble(pricing["image"] ?? pricing["per_image"]), iRaw > 0 {
+                    imgUsd = iRaw
                 }
             }
             let isReasoning = (caps?["reasoning"] as? Bool) ?? known?.supportsReasoning ?? AetherModelInfo.detectReasoning(id: id, name: displayName)
@@ -1810,6 +1854,7 @@ final class ProviderRouter {
                     contextLength: ctx,
                     promptPricePerMillion: pPerM,
                     completionPricePerMillion: cPerM,
+                    imagePriceUsd: imgUsd,
                     supportsReasoning: isReasoning
                 )
             )
