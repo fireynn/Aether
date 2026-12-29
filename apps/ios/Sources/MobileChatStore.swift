@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import UIKit
 
 struct MobileDocumentAttachment {
@@ -201,6 +202,7 @@ final class MobileChatStore: ObservableObject {
     @Published var liveModelsByProvider: [AetherProvider: [AetherModelInfo]] = [:]
     @Published var isLoadingModels: Bool = false
     @Published var activeTurnLiveRub: Double = 0.0
+    @Published var statusPhaseText: String = ""
 
     var onAssistantCompleted: ((String, String) -> Void)?
 
@@ -499,6 +501,7 @@ final class MobileChatStore: ObservableObject {
         attachmentName: String? = nil,
         attachmentBase64: String? = nil,
         attachmentMimeType: String? = nil,
+        webSearchEnabled: Bool = false,
         router: ProviderRouter
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -552,6 +555,7 @@ final class MobileChatStore: ObservableObject {
 
         isStreaming = true
         activeTurnLiveRub = 0.0
+        statusPhaseText = webSearchEnabled ? "Ищу в интернете…" : (AetherModelInfo.isImageGenerationModel(id: model) ? "Рисую изображение…" : "Думаю…")
         haptic(.light)
 
         var wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
@@ -562,7 +566,7 @@ final class MobileChatStore: ObservableObject {
             return WireChatMessage(role: m.role, content: m.content, images: imgs)
         }
 
-        // If a text/code/image document was attached for an API provider, include it in the latest wire message
+        // Extract attached image / PDF (via PDFKit!) / text / code file so EVERY AI model can read it
         if let docB64 = attachmentBase64, !docB64.isEmpty, let lastIdx = wireMessages.indices.last {
             let docName = attachmentName ?? "document"
             let docMime = (attachmentMimeType ?? "application/octet-stream").lowercased()
@@ -571,16 +575,22 @@ final class MobileChatStore: ObservableObject {
                 var imgs = prev.images ?? []
                 imgs.append(WireImageInput(base64: docB64, mimeType: docMime))
                 wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content, images: imgs)
-            } else if let rawData = Data(base64Encoded: docB64),
-                      rawData.count <= 150_000,
-                      let utf8 = String(data: rawData, encoding: .utf8),
-                      !utf8.contains("\0") {
-                let extra = "\n\n[Прикреплённый файл: \(docName)]\n```\n\(utf8)\n```"
-                wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + extra, images: prev.images)
             } else if let rawData = Data(base64Encoded: docB64) {
-                let kb = max(1, rawData.count / 1024)
-                let note = "\n\n[Прикреплён бинарный файл: \(docName) (\(kb) КБ, \(docMime))]"
-                wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + note, images: prev.images)
+                if docMime.contains("pdf") || docName.lowercased().hasSuffix(".pdf"),
+                   let pdfText = Self.extractPDFText(from: rawData), !pdfText.isEmpty {
+                    let clipped = String(pdfText.prefix(120_000))
+                    let extra = "\n\n[Содержимое PDF-документа «\(docName)»]\n\(clipped)"
+                    wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + extra, images: prev.images)
+                } else if rawData.count <= 200_000,
+                          let utf8 = String(data: rawData, encoding: .utf8),
+                          !utf8.contains("\0") {
+                    let extra = "\n\n[Прикреплённый файл: \(docName)]\n```\n\(utf8)\n```"
+                    wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + extra, images: prev.images)
+                } else {
+                    let kb = max(1, rawData.count / 1024)
+                    let note = "\n\n[Прикреплён бинарный файл: \(docName) (\(kb) КБ, \(docMime))]"
+                    wireMessages[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + note, images: prev.images)
+                }
             }
         }
 
@@ -625,13 +635,28 @@ final class MobileChatStore: ObservableObject {
             }
 
             do {
+                var finalWire = wireMessages
+                let shouldRunWebSearch = webSearchEnabled && !trimmed.isEmpty && !AetherModelInfo.isImageGenerationModel(id: model)
+                if shouldRunWebSearch {
+                    let hits = await WebSearchService.search(query: trimmed, maxResults: 5)
+                    let block = WebSearchService.formatContextBlock(query: trimmed, hits: hits)
+                    if !block.isEmpty, let lastIdx = finalWire.indices.last {
+                        let prev = finalWire[lastIdx]
+                        finalWire[lastIdx] = WireChatMessage(role: prev.role, content: prev.content + "\n\n" + block, images: prev.images)
+                    }
+                    DispatchQueue.main.async {
+                        self.statusPhaseText = hits.isEmpty ? "Думаю…" : "Найдено \(hits.count) ист. · пишу ответ…"
+                    }
+                }
+
                 _ = try await router.streamCompletion(
                     providerRaw: providerRaw,
                     model: model,
                     systemPrompt: systemPrompt,
-                    messages: wireMessages,
+                    messages: finalWire,
                     temperature: temp,
-                    reasoningEffort: effort == "auto" ? nil : effort
+                    reasoningEffort: effort == "auto" ? nil : effort,
+                    enableWebSearch: webSearchEnabled
                 ) { event in
                     DispatchQueue.main.async {
                         guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
@@ -741,6 +766,7 @@ final class MobileChatStore: ObservableObject {
                     }
                 }
                 self.activeTurnLiveRub = 0.0
+                self.statusPhaseText = ""
                 self.isStreaming = false
                 self.endBackgroundStreamTask()
                 self.saveConversations()
@@ -769,11 +795,39 @@ final class MobileChatStore: ObservableObject {
         )
     }
 
+    func editAndResend(messageId: String, newPrompt: String, router: ProviderRouter) {
+        let clean = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !isStreaming, let idx = activeIndex() else { return }
+        guard let msgIdx = conversations[idx].messages.firstIndex(where: { $0.id == messageId }) else { return }
+        let orig = conversations[idx].messages[msgIdx]
+        conversations[idx].messages.removeSubrange(msgIdx...)
+        saveConversations()
+        send(
+            prompt: clean,
+            imageBase64: orig.imageBase64,
+            imageMimeType: orig.imageMimeType,
+            router: router
+        )
+    }
+
+    private static func extractPDFText(from data: Data) -> String? {
+        guard let doc = PDFDocument(data: data) else { return nil }
+        let maxPages = min(doc.pageCount, 40)
+        var pages: [String] = []
+        for i in 0..<maxPages {
+            if let page = doc.page(at: i), let txt = page.string?.trimmingCharacters(in: .whitespacesAndNewlines), !txt.isEmpty {
+                pages.append("--- Стр. \(i + 1) ---\n\(txt)")
+            }
+        }
+        return pages.isEmpty ? nil : pages.joined(separator: "\n\n")
+    }
+
     func stopStreaming() {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
         activeTurnLiveRub = 0.0
+        statusPhaseText = ""
         endBackgroundStreamTask()
     }
 

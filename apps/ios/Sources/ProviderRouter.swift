@@ -288,6 +288,9 @@ final class ProviderRouter {
     }
 
     func isReady(_ provider: AetherProvider) -> Bool {
+        if provider == .sub2api {
+            return !normalizedBaseURL(for: .sub2api).isEmpty && !keyStore.effectiveKeys(for: .sub2api).isEmpty
+        }
         if provider == .custom {
             return !normalizedBaseURL(for: .custom).isEmpty
         }
@@ -295,13 +298,58 @@ final class ProviderRouter {
     }
 
     func normalizedBaseURL(for provider: AetherProvider) -> String {
-        let raw = provider == .custom ? keyStore.customBaseURL : provider.defaultBaseURL
+        let raw: String
+        switch provider {
+        case .sub2api: raw = keyStore.sub2apiBaseURL
+        case .custom: raw = keyStore.customBaseURL
+        default: raw = provider.defaultBaseURL
+        }
         var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while out.hasSuffix("/") { out.removeLast() }
+        if provider == .sub2api && !out.isEmpty {
+            // Strip endpoint suffixes if user pasted full chat/responses/messages URL
+            let suffixes = ["/chat/completions", "/responses", "/messages"]
+            for sfx in suffixes {
+                if out.lowercased().hasSuffix(sfx) {
+                    out = String(out.dropLast(sfx.count))
+                    while out.hasSuffix("/") { out.removeLast() }
+                }
+            }
+            // Auto-append /v1 when user pasted bare host like https://sub2api.example.com
+            if !out.lowercased().hasSuffix("/v1") && !out.lowercased().contains("/v1/") && !out.lowercased().hasSuffix("/v1beta") {
+                out += "/v1"
+            }
+        }
         return out
     }
 
+    /// Returns origin URL without `/api/v1` or `/v1` suffix (used for Anthropic `/v1/messages` and Gemini `/v1beta/models/...`).
+    func originURL(for provider: AetherProvider) -> String {
+        var base = normalizedBaseURL(for: provider)
+        let trimSuffixes = ["/chat/completions", "/api/v1", "/v1beta/openai", "/openai/v1", "/v1"]
+        for sfx in trimSuffixes {
+            if base.lowercased().hasSuffix(sfx) {
+                base = String(base.dropLast(sfx.count))
+                while base.hasSuffix("/") { base.removeLast() }
+                break
+            }
+        }
+        return base
+    }
+
+    func modelsEndpointURL(for provider: AetherProvider) -> String {
+        let base = normalizedBaseURL(for: provider)
+        if base.hasSuffix("/chat/completions") {
+            return String(base.dropLast("/chat/completions".count)) + "/models"
+        }
+        return base + "/models"
+    }
+
     func defaultModel(for provider: AetherProvider) -> String {
+        if provider == .sub2api {
+            let m = keyStore.sub2apiDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return m.isEmpty ? provider.defaultModel : m
+        }
         if provider == .custom {
             let custom = keyStore.customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
             return custom.isEmpty ? provider.defaultModel : custom
@@ -311,6 +359,9 @@ final class ProviderRouter {
 
     func fallbackModels(for provider: AetherProvider) -> [AetherModelInfo] {
         switch provider {
+        case .sub2api:
+            let m = defaultModel(for: .sub2api)
+            return [AetherModelInfo(id: m, name: "\(m) (sub2api)", supportsVision: true, contextLength: 200_000, supportsReasoning: true)]
         case .openrouter:
             return [
                 AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
@@ -420,7 +471,17 @@ final class ProviderRouter {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let first = keys.first, provider != .gemini { req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization") }
+        if let first = keys.first, provider != .gemini {
+            req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization")
+            if provider == .sub2api && keyStore.sub2apiCompatHeaders {
+                req.setValue(first, forHTTPHeaderField: "x-api-key")
+                req.setValue(first, forHTTPHeaderField: "x-goog-api-key")
+            }
+        }
+        if provider == .sub2api {
+            let grp = keyStore.sub2apiGroup
+            if !grp.isEmpty { req.setValue(grp, forHTTPHeaderField: "X-Group") }
+        }
         if provider == .openrouter {
             req.setValue("https://aether.local", forHTTPHeaderField: "HTTP-Referer")
             req.setValue("Aether", forHTTPHeaderField: "X-Title")
@@ -448,6 +509,7 @@ final class ProviderRouter {
         messages: [WireChatMessage],
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
+        enableWebSearch: Bool = false,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let hasImages = messages.contains { !($0.images ?? []).isEmpty }
@@ -469,13 +531,14 @@ final class ProviderRouter {
             var failures: [String] = []
             for (p, m) in candidates {
                 do {
-                    return try await streamSingleProvider(
+                    return try await dispatchProvider(
                         provider: p,
                         model: m,
                         systemPrompt: systemPrompt,
                         messages: messages,
                         temperature: temperature,
                         reasoningEffort: reasoningEffort,
+                        enableWebSearch: enableWebSearch,
                         onEvent: onEvent
                     )
                 } catch {
@@ -488,15 +551,166 @@ final class ProviderRouter {
         let provider = AetherProvider(rawValue: providerRaw.lowercased()) ?? .openrouter
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetModel = cleanModel.isEmpty ? defaultModel(for: provider) : cleanModel
-        return try await streamSingleProvider(
+        return try await dispatchProvider(
             provider: provider,
             model: targetModel,
             systemPrompt: systemPrompt,
             messages: messages,
             temperature: temperature,
             reasoningEffort: reasoningEffort,
+            enableWebSearch: enableWebSearch,
             onEvent: onEvent
         )
+    }
+
+    /// Routes to the best protocol for `sub2api`, `CloudCompute`, `Custom`, and standard providers,
+    /// with automatic 404 recovery across Chat Completions / Responses / Anthropic Messages / Gemini Native.
+    private func dispatchProvider(
+        provider: AetherProvider,
+        model: String,
+        systemPrompt: String?,
+        messages: [WireChatMessage],
+        temperature: Double? = nil,
+        reasoningEffort: String? = nil,
+        enableWebSearch: Bool = false,
+        onEvent: @escaping (StreamChunkEvent) -> Void
+    ) async throws -> CompletionSummary {
+        let effectiveSearch = enableWebSearch || (provider == .sub2api && keyStore.sub2apiNativeSearch)
+
+        // Respect explicit sub2api protocol selection if set
+        if provider == .sub2api {
+            switch keyStore.sub2apiProtocolMode {
+            case .responses:
+                if let res = try? await streamOpenAIResponses(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, reasoningEffort: reasoningEffort,
+                    enableWebSearch: effectiveSearch, onEvent: onEvent
+                ) {
+                    return res
+                }
+            case .anthropic:
+                if let res = try? await streamAnthropicMessages(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, onEvent: onEvent
+                ) {
+                    return res
+                }
+            case .gemini:
+                if let res = try? await streamGeminiNative(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                ) {
+                    return res
+                }
+            case .auto, .chat:
+                break
+            }
+        }
+
+        // Default primary path: OpenAI Chat Completions (handles 95% of models + vision + streaming)
+        do {
+            return try await streamSingleProvider(
+                provider: provider,
+                model: model,
+                systemPrompt: systemPrompt,
+                messages: messages,
+                temperature: temperature,
+                reasoningEffort: reasoningEffort,
+                enableWebSearch: effectiveSearch,
+                onEvent: onEvent
+            )
+        } catch let err as RouterError {
+            // Smart 404 / endpoint-mismatch recovery for the EXACT selected model (never switches models!)
+            guard case .httpStatus(let code, let detail) = err,
+                  [400, 404, 405, 422, 501].contains(code) else {
+                throw err
+            }
+            let lowDetail = detail.lowercased()
+            let looksLikeEndpointOrModelNotFound =
+                code == 404 || code == 405 || code == 501 ||
+                lowDetail.contains("not found") ||
+                lowDetail.contains("responses") ||
+                lowDetail.contains("unsupported") ||
+                lowDetail.contains("invalid_request") ||
+                lowDetail.contains("does not exist") ||
+                lowDetail.contains("not a chat model")
+
+            guard looksLikeEndpointOrModelNotFound else { throw err }
+
+            // 1. If model has "brand/" prefix (e.g. "google/gemini-4-argon"), retry /chat/completions without prefix
+            if let slashIdx = model.firstIndex(of: "/") {
+                let stripped = String(model[model.index(after: slashIdx)...])
+                if !stripped.isEmpty && stripped != model {
+                    if let res = try? await streamSingleProvider(
+                        provider: provider, model: stripped, systemPrompt: systemPrompt,
+                        messages: messages, temperature: temperature,
+                        reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                    ) {
+                        return res
+                    }
+                }
+            }
+
+            let lowModel = model.lowercased()
+
+            // 2. Try OpenAI Responses API (/responses — Codex / GPT-5 / CloudCompute / sub2api)
+            if let res = try? await streamOpenAIResponses(
+                provider: provider, model: model, systemPrompt: systemPrompt,
+                messages: messages, reasoningEffort: reasoningEffort,
+                enableWebSearch: effectiveSearch, onEvent: onEvent
+            ) {
+                return res
+            }
+
+            // 3. If Anthropic/Claude/Fable model -> try Anthropic Messages API (/v1/messages)
+            if lowModel.contains("claude") || lowModel.contains("fable") || lowModel.contains("anthropic") {
+                if let res = try? await streamAnthropicMessages(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, onEvent: onEvent
+                ) {
+                    return res
+                }
+            }
+
+            // 4. If Google/Gemini/Argon/Neon/Nano Banana -> try Gemini Native API (/v1beta/models/{model}:generateContent)
+            if lowModel.contains("gemini") || lowModel.contains("argon") || lowModel.contains("neon") ||
+                lowModel.contains("carbon") || lowModel.contains("helium") || lowModel.contains("nano-banana") ||
+                lowModel.contains("nanobanana") || lowModel.contains("google/") || provider == .gemini {
+                if let res = try? await streamGeminiNative(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                ) {
+                    return res
+                }
+            }
+
+            throw err
+        }
+    }
+
+    private func applyCommonHeaders(to req: inout URLRequest, provider: AetherProvider, key: String?) {
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = key, !key.isEmpty {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            if provider == .sub2api && keyStore.sub2apiCompatHeaders {
+                req.setValue(key, forHTTPHeaderField: "x-api-key")
+                req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            }
+        }
+        if provider == .sub2api {
+            let grp = keyStore.sub2apiGroup
+            if !grp.isEmpty {
+                req.setValue(grp, forHTTPHeaderField: "X-Group")
+            }
+        }
+        if provider == .openrouter {
+            req.setValue("https://aether.local", forHTTPHeaderField: "HTTP-Referer")
+            req.setValue("Aether", forHTTPHeaderField: "X-Title")
+        }
     }
 
     private func streamSingleProvider(
@@ -508,6 +722,7 @@ final class ProviderRouter {
         reasoningEffort: String? = nil,
         includeUsage: Bool = true,
         includeModalities: Bool = true,
+        enableWebSearch: Bool = false,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
@@ -541,14 +756,7 @@ final class ProviderRouter {
         for (index, key) in candidates.enumerated() {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let key = key, !key.isEmpty {
-                req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            }
-            if provider == .openrouter {
-                req.setValue("https://aether.local", forHTTPHeaderField: "HTTP-Referer")
-                req.setValue("Aether", forHTTPHeaderField: "X-Title")
-            }
+            applyCommonHeaders(to: &req, provider: provider, key: key)
             req.httpBody = payloadData
 
             var bytes: URLSession.AsyncBytes?
@@ -810,6 +1018,436 @@ final class ProviderRouter {
             onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
         }
         return CompletionSummary(provider: provider, model: model, content: "", reasoning: "")
+    }
+
+    // MARK: - Protocol 2: OpenAI Responses API (/v1/responses — CloudCompute, sub2api, Codex, GPT-5)
+
+    private func streamOpenAIResponses(
+        provider: AetherProvider,
+        model: String,
+        systemPrompt: String?,
+        messages: [WireChatMessage],
+        reasoningEffort: String?,
+        enableWebSearch: Bool,
+        onEvent: @escaping (StreamChunkEvent) -> Void
+    ) async throws -> CompletionSummary {
+        let base = normalizedBaseURL(for: provider)
+        let rootBase = base.replacingOccurrences(of: "/chat/completions", with: "")
+        guard !rootBase.isEmpty, let url = URL(string: rootBase + "/responses") else {
+            throw RouterError.invalidEndpoint(provider)
+        }
+        let keys = keyStore.effectiveKeys(for: provider)
+        let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
+
+        var inputArr: [[String: Any]] = []
+        for msg in messages {
+            let imgs = (msg.images ?? []).filter { !$0.base64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if msg.role == "user" && !imgs.isEmpty {
+                var contentParts: [[String: Any]] = []
+                if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    contentParts.append(["type": "input_text", "text": msg.content])
+                }
+                for img in imgs {
+                    let (clean, mime) = sanitizeBase64(img.base64, fallbackMime: img.mimeType)
+                    contentParts.append(["type": "input_image", "image_url": "data:\(mime);base64,\(clean)"])
+                }
+                inputArr.append(["role": "user", "content": contentParts])
+            } else if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                inputArr.append(["role": msg.role, "content": msg.content])
+            }
+        }
+        guard !inputArr.isEmpty else { throw RouterError.emptyRequest }
+
+        var body: [String: Any] = [
+            "model": model,
+            "input": inputArr,
+            "stream": true
+        ]
+        if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
+            body["instructions"] = sys
+        }
+        if let eff = reasoningEffort?.lowercased(), eff != "auto", !eff.isEmpty {
+            body["reasoning"] = ["effort": eff == "xhigh" ? "high" : eff]
+        }
+        if enableWebSearch {
+            body["tools"] = [["type": "web_search_preview"]]
+        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
+
+        var lastErr: Error = RouterError.emptyRequest
+        for (idx, key) in candidates.enumerated() {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            applyCommonHeaders(to: &req, provider: provider, key: key)
+            req.httpBody = payload
+
+            let (bytes, resp) = try await streamSession.bytes(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw RouterError.httpStatus(0, "Некорректный HTTP-ответ (/responses)")
+            }
+            if !(200...299).contains(http.statusCode) {
+                var errData = Data()
+                for try await b in bytes { errData.append(b); if errData.count >= 4096 { break } }
+                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: errData))
+                if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
+                throw lastErr
+            }
+
+            var accContent = ""
+            var accReasoning = ""
+            var usedModel = model
+            var metaSent = false
+            let ctype = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+
+            if ctype.contains("text/event-stream") {
+                for try await rawLine in bytes.lines {
+                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard line.hasPrefix("data:") else { continue }
+                    let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                    if jsonStr == "[DONE]" || jsonStr.isEmpty { continue }
+                    guard let data = jsonStr.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+                    let evType = (obj["type"] as? String) ?? ""
+                    if !metaSent {
+                        if let respObj = obj["response"] as? [String: Any], let m = respObj["model"] as? String, !m.isEmpty {
+                            usedModel = m
+                        }
+                        metaSent = true
+                        onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
+                    }
+
+                    if evType == "response.output_text.delta", let delta = obj["delta"] as? String, !delta.isEmpty {
+                        accContent += delta
+                        onEvent(StreamChunkEvent(kind: .token(delta)))
+                    } else if (evType == "response.reasoning_summary_text.delta" || evType == "response.reasoning.delta"),
+                              let delta = obj["delta"] as? String, !delta.isEmpty {
+                        accReasoning += delta
+                        onEvent(StreamChunkEvent(kind: .reasoning(delta)))
+                    } else if evType == "response.completed",
+                              let respObj = obj["response"] as? [String: Any],
+                              let usage = respObj["usage"] as? [String: Any] {
+                        let pTok = Self.parseInt(usage["input_tokens"]) ?? Self.parseInt(usage["prompt_tokens"]) ?? 0
+                        let cTok = Self.parseInt(usage["output_tokens"]) ?? Self.parseInt(usage["completion_tokens"]) ?? 0
+                        if pTok > 0 || cTok > 0 {
+                            onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTok, completionTokens: cTok, exactUsdCost: nil)))
+                        }
+                    }
+                }
+            } else {
+                var fullData = Data()
+                for try await b in bytes { fullData.append(b) }
+                if let obj = try? JSONSerialization.jsonObject(with: fullData) as? [String: Any] {
+                    if let m = obj["model"] as? String, !m.isEmpty { usedModel = m }
+                    onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
+                    if let outTxt = obj["output_text"] as? String, !outTxt.isEmpty {
+                        accContent = outTxt
+                        onEvent(StreamChunkEvent(kind: .token(outTxt)))
+                    } else if let outputs = obj["output"] as? [[String: Any]] {
+                        for item in outputs {
+                            if let parts = item["content"] as? [[String: Any]] {
+                                for part in parts {
+                                    if let txt = part["text"] as? String, !txt.isEmpty {
+                                        accContent += txt
+                                        onEvent(StreamChunkEvent(kind: .token(txt)))
+                                    }
+                                    if let img = await resolveImageEntry(part) {
+                                        onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let usage = obj["usage"] as? [String: Any] {
+                        let pTok = Self.parseInt(usage["input_tokens"]) ?? 0
+                        let cTok = Self.parseInt(usage["output_tokens"]) ?? 0
+                        if pTok > 0 || cTok > 0 {
+                            onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTok, completionTokens: cTok, exactUsdCost: nil)))
+                        }
+                    }
+                }
+            }
+
+            return CompletionSummary(provider: provider, model: usedModel, content: accContent, reasoning: accReasoning)
+        }
+        throw lastErr
+    }
+
+    // MARK: - Protocol 3: Anthropic Messages API (/v1/messages — Claude / Fable on CloudCompute & sub2api)
+
+    private func streamAnthropicMessages(
+        provider: AetherProvider,
+        model: String,
+        systemPrompt: String?,
+        messages: [WireChatMessage],
+        temperature: Double?,
+        reasoningEffort: String?,
+        onEvent: @escaping (StreamChunkEvent) -> Void
+    ) async throws -> CompletionSummary {
+        let origin = originURL(for: provider)
+        guard !origin.isEmpty, let url = URL(string: origin + "/v1/messages") else {
+            throw RouterError.invalidEndpoint(provider)
+        }
+        let keys = keyStore.effectiveKeys(for: provider)
+        let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
+
+        var anthMsgs: [[String: Any]] = []
+        for msg in messages {
+            let role = msg.role == "assistant" ? "assistant" : "user"
+            let imgs = (msg.images ?? []).filter { !$0.base64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if role == "user" && !imgs.isEmpty {
+                var blocks: [[String: Any]] = []
+                for img in imgs {
+                    let (clean, mime) = sanitizeBase64(img.base64, fallbackMime: img.mimeType)
+                    blocks.append([
+                        "type": "image",
+                        "source": [
+                            "type": "base64",
+                            "media_type": mime,
+                            "data": clean
+                        ]
+                    ])
+                }
+                let text = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                blocks.append(["type": "text", "text": text.isEmpty ? "Опиши изображение." : text])
+                anthMsgs.append(["role": "user", "content": blocks])
+            } else if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                anthMsgs.append(["role": role, "content": msg.content])
+            }
+        }
+        guard !anthMsgs.isEmpty else { throw RouterError.emptyRequest }
+
+        var body: [String: Any] = [
+            "model": model,
+            "max_tokens": 8192,
+            "messages": anthMsgs,
+            "stream": true
+        ]
+        if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
+            body["system"] = sys
+        }
+        if let eff = reasoningEffort?.lowercased(), eff != "auto", !eff.isEmpty {
+            let budget: Int
+            switch eff {
+            case "low": budget = 2048
+            case "medium": budget = 6144
+            case "high": budget = 12288
+            case "xhigh": budget = 24576
+            default: budget = 4096
+            }
+            body["thinking"] = ["type": "enabled", "budget_tokens": budget]
+            body["max_tokens"] = max(8192, budget + 4096)
+        } else if let temp = temperature {
+            body["temperature"] = min(1.0, max(0.0, temp))
+        }
+
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        var lastErr: Error = RouterError.emptyRequest
+
+        for (idx, key) in candidates.enumerated() {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            applyCommonHeaders(to: &req, provider: provider, key: key)
+            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            if let key = key, !key.isEmpty {
+                req.setValue(key, forHTTPHeaderField: "x-api-key")
+            }
+            req.httpBody = payload
+
+            let (bytes, resp) = try await streamSession.bytes(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw RouterError.httpStatus(0, "Некорректный HTTP-ответ (/v1/messages)")
+            }
+            if !(200...299).contains(http.statusCode) {
+                var errData = Data()
+                for try await b in bytes { errData.append(b); if errData.count >= 4096 { break } }
+                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: errData))
+                if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
+                throw lastErr
+            }
+
+            var accContent = ""
+            var accReasoning = ""
+            var usedModel = model
+            var pTokTotal = 0
+            var cTokTotal = 0
+            onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
+
+            for try await rawLine in bytes.lines {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("data:") else { continue }
+                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if jsonStr == "[DONE]" || jsonStr.isEmpty { continue }
+                guard let data = jsonStr.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+                let evType = (obj["type"] as? String) ?? ""
+                if evType == "message_start", let msgObj = obj["message"] as? [String: Any] {
+                    if let m = msgObj["model"] as? String, !m.isEmpty {
+                        usedModel = m
+                        onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
+                    }
+                    if let usage = msgObj["usage"] as? [String: Any] {
+                        pTokTotal = Self.parseInt(usage["input_tokens"]) ?? pTokTotal
+                    }
+                } else if evType == "content_block_delta", let delta = obj["delta"] as? [String: Any] {
+                    let dType = (delta["type"] as? String) ?? ""
+                    if dType == "thinking_delta", let t = delta["thinking"] as? String, !t.isEmpty {
+                        accReasoning += t
+                        onEvent(StreamChunkEvent(kind: .reasoning(t)))
+                    } else if dType == "text_delta", let t = delta["text"] as? String, !t.isEmpty {
+                        accContent += t
+                        onEvent(StreamChunkEvent(kind: .token(t)))
+                    }
+                } else if evType == "message_delta", let usage = obj["usage"] as? [String: Any] {
+                    cTokTotal = Self.parseInt(usage["output_tokens"]) ?? cTokTotal
+                    if pTokTotal > 0 || cTokTotal > 0 {
+                        onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTokTotal, completionTokens: cTokTotal, exactUsdCost: nil)))
+                    }
+                }
+            }
+            return CompletionSummary(provider: provider, model: usedModel, content: accContent, reasoning: accReasoning)
+        }
+        throw lastErr
+    }
+
+    // MARK: - Protocol 4: Gemini Native API (/v1beta/models/{model}:generateContent — Argon 4, Neon, Nano Banana)
+
+    private func streamGeminiNative(
+        provider: AetherProvider,
+        model: String,
+        systemPrompt: String?,
+        messages: [WireChatMessage],
+        temperature: Double?,
+        reasoningEffort: String?,
+        enableWebSearch: Bool,
+        onEvent: @escaping (StreamChunkEvent) -> Void
+    ) async throws -> CompletionSummary {
+        let origin = provider == .gemini ? "https://generativelanguage.googleapis.com" : originURL(for: provider)
+        guard !origin.isEmpty else { throw RouterError.invalidEndpoint(provider) }
+
+        let cleanModelId: String = {
+            if let slash = model.firstIndex(of: "/") {
+                let s = String(model[model.index(after: slash)...])
+                return s.isEmpty ? model : s
+            }
+            return model
+        }()
+        let encodedModel = cleanModelId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanModelId
+        let keys = keyStore.effectiveKeys(for: provider)
+        let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
+        let isImageGen = AetherModelInfo.isImageGenerationModel(id: model)
+
+        var contents: [[String: Any]] = []
+        for msg in messages {
+            let role = msg.role == "assistant" ? "model" : "user"
+            var parts: [[String: Any]] = []
+            if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parts.append(["text": msg.content])
+            }
+            for img in (msg.images ?? []) where !img.base64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let (clean, mime) = sanitizeBase64(img.base64, fallbackMime: img.mimeType)
+                parts.append(["inlineData": ["mimeType": mime, "data": clean]])
+            }
+            if !parts.isEmpty {
+                contents.append(["role": role, "parts": parts])
+            }
+        }
+        guard !contents.isEmpty else { throw RouterError.emptyRequest }
+
+        var body: [String: Any] = ["contents": contents]
+        if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty, !isImageGen {
+            body["systemInstruction"] = ["parts": [["text": sys]]]
+        }
+        var genCfg: [String: Any] = [:]
+        if isImageGen {
+            genCfg["responseModalities"] = ["TEXT", "IMAGE"]
+        } else if let temp = temperature {
+            genCfg["temperature"] = temp
+        }
+        if let eff = reasoningEffort?.lowercased(), eff != "auto", !eff.isEmpty, !isImageGen {
+            let budget: Int
+            switch eff {
+            case "low": budget = 1024
+            case "medium": budget = 4096
+            case "high": budget = 8192
+            case "xhigh": budget = 16384
+            default: budget = 2048
+            }
+            genCfg["thinkingConfig"] = ["thinkingBudget": budget]
+        }
+        if !genCfg.isEmpty {
+            body["generationConfig"] = genCfg
+        }
+        if enableWebSearch && !isImageGen {
+            body["tools"] = [["google_search": [:]]]
+        }
+        let payload = try JSONSerialization.data(withJSONObject: body)
+
+        var lastErr: Error = RouterError.emptyRequest
+        for (idx, key) in candidates.enumerated() {
+            var urlStr = "\(origin)/v1beta/models/\(encodedModel):generateContent"
+            if provider == .gemini, let k = key, !k.isEmpty {
+                let encK = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
+                urlStr += "?key=\(encK)"
+            }
+            guard let url = URL(string: urlStr) else { throw RouterError.invalidEndpoint(provider) }
+
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            applyCommonHeaders(to: &req, provider: provider, key: key)
+            if let k = key, !k.isEmpty {
+                req.setValue(k, forHTTPHeaderField: "x-goog-api-key")
+            }
+            req.httpBody = payload
+
+            let (data, resp) = try await streamSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                throw RouterError.httpStatus(0, "Некорректный HTTP-ответ (Gemini Native)")
+            }
+            if !(200...299).contains(http.statusCode) {
+                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: data))
+                if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
+                throw lastErr
+            }
+
+            onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: cleanModelId)))
+            var accContent = ""
+            var accReasoning = ""
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let usage = obj["usageMetadata"] as? [String: Any] {
+                    let pTok = Self.parseInt(usage["promptTokenCount"]) ?? 0
+                    let cTok = Self.parseInt(usage["candidatesTokenCount"]) ?? 0
+                    if pTok > 0 || cTok > 0 {
+                        onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTok, completionTokens: cTok, exactUsdCost: nil)))
+                    }
+                }
+                if let cands = obj["candidates"] as? [[String: Any]] {
+                    for cand in cands {
+                        if let content = cand["content"] as? [String: Any],
+                           let parts = content["parts"] as? [[String: Any]] {
+                            for part in parts {
+                                let isThought = (part["thought"] as? Bool) == true
+                                if let txt = part["text"] as? String, !txt.isEmpty {
+                                    if isThought {
+                                        accReasoning += txt
+                                        onEvent(StreamChunkEvent(kind: .reasoning(txt)))
+                                    } else {
+                                        accContent += txt
+                                        onEvent(StreamChunkEvent(kind: .token(txt)))
+                                    }
+                                }
+                                if let img = await resolveImageEntry(part) {
+                                    onEvent(StreamChunkEvent(kind: .image(base64: img.base64, mimeType: img.mimeType)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return CompletionSummary(provider: provider, model: cleanModelId, content: accContent, reasoning: accReasoning)
+        }
+        throw lastErr
     }
 
     private func extractTextAndImages(fromContainer container: [String: Any]) async -> (text: String, images: [(base64: String, mimeType: String)]) {

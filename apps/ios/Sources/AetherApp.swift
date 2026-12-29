@@ -181,6 +181,7 @@ struct AetherApp: App {
 struct AetherRootView: View {
     @StateObject private var gateway = LocalGatewayServer()
     @StateObject private var chatStore = MobileChatStore()
+    @StateObject private var netHealth = NetworkHealthMonitor()
     @Environment(\.scenePhase) private var scenePhase
     @State private var pocketMode = false
 
@@ -189,6 +190,7 @@ struct AetherRootView: View {
             GeminiChatMainView(
                 gateway: gateway,
                 chatStore: chatStore,
+                netHealth: netHealth,
                 pocketMode: $pocketMode
             )
 
@@ -205,6 +207,8 @@ struct AetherRootView: View {
                 gateway.backgroundKeeper.start()
             }
             chatStore.syncDefaultSelection(router: gateway.router)
+            netHealth.checkInternetReachability()
+            netHealth.pingAllReadyProviders(router: gateway.router)
             let missingCache = chatStore.readyProviders(using: gateway.router).filter {
                 chatStore.liveModelsByProvider[$0] == nil
             }
@@ -218,12 +222,14 @@ struct AetherRootView: View {
         .onChange(of: gateway.keysRevision) { _ in
             chatStore.syncDefaultSelection(router: gateway.router)
             chatStore.refreshAllModels(router: gateway.router)
+            netHealth.pingAllReadyProviders(router: gateway.router)
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 UIApplication.shared.isIdleTimerDisabled = true
                 gateway.chatStore = chatStore
                 gateway.refreshIPs()
+                netHealth.checkInternetReachability()
                 if !gateway.isRunning {
                     gateway.requestLocalNetworkAccess()
                     gateway.start()
@@ -276,6 +282,7 @@ struct OLEDPocketOverlay: View {
 struct GeminiChatMainView: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var netHealth: NetworkHealthMonitor
     @Binding var pocketMode: Bool
 
     @StateObject private var voice = MobileVoiceManager()
@@ -291,6 +298,9 @@ struct GeminiChatMainView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingImageData: Data?
     @State private var pendingDocument: MobileDocumentAttachment?
+    @State private var webSearchEnabled = false
+    @State private var editingMessage: MobileChatMessage? = nil
+    @State private var editDraftText = ""
     @State private var fileImportError: String?
     @State private var copiedToast: String?
 
@@ -316,6 +326,36 @@ struct GeminiChatMainView: View {
                 VStack(spacing: 0) {
                     geminiTopBar(conv: conv, ready: ready, isEmptyChat: isEmptyChat)
 
+                    if !netHealth.isOnline {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi.slash")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.orange)
+                            Text("Нет подключения к интернету")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Button {
+                                netHealth.checkInternetReachability()
+                            } label: {
+                                Text(netHealth.isCheckingInternet ? "Проверка…" : "Проверить")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.18))
+                        .overlay(
+                            Rectangle().fill(Color.orange.opacity(0.35)).frame(height: 1),
+                            alignment: .bottom
+                        )
+                    }
+
                     if isEmptyChat {
                         geminiEmptyHero(hasProviders: !ready.isEmpty)
                             .contentShape(Rectangle())
@@ -335,6 +375,7 @@ struct GeminiChatMainView: View {
                                                 theme: theme,
                                                 fontSizeKey: chatStore.preferences.fontSize,
                                                 isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
+                                                statusPhaseText: chatStore.statusPhaseText,
                                                 canRegenerate: isLastAssistant,
                                                 isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
                                                 onToggleSpeak: {
@@ -342,6 +383,10 @@ struct GeminiChatMainView: View {
                                                 },
                                                 onRegenerate: {
                                                     chatStore.regenerateLast(router: gateway.router)
+                                                },
+                                                onEditUserMessage: {
+                                                    editDraftText = msg.content
+                                                    editingMessage = msg
                                                 }
                                             )
                                             .id(msg.id)
@@ -484,6 +529,7 @@ struct GeminiChatMainView: View {
         .sheet(isPresented: $showPlusSheet) {
             GeminiPlusSheet(
                 activePersonaId: conv?.personaId ?? "universal",
+                webSearchEnabled: webSearchEnabled,
                 selectedPhotoItem: $selectedPhotoItem,
                 onPickCamera: {
                     showPlusSheet = false
@@ -495,6 +541,21 @@ struct GeminiChatMainView: View {
                     showPlusSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                         showFileImporter = true
+                    }
+                },
+                onToggleWebSearch: {
+                    webSearchEnabled.toggle()
+                    showPlusSheet = false
+                },
+                onPickImageGenMode: {
+                    showPlusSheet = false
+                    if let (p, m) = findFirstImageGenModel(ready: ready) {
+                        chatStore.updateActiveModel(provider: p.rawValue, model: m.id, reasoningEffort: "auto")
+                        showToast("Выбрана модель: \(m.name)")
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                            showModelSheet = true
+                        }
                     }
                 },
                 onSelectPersona: { personaId in
@@ -521,6 +582,7 @@ struct GeminiChatMainView: View {
             MobileModelPickerSheet(
                 gateway: gateway,
                 chatStore: chatStore,
+                netHealth: netHealth,
                 onOpenKeys: {
                     showModelSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
@@ -534,6 +596,7 @@ struct GeminiChatMainView: View {
                 gateway: gateway,
                 keeper: gateway.backgroundKeeper,
                 chatStore: chatStore,
+                netHealth: netHealth,
                 pocketMode: $pocketMode,
                 onOpenKeys: {
                     showSettingsSheet = false
@@ -544,7 +607,20 @@ struct GeminiChatMainView: View {
             )
         }
         .sheet(isPresented: $showKeysSheet) {
-            KeychainKeysSheet(gateway: gateway)
+            KeychainKeysSheet(gateway: gateway, netHealth: netHealth)
+        }
+        .alert("Изменить сообщение", isPresented: Binding(
+            get: { editingMessage != nil },
+            set: { if !$0 { editingMessage = nil } }
+        )) {
+            TextField("Новый текст", text: $editDraftText)
+            Button("Отмена", role: .cancel) { editingMessage = nil }
+            Button("Переотправить") {
+                if let m = editingMessage {
+                    chatStore.editAndResend(messageId: m.id, newPrompt: editDraftText, router: gateway.router)
+                }
+                editingMessage = nil
+            }
         }
         .sheet(isPresented: $showCameraPicker) {
             MobileCameraPicker { data in
@@ -916,10 +992,33 @@ struct GeminiChatMainView: View {
                 dismissibleBanner(text: fileErr) { fileImportError = nil }
             }
 
-            // Active mode chip + photo/file previews above the capsule
-            if activePersona.id != "universal" || pendingImageData != nil || pendingDocument != nil {
+            // Active mode chips + web search + photo/file previews above the capsule
+            if activePersona.id != "universal" || webSearchEnabled || pendingImageData != nil || pendingDocument != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        if webSearchEnabled {
+                            HStack(spacing: 6) {
+                                Image(systemName: "globe")
+                                    .font(.caption2)
+                                    .foregroundColor(.green)
+                                Text("Поиск в сети")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                Button {
+                                    webSearchEnabled = false
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(theme.muted)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.green.opacity(0.14))
+                            .overlay(Capsule().stroke(Color.green.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+
                         if activePersona.id != "universal" {
                             HStack(spacing: 6) {
                                 Image(systemName: activePersona.icon)
@@ -1124,8 +1223,19 @@ struct GeminiChatMainView: View {
             attachmentName: doc?.fileName,
             attachmentBase64: doc?.base64,
             attachmentMimeType: doc?.mimeType,
+            webSearchEnabled: webSearchEnabled,
             router: gateway.router
         )
+    }
+
+    private func findFirstImageGenModel(ready: [AetherProvider]) -> (AetherProvider, AetherModelInfo)? {
+        for p in ready {
+            let list = chatStore.models(for: p, router: gateway.router)
+            if let imgM = list.first(where: { $0.isImageGeneration }) {
+                return (p, imgM)
+            }
+        }
+        return nil
     }
 
     private func dismissibleBanner(text: String, onDismiss: @escaping () -> Void) -> some View {
@@ -1175,9 +1285,12 @@ struct GeminiChatMainView: View {
 
 private struct GeminiPlusSheet: View {
     let activePersonaId: String
+    let webSearchEnabled: Bool
     @Binding var selectedPhotoItem: PhotosPickerItem?
     let onPickCamera: () -> Void
     let onPickDocument: () -> Void
+    let onToggleWebSearch: () -> Void
+    let onPickImageGenMode: () -> Void
     let onSelectPersona: (String) -> Void
     let onOpenKeys: () -> Void
     let onOpenSettings: () -> Void
@@ -1213,6 +1326,32 @@ private struct GeminiPlusSheet: View {
 
                     // Vertical Gemini tool / mode list
                     VStack(spacing: 4) {
+                        Button(action: onToggleWebSearch) {
+                            sheetListRow(
+                                icon: "globe",
+                                title: "Поиск в интернете",
+                                subtitle: "Актуальные факты и ссылки для любой модели",
+                                badge: webSearchEnabled ? "Вкл" : nil,
+                                accent: webSearchEnabled
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onPickImageGenMode) {
+                            sheetListRow(
+                                icon: "photo.badge.plus",
+                                title: "Создать картинку",
+                                subtitle: "Nano Banana, Gemini Image, DALL-E, Flux, Imagen",
+                                badge: nil,
+                                accent: false
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider()
+                            .background(Color.white.opacity(0.08))
+                            .padding(.vertical, 4)
+
                         ForEach(MobilePersona.all.filter { $0.id != "universal" }) { persona in
                             let isActive = activePersonaId == persona.id
                             Button {
@@ -1236,8 +1375,8 @@ private struct GeminiPlusSheet: View {
                         Button(action: onOpenKeys) {
                             sheetListRow(
                                 icon: "key.fill",
-                                title: "API-ключи и провайдеры",
-                                subtitle: "CloudCompute, OpenRouter, Groq, Mistral, Custom…",
+                                title: "API-ключи и sub2api",
+                                subtitle: "sub2api, CloudCompute, OpenRouter, Groq, Mistral…",
                                 badge: nil,
                                 accent: false
                             )
@@ -1325,10 +1464,12 @@ private struct GeminiMessageRow: View {
     let theme: GeminiTheme
     let fontSizeKey: String
     let isStreaming: Bool
+    let statusPhaseText: String
     let canRegenerate: Bool
     let isSpeaking: Bool
     let onToggleSpeak: () -> Void
     let onRegenerate: () -> Void
+    let onEditUserMessage: () -> Void
 
     @State private var thinkingExpanded = false
     @State private var copied = false
@@ -1376,6 +1517,20 @@ private struct GeminiMessageRow: View {
                 .padding(.vertical, 11)
                 .background(theme.userBubble)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .contextMenu {
+                    if !message.content.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                        } label: {
+                            Label("Копировать", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            onEditUserMessage()
+                        } label: {
+                            Label("Изменить и переотправить", systemImage: "pencil")
+                        }
+                    }
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -1419,7 +1574,10 @@ private struct GeminiMessageRow: View {
                 if isStreaming && message.content.isEmpty && !hasGenImgs {
                     HStack(spacing: 8) {
                         GeminiSparkleIcon(size: 16)
-                        Text(isImageModel ? "Рисую изображение…" : "Думаю…")
+                        let phaseLabel = statusPhaseText.isEmpty
+                            ? (isImageModel ? "Рисую изображение…" : "Думаю…")
+                            : statusPhaseText
+                        Text(phaseLabel)
                             .font(GeminiTheme.bodyFont(for: fontSizeKey))
                             .foregroundColor(theme.muted)
                     }
@@ -1975,6 +2133,7 @@ private enum MobileModelQuickFilter: String, CaseIterable {
 struct MobileModelPickerSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var netHealth: NetworkHealthMonitor
     let onOpenKeys: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -2123,7 +2282,18 @@ struct MobileModelPickerSheet: View {
                             sourceTabPill(title: "Все (\(totalVisibleCount))", dotGreen: false, tab: .all)
                             sourceTabPill(title: "⭐", dotGreen: false, tab: .favorites)
                             ForEach(ready, id: \.rawValue) { p in
-                                sourceTabPill(title: p.displayName, dotGreen: true, tab: .api(p))
+                                let ping = netHealth.providerPings[p]
+                                let pillTitle: String = {
+                                    if let ms = ping?.latencyMs, ping?.ok == true {
+                                        return "\(p.displayName) · \(ms)мс"
+                                    }
+                                    return p.displayName
+                                }()
+                                sourceTabPill(
+                                    title: pillTitle,
+                                    dotGreen: ping?.ok ?? true,
+                                    tab: .api(p)
+                                )
                             }
                         }
                         .padding(.horizontal, 14)
@@ -2776,15 +2946,88 @@ struct MobileSettingsAndGatewaySheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var keeper: BackgroundKeeper
     @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var netHealth: NetworkHealthMonitor
     @Binding var pocketMode: Bool
     let onOpenKeys: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var copied: String?
 
+    private func pingColor(_ res: ProviderPingResult) -> Color {
+        guard res.ok, let ms = res.latencyMs else { return .red }
+        if ms < 350 { return .green }
+        if ms < 900 { return .yellow }
+        return .orange
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                Section(
+                    header: Text("Интернет и Пинг API"),
+                    footer: Text("Проверяет реальный доступ в интернет (включая VPN) и измеряет задержку до каждого подключённого API.")
+                ) {
+                    HStack {
+                        Circle()
+                            .fill(netHealth.isOnline ? Color.green : Color.red)
+                            .frame(width: 8, height: 8)
+                        Text("Интернет")
+                        Spacer()
+                        Text(netHealth.statusSummary)
+                            .font(.system(.caption, design: .monospaced).weight(.semibold))
+                            .foregroundColor(netHealth.isOnline ? .green : .red)
+                    }
+
+                    let readyForPing = chatStore.readyProviders(using: gateway.router)
+                    ForEach(readyForPing, id: \.rawValue) { p in
+                        HStack {
+                            Text(p.displayName)
+                                .font(.subheadline)
+                            if p == .sub2api {
+                                Text(gateway.keyStore.sub2apiProtocolMode.shortLabel)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.08))
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            if let res = netHealth.providerPings[p] {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(pingColor(res))
+                                        .frame(width: 6, height: 6)
+                                    Text(res.shortLabel)
+                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                        .foregroundColor(pingColor(res))
+                                }
+                            } else {
+                                Text("—")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            netHealth.checkInternetReachability()
+                            netHealth.pingAllReadyProviders(router: gateway.router)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if netHealth.isPingingAPIs || netHealth.isCheckingInternet {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "waveform.path.ecg")
+                                }
+                                Text("Проверить интернет и пинг API")
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                    }
+                }
+
                 Section(
                     header: Text("Расходы API (₽ в реальном времени)"),
                     footer: Text("Считается в реальном времени во время ответа и уточняется по точным токенам usage от провайдера.")
@@ -3109,23 +3352,47 @@ struct MobileSettingsAndGatewaySheet: View {
 
 struct KeychainKeysSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
+    @ObservedObject var netHealth: NetworkHealthMonitor
     @Environment(\.dismiss) private var dismiss
 
     @State private var keys: [AetherProvider: String] = [:]
     @State private var visibleProviders: [AetherProvider] = []
-    @State private var selectedToAdd: AetherProvider = .cloudcompute
+    @State private var selectedToAdd: AetherProvider = .sub2api
+    @State private var sub2apiURL = ""
+    @State private var sub2apiModel = ""
+    @State private var sub2apiProtocol: Sub2APIProtocolMode = .auto
+    @State private var sub2apiGroup = ""
+    @State private var sub2apiCompatHeaders = true
+    @State private var sub2apiNativeSearch = false
     @State private var customURL = ""
     @State private var customModel = ""
     @State private var pin = ""
+    @State private var pingingProvider: AetherProvider? = nil
 
     private var availableToAdd: [AetherProvider] {
         AetherProvider.allCases.filter { !visibleProviders.contains($0) }
     }
 
+    private func persistAllTemporarily() {
+        for p in AetherProvider.allCases {
+            gateway.keyStore.setRuntimeRawKeys(keys[p] ?? "", for: p)
+        }
+        gateway.keyStore.setSub2APIConfig(
+            baseURL: sub2apiURL,
+            defaultModel: sub2apiModel,
+            protocolMode: sub2apiProtocol,
+            group: sub2apiGroup,
+            compatHeaders: sub2apiCompatHeaders,
+            nativeSearch: sub2apiNativeSearch
+        )
+        gateway.keyStore.setCustomEndpoint(baseURL: customURL, defaultModel: customModel)
+        gateway.keyStore.setGatewayPin(pin)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("Добавить API-провайдер"), footer: Text("Добавляйте только нужные сервисы — в чате появятся только их модели.")) {
+                Section(header: Text("Добавить API-провайдер"), footer: Text("Поддерживаются sub2api, CloudCompute, OpenRouter, Groq, Mistral, Gemini, Custom OpenAI-API и др.")) {
                     if !availableToAdd.isEmpty {
                         Picker("Провайдер", selection: $selectedToAdd) {
                             ForEach(availableToAdd, id: \.rawValue) { p in
@@ -3146,14 +3413,47 @@ struct KeychainKeysSheet: View {
                 if !visibleProviders.isEmpty {
                     Section(header: Text("Подключённые провайдеры (Keychain)")) {
                         ForEach(visibleProviders, id: \.rawValue) { p in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
                                     Text(p.displayName).font(.subheadline.weight(.semibold))
+                                    if let ping = netHealth.providerPings[p] {
+                                        Text(ping.shortLabel)
+                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                            .foregroundColor(ping.ok ? .green : .red)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background((ping.ok ? Color.green : Color.red).opacity(0.16))
+                                            .clipShape(Capsule())
+                                    }
                                     Spacer()
-                                    Text(p.keyHint).font(.caption2).foregroundColor(.secondary)
+                                    Button {
+                                        persistAllTemporarily()
+                                        pingingProvider = p
+                                        Task {
+                                            let res = await netHealth.measurePing(for: p, router: gateway.router)
+                                            DispatchQueue.main.async {
+                                                netHealth.providerPings[p] = res
+                                                pingingProvider = nil
+                                            }
+                                        }
+                                    } label: {
+                                        if pingingProvider == p {
+                                            ProgressView().scaleEffect(0.65)
+                                        } else {
+                                            Text("Пинг")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(Color(red: 0.45, green: 0.68, blue: 1.0))
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+
                                     Button(role: .destructive) {
                                         keys[p] = ""
-                                        if p == .custom {
+                                        if p == .sub2api {
+                                            sub2apiURL = ""
+                                            sub2apiModel = ""
+                                            sub2apiGroup = ""
+                                        } else if p == .custom {
                                             customURL = ""
                                             customModel = ""
                                         }
@@ -3164,24 +3464,60 @@ struct KeychainKeysSheet: View {
                                     .buttonStyle(.borderless)
                                 }
 
-                                if p == .custom {
-                                    TextField("Base URL (напр. https://api.openai.com/v1)", text: $customURL)
+                                if p == .sub2api {
+                                    TextField("URL сервера sub2api (напр. https://sub.example.com/v1)", text: $sub2apiURL)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled(true)
                                         .font(.system(.caption, design: .monospaced))
-                                    TextField("Модель по умолчанию", text: $customModel)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-                                }
 
-                                TextField("API-ключ(и)...", text: binding(for: p), axis: .vertical)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled(true)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .lineLimit(1...3)
+                                    TextField("API-ключ(и) sub2api (sk-...) — по одному на строку", text: binding(for: p), axis: .vertical)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .lineLimit(1...3)
+
+                                    Picker("Протокол sub2api", selection: $sub2apiProtocol) {
+                                        ForEach(Sub2APIProtocolMode.allCases) { mode in
+                                            Text(mode.label).tag(mode)
+                                        }
+                                    }
+                                    .font(.caption)
+
+                                    TextField("Группа / канал X-Group (опционально)", text: $sub2apiGroup)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+                                        .font(.system(.caption, design: .monospaced))
+
+                                    TextField("Модель по умолчанию (опционально)", text: $sub2apiModel)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+                                        .font(.system(.caption, design: .monospaced))
+
+                                    Toggle("Совместимые заголовки (Claude + Gemini)", isOn: $sub2apiCompatHeaders)
+                                        .font(.caption)
+
+                                    Toggle("Нативный веб-поиск sub2api", isOn: $sub2apiNativeSearch)
+                                        .font(.caption)
+                                } else {
+                                    if p == .custom {
+                                        TextField("Base URL (напр. https://api.openai.com/v1)", text: $customURL)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled(true)
+                                            .font(.system(.caption, design: .monospaced))
+                                        TextField("Модель по умолчанию", text: $customModel)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled(true)
+                                            .font(.system(.caption, design: .monospaced))
+                                    }
+
+                                    TextField("API-ключ(и) (\(p.keyHint))...", text: binding(for: p), axis: .vertical)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled(true)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .lineLimit(1...3)
+                                }
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 4)
                         }
                     }
                 }
@@ -3190,7 +3526,7 @@ struct KeychainKeysSheet: View {
                     SecureField("PIN-код для подключения с ПК", text: $pin)
                 }
             }
-            .navigationTitle("API-ключи")
+            .navigationTitle("API-ключи и sub2api")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -3198,11 +3534,7 @@ struct KeychainKeysSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить") {
-                        for p in AetherProvider.allCases {
-                            gateway.keyStore.setRuntimeRawKeys(keys[p] ?? "", for: p)
-                        }
-                        gateway.keyStore.setCustomEndpoint(baseURL: customURL, defaultModel: customModel)
-                        gateway.keyStore.setGatewayPin(pin)
+                        persistAllTemporarily()
                         gateway.notifyKeysChanged()
                         dismiss()
                     }
@@ -3222,6 +3554,12 @@ struct KeychainKeysSheet: View {
                 if let firstAvail = AetherProvider.allCases.first(where: { !readyList.contains($0) }) {
                     selectedToAdd = firstAvail
                 }
+                sub2apiURL = gateway.keyStore.sub2apiBaseURL
+                sub2apiModel = gateway.keyStore.sub2apiDefaultModel
+                sub2apiProtocol = gateway.keyStore.sub2apiProtocolMode
+                sub2apiGroup = gateway.keyStore.sub2apiGroup
+                sub2apiCompatHeaders = gateway.keyStore.sub2apiCompatHeaders
+                sub2apiNativeSearch = gateway.keyStore.sub2apiNativeSearch
                 customURL = gateway.keyStore.customBaseURL
                 customModel = gateway.keyStore.customDefaultModel
                 pin = gateway.keyStore.gatewayPin
