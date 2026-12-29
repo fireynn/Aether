@@ -3259,3 +3259,80 @@ input[type="range"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* iOS phone layout. Keep the Gemini-style canvas and composer stable on a
+   narrow viewport, including devices with a home-indicator safe area. */
+@media (max-width: 600px) {
+  html,
+  body,
+  #root {
+    font-size: 15px;
+    min-width: 320px;
+  }
+
+  .ide-titlebar {
+    height: 52px;
+    padding: env(safe-area-inset-top) 14px 0;
+    align-items: center;
+  }
+
+  .aether-sidebar {
+    width: min(86vw, 320px);
+    min-width: 0;
+    padding: 14px 10px max(14px, env(safe-area-inset-bottom));
+    border-radius: 0 22px 22px 0;
+    box-shadow: 12px 0 36px rgba(32, 33, 36, 0.18);
+  }
+
+  .workspace-control-strip {
+    padding: 8px 14px;
+    gap: 8px;
+  }
+
+  .chat-scroll {
+    width: 100%;
+    max-width: none;
+    padding: 0 14px;
+  }
+
+  .hero-quick-grid {
+    width: 100%;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .composer-dock {
+    padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .composer-box {
+    border-radius: 24px;
+    padding: 8px;
+  }
+
+  .composer-input-row {
+    min-height: 46px;
+    border-radius: 20px;
+    padding-left: 14px;
+  }
+
+  .composer-textarea {
+    font-size: 16px;
+  }
+
+  .composer-hint-right {
+    display: none;
+  }
+
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .modal {
+    width: 100%;
+    max-height: 88vh;
+    border-radius: 24px 24px 0 0;
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+  }
+}
