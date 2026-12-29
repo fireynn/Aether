@@ -74,6 +74,7 @@ struct MobileChatPreferences: Codable {
     var totalTokensSpent: Int = 0
     var totalRequestsCount: Int = 0
     var keepAliveInBackground: Bool = true
+    var smartModelGrouping: Bool = true
 
     init() {}
 
@@ -94,6 +95,7 @@ struct MobileChatPreferences: Codable {
         case totalTokensSpent
         case totalRequestsCount
         case keepAliveInBackground
+        case smartModelGrouping
     }
 
     init(from decoder: Decoder) throws {
@@ -114,6 +116,7 @@ struct MobileChatPreferences: Codable {
         totalTokensSpent = try c.decodeIfPresent(Int.self, forKey: .totalTokensSpent) ?? 0
         totalRequestsCount = try c.decodeIfPresent(Int.self, forKey: .totalRequestsCount) ?? 0
         keepAliveInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInBackground) ?? true
+        smartModelGrouping = try c.decodeIfPresent(Bool.self, forKey: .smartModelGrouping) ?? true
     }
 }
 

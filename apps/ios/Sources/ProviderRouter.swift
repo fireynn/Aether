@@ -85,10 +85,13 @@ struct AetherModelInfo: Codable {
     static func detectReasoning(id: String, name: String) -> Bool {
         let s = (id + " " + name).lowercased()
         let markers = [
-            "reasoning", "thinking", "think", "r1", "qwq", "o1", "o3", "o4",
-            "gpt-5", "claude-3.7", "claude-4", "sonnet-4", "opus-4", "fable",
-            "gemini-2.5", "gemini-3", "neon", "carbon", "grok-3", "grok-4",
-            "magistral", "deepseek-v3.2", "nemotron", "gpt-oss"
+            "reasoning", "thinking", "think", "r1", "r2", "qwq", "o1", "o3", "o4",
+            "gpt-5", "gpt 5", "claude-3.7", "claude 3.7", "claude-4", "claude 4",
+            "sonnet-4", "sonnet 4", "opus-4", "opus 4", "fable",
+            "gemini-2.5", "gemini 2.5", "gemini-3", "gemini 3", "gemini-4", "gemini 4", "gemini: 4",
+            "neon", "carbon", "argon", "helium", "hydrogen",
+            "grok-3", "grok 3", "grok-4", "grok 4",
+            "magistral", "deepseek-v3.2", "deepseek-v4", "nemotron", "gpt-oss"
         ]
         return markers.contains(where: { s.contains($0) })
     }
@@ -97,7 +100,7 @@ struct AetherModelInfo: Codable {
         let low = id.lowercased()
         if low.hasPrefix("anthropic/") || low.contains("claude") || low.contains("fable") { return "Anthropic" }
         if low.hasPrefix("openai/") || low.hasPrefix("gpt-") || low.hasPrefix("o1") || low.hasPrefix("o3") || low.hasPrefix("o4") || low.contains("/gpt-") || low.contains("/o1") || low.contains("/o3") || low.contains("/o4") || low.contains("chatgpt") { return "OpenAI" }
-        if low.hasPrefix("google/") || low.contains("gemini") || low.contains("gemma") || low.contains("neon") || low.contains("carbon") || low.contains("helium") { return "Google" }
+        if low.hasPrefix("google/") || low.contains("gemini") || low.contains("gemma") || low.contains("neon") || low.contains("carbon") || low.contains("argon") || low.contains("helium") || low.contains("hydrogen") { return "Google" }
         if low.hasPrefix("deepseek") || low.contains("deepseek") { return "DeepSeek" }
         if low.hasPrefix("x-ai/") || low.contains("grok") { return "xAI" }
         if low.hasPrefix("meta") || low.contains("llama") { return "Meta" }
@@ -143,7 +146,7 @@ struct AetherModelInfo: Codable {
         if m.contains("gpt-4o") { return (2.50, 10.0) }
         if m.contains("gemini") && (m.contains("pro") || m.contains("carbon")) { return (1.25, 10.0) }
         if m.contains("gemini") && m.contains("lite") { return (0.08, 0.30) }
-        if m.contains("gemini") || m.contains("neon") || m.contains("helium") { return (0.15, 0.60) }
+        if m.contains("gemini") || m.contains("neon") || m.contains("argon") || m.contains("helium") || m.contains("hydrogen") { return (0.15, 0.60) }
         if m.contains("deepseek") && m.contains("r1") { return (0.55, 2.19) }
         if m.contains("deepseek") { return (0.27, 1.10) }
         if m.contains("grok-4") || m.contains("grok-3") { return (3.0, 15.0) }

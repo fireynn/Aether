@@ -625,35 +625,122 @@ struct GeminiChatMainView: View {
                     .clipShape(Circle())
             }
 
-            // Borderless Gemini-style model selector right beside menu
-            Button {
-                isComposerFocused = false
-                dismissMobileKeyboard()
-                if ready.isEmpty {
-                    showKeysSheet = true
-                } else {
-                    showModelSheet = true
+            // Borderless Gemini-style model selector + quick reasoning effort switcher
+            let activeCard: SmartModelCard? = {
+                guard let c = conv,
+                      let p = AetherProvider(rawValue: c.provider.lowercased()),
+                      !c.model.isEmpty else {
+                    return nil
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(activeModelLabel(conv: conv, ready: ready))
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white.opacity(0.94))
-                        .lineLimit(1)
-                    if let effortBadge = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto")?.badgeLabel {
-                        Text(effortBadge)
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(Color(red: 0.72, green: 0.64, blue: 1.0))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(theme.accentIndigo.opacity(0.24))
-                            .clipShape(Capsule())
+                return ModelCatalogParser.resolveActiveCard(
+                    providerRaw: c.provider,
+                    modelId: c.model,
+                    models: chatStore.models(for: p, router: gateway.router),
+                    smartGrouping: chatStore.preferences.smartModelGrouping
+                )
+            }()
+
+            HStack(spacing: 6) {
+                Button {
+                    isComposerFocused = false
+                    dismissMobileKeyboard()
+                    if ready.isEmpty {
+                        showKeysSheet = true
+                    } else {
+                        showModelSheet = true
                     }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(theme.muted)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(activeCard?.displayName ?? activeModelLabel(conv: conv, ready: ready))
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.94))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(theme.muted)
+                    }
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
+
+                // Quick in-chat effort switcher pill (supports both Variant-ID & API reasoning_effort!)
+                if let card = activeCard, (card.isVariantMerged || card.isReasoningCapable) {
+                    if card.isVariantMerged {
+                        let currentVar = card.activeVariant(for: conv?.model ?? "")
+                        let label = currentVar?.effort.shortLabel ?? "Уров."
+                        Menu {
+                            Section("Уровень (из ID модели)") {
+                                ForEach(card.variants) { v in
+                                    Button {
+                                        chatStore.updateActiveModel(
+                                            provider: card.provider.rawValue,
+                                            model: v.model.id,
+                                            reasoningEffort: "auto"
+                                        )
+                                    } label: {
+                                        if conv?.model == v.model.id {
+                                            Label("\(v.effort.shortLabel)  (\(v.model.id))", systemImage: "checkmark")
+                                        } else {
+                                            Text("\(v.effort.shortLabel)  (\(v.model.id))")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(label)
+                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .foregroundColor(Color(red: 0.76, green: 0.68, blue: 1.0))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(theme.accentIndigo.opacity(0.26))
+                            .overlay(Capsule().stroke(theme.accentIndigo.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+                    } else {
+                        let curEff = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto") ?? .auto
+                        Menu {
+                            Section("Уровень мышления (API)") {
+                                ForEach(AetherReasoningEffort.allCases) { level in
+                                    Button {
+                                        chatStore.updateActiveReasoningEffort(level.rawValue)
+                                    } label: {
+                                        if level == curEff {
+                                            Label(level.shortLabel, systemImage: "checkmark")
+                                        } else {
+                                            Text(level.shortLabel)
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                if curEff == .auto {
+                                    Image(systemName: "brain")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                } else {
+                                    Text(curEff.shortLabel)
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                }
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .foregroundColor(curEff == .auto ? theme.muted : Color(red: 0.76, green: 0.68, blue: 1.0))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(curEff == .auto ? theme.pill : theme.accentIndigo.opacity(0.26))
+                            .overlay(
+                                Capsule().stroke(
+                                    curEff == .auto ? theme.border : theme.accentIndigo.opacity(0.45),
+                                    lineWidth: 1
+                                )
+                            )
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
             }
 
             Spacer(minLength: 4)
@@ -1718,7 +1805,7 @@ struct MobileCameraPicker: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Brand-Grouped Model Catalog & Reasoning Slider Sheet
+// MARK: - 3-Level Smart Model Catalog (Brand -> Series -> Model + Dual-Mode Slider)
 
 private enum MobileModelSourceTab: Hashable {
     case all
@@ -1739,27 +1826,6 @@ private enum MobileModelQuickFilter: String, CaseIterable {
     case vision = "Фото"
 }
 
-private struct MobileCatalogEntry: Identifiable {
-    let provider: AetherProvider
-    let model: AetherModelInfo
-    let brand: String
-    let inputRateUsd: Double
-    let outputRateUsd: Double
-
-    var id: String { "\(provider.rawValue)::\(model.id)" }
-    var isFree: Bool { inputRateUsd == 0 && outputRateUsd == 0 }
-    var blendedRate: Double { inputRateUsd + outputRateUsd }
-}
-
-private struct MobileBrandGroup: Identifiable {
-    let brand: String
-    let items: [MobileCatalogEntry]
-
-    var id: String { brand }
-    var hasFree: Bool { items.contains(where: \.isFree) }
-    var minInputUsd: Double { items.map(\.inputRateUsd).min() ?? 0 }
-}
-
 struct MobileModelPickerSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
@@ -1771,6 +1837,7 @@ struct MobileModelPickerSheet: View {
     @State private var sortOrder: MobileModelSortOrder = .popular
     @State private var quickFilter: MobileModelQuickFilter = .all
     @State private var expandedBrands: Set<String> = []
+    @State private var expandedSeries: Set<String> = []
     @State private var customProvider: AetherProvider = .cloudcompute
     @State private var customModelId = ""
 
@@ -1798,7 +1865,12 @@ struct MobileModelPickerSheet: View {
         }
     }
 
-    private func buildBrandGroups(ready: [AetherProvider], query: String) -> [MobileBrandGroup] {
+    private func isCardFavorite(_ card: SmartModelCard) -> Bool {
+        card.variants.contains(where: { chatStore.isFavorite(provider: card.provider.rawValue, model: $0.model.id) })
+            || chatStore.isFavorite(provider: card.provider.rawValue, model: card.defaultModel.id)
+    }
+
+    private func buildBrandGroups(ready: [AetherProvider], query: String) -> [SmartBrandGroup] {
         let visibleAPIs: [AetherProvider] = {
             switch selectedSource {
             case .all, .favorites: return ready
@@ -1806,65 +1878,73 @@ struct MobileModelPickerSheet: View {
             }
         }()
 
-        var entries: [MobileCatalogEntry] = []
+        let smartOn = chatStore.preferences.smartModelGrouping
+        var allCards: [SmartModelCard] = []
+
         for provider in visibleAPIs {
-            let list = chatStore.models(for: provider, router: gateway.router)
-            for m in list {
+            let rawModels = chatStore.models(for: provider, router: gateway.router)
+            let providerCards = ModelCatalogParser.buildCards(
+                for: provider,
+                models: rawModels,
+                smartGrouping: smartOn
+            )
+
+            for card in providerCards {
                 if case .favorites = selectedSource {
-                    if !chatStore.isFavorite(provider: provider.rawValue, model: m.id) { continue }
+                    if !isCardFavorite(card) { continue }
                 }
-                let brand = AetherModelInfo.detectBrand(id: m.id, provider: provider)
-                let rates = AetherModelInfo.effectiveRatesPerMillion(providerRaw: provider.rawValue, modelId: m.id, info: m)
-                let entry = MobileCatalogEntry(
-                    provider: provider,
-                    model: m,
-                    brand: brand,
-                    inputRateUsd: rates.input,
-                    outputRateUsd: rates.output
-                )
 
                 switch quickFilter {
                 case .all: break
-                case .free: if !entry.isFree { continue }
-                case .reasoning: if !m.isReasoningCapable { continue }
-                case .vision: if !m.supportsVision { continue }
+                case .free: if !card.isFree { continue }
+                case .reasoning: if !card.isReasoningCapable && !card.isVariantMerged { continue }
+                case .vision: if !card.supportsVision { continue }
                 }
 
                 if !query.isEmpty {
-                    let hay = "\(m.id) \(m.name) \(brand) \(provider.displayName)".lowercased()
+                    let variantIds = card.variants.map(\.model.id).joined(separator: " ")
+                    let hay = "\(card.displayName) \(card.series) \(card.brand) \(card.provider.displayName) \(card.defaultModel.id) \(variantIds)".lowercased()
                     if !hay.contains(query) { continue }
                 }
-                entries.append(entry)
+                allCards.append(card)
             }
         }
 
-        let groupedDict = Dictionary(grouping: entries, by: \.brand)
+        let byBrand = Dictionary(grouping: allCards, by: \.brand)
         let orderIndex = Dictionary(uniqueKeysWithValues: AetherModelInfo.brandOrder.enumerated().map { ($0.element, $0.offset) })
 
-        return groupedDict.map { brand, items in
-            let sortedItems: [MobileCatalogEntry]
-            switch sortOrder {
-            case .popular:
-                sortedItems = items.sorted { lhs, rhs in
-                    let lFav = chatStore.isFavorite(provider: lhs.provider.rawValue, model: lhs.model.id)
-                    let rFav = chatStore.isFavorite(provider: rhs.provider.rawValue, model: rhs.model.id)
-                    if lFav != rFav { return lFav }
-                    if lhs.model.isReasoningCapable != rhs.model.isReasoningCapable {
-                        return lhs.model.isReasoningCapable
+        return byBrand.map { brand, brandCards in
+            let bySeries = Dictionary(grouping: brandCards, by: \.series)
+            let seriesGroups: [SmartSeriesGroup] = bySeries.map { series, cards in
+                let sortedCards: [SmartModelCard]
+                switch sortOrder {
+                case .popular:
+                    sortedCards = cards.sorted { lhs, rhs in
+                        let lFav = isCardFavorite(lhs)
+                        let rFav = isCardFavorite(rhs)
+                        if lFav != rFav { return lFav }
+                        if lhs.isVariantMerged != rhs.isVariantMerged { return lhs.isVariantMerged }
+                        if lhs.isReasoningCapable != rhs.isReasoningCapable { return lhs.isReasoningCapable }
+                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
                     }
-                    return lhs.model.name.localizedCaseInsensitiveCompare(rhs.model.name) == .orderedAscending
+                case .cheapest:
+                    sortedCards = cards.sorted { lhs, rhs in
+                        if lhs.blendedRate != rhs.blendedRate { return lhs.blendedRate < rhs.blendedRate }
+                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+                    }
+                case .alphabetical:
+                    sortedCards = cards.sorted {
+                        $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+                    }
                 }
-            case .cheapest:
-                sortedItems = items.sorted { lhs, rhs in
-                    if lhs.blendedRate != rhs.blendedRate { return lhs.blendedRate < rhs.blendedRate }
-                    return lhs.model.name.localizedCaseInsensitiveCompare(rhs.model.name) == .orderedAscending
-                }
-            case .alphabetical:
-                sortedItems = items.sorted {
-                    $0.model.name.localizedCaseInsensitiveCompare($1.model.name) == .orderedAscending
-                }
+                return SmartSeriesGroup(brand: brand, series: series, cards: sortedCards)
             }
-            return MobileBrandGroup(brand: brand, items: sortedItems)
+            .sorted { lhs, rhs in
+                // Newer series first (e.g. Gemini 4 > Gemini 3 > Gemini 2.5 > Gemini)
+                lhs.series.localizedStandardCompare(rhs.series) == .orderedDescending
+            }
+
+            return SmartBrandGroup(brand: brand, seriesGroups: seriesGroups)
         }
         .sorted { lhs, rhs in
             if sortOrder == .cheapest {
@@ -1883,8 +1963,9 @@ struct MobileModelPickerSheet: View {
         let conv = chatStore.activeConversation
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let rubRate = chatStore.preferences.rubPerUsd > 0 ? chatStore.preferences.rubPerUsd : 92.0
+        let smartOn = chatStore.preferences.smartModelGrouping
         let brandGroups = buildBrandGroups(ready: ready, query: q)
-        let totalVisibleCount = brandGroups.reduce(0) { $0 + $1.items.count }
+        let totalVisibleCount = brandGroups.reduce(0) { $0 + $1.totalCards }
         let autoExpandAll = !q.isEmpty || selectedSource == .favorites || quickFilter != .all || brandGroups.count <= 2
 
         NavigationStack {
@@ -1909,7 +1990,7 @@ struct MobileModelPickerSheet: View {
                         Image(systemName: "magnifyingglass")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("Поиск: Anthropic, Fable, GPT, Gemini...", text: $search)
+                        TextField("Поиск: Neon, Argon, Fable, GPT, Claude...", text: $search)
                             .font(.subheadline)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
@@ -1987,7 +2068,7 @@ struct MobileModelPickerSheet: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Нет подключённых API")
                                     .font(.subheadline.weight(.semibold))
-                                Text("Добавьте API-ключ (CloudCompute, OpenRouter, Groq, Mistral, Gemini API или Custom) — все модели автоматически отсортируются по брендам.")
+                                Text("Добавьте API-ключ (CloudCompute, OpenRouter, Groq, Mistral, Gemini API или Custom / sub2api) — модели автоматически отсортируются по брендам и сериям.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                 Button("Добавить API-ключ") { onOpenKeys() }
@@ -2028,9 +2109,11 @@ struct MobileModelPickerSheet: View {
                             }
                         } else {
                             ForEach(brandGroups) { group in
-                                let isExpanded = autoExpandAll || expandedBrands.contains(group.brand)
+                                let brandExpanded = autoExpandAll || expandedBrands.contains(group.brand)
+                                let showSeriesNesting = smartOn && (group.seriesGroups.count > 1 || (group.seriesGroups.first?.series != group.brand))
+
                                 Section {
-                                    // Collapsible Brand Header Row (e.g., Anthropic (14) ⌄)
+                                    // Level 1: Collapsible Brand Row (e.g. Google (8) ⌄)
                                     Button {
                                         withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                                             if expandedBrands.contains(group.brand) {
@@ -2047,7 +2130,7 @@ struct MobileModelPickerSheet: View {
                                             Text(group.brand)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundColor(.white)
-                                            Text("\(group.items.count)")
+                                            Text("\(group.totalCards)")
                                                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
                                                 .foregroundColor(.secondary)
                                                 .padding(.horizontal, 7)
@@ -2060,7 +2143,7 @@ struct MobileModelPickerSheet: View {
                                                     .font(.system(size: 10, weight: .semibold))
                                                     .foregroundColor(.green)
                                             }
-                                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                            Image(systemName: brandExpanded ? "chevron.down" : "chevron.right")
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundColor(.secondary)
                                         }
@@ -2068,14 +2151,65 @@ struct MobileModelPickerSheet: View {
                                     }
                                     .buttonStyle(.plain)
 
-                                    if isExpanded {
-                                        ForEach(group.items) { item in
-                                            modelRowWithOptionalSlider(
-                                                item: item,
-                                                conv: conv,
-                                                rubRate: rubRate,
-                                                showProviderTag: selectedSource == .all || selectedSource == .favorites
-                                            )
+                                    if brandExpanded {
+                                        ForEach(group.seriesGroups) { seriesGroup in
+                                            if showSeriesNesting {
+                                                let seriesKey = seriesGroup.id
+                                                let seriesExpanded = autoExpandAll || expandedSeries.contains(seriesKey) || group.seriesGroups.count == 1
+
+                                                // Level 2: Collapsible Series Sub-Row (e.g. Gemini 4 (3) ⌄)
+                                                Button {
+                                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                                                        if expandedSeries.contains(seriesKey) {
+                                                            expandedSeries.remove(seriesKey)
+                                                        } else {
+                                                            expandedSeries.insert(seriesKey)
+                                                        }
+                                                    }
+                                                } label: {
+                                                    HStack(spacing: 8) {
+                                                        RoundedRectangle(cornerRadius: 2)
+                                                            .fill(brandColor(group.brand).opacity(0.75))
+                                                            .frame(width: 3, height: 15)
+                                                        Text(seriesGroup.series)
+                                                            .font(.caption.weight(.semibold))
+                                                            .foregroundColor(.white.opacity(0.92))
+                                                        Text("\(seriesGroup.modelCount)")
+                                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                            .foregroundColor(.secondary)
+                                                        Spacer()
+                                                        Image(systemName: seriesExpanded ? "chevron.down" : "chevron.right")
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .foregroundColor(.secondary)
+                                                    }
+                                                    .padding(.leading, 8)
+                                                    .padding(.vertical, 2)
+                                                    .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                if seriesExpanded {
+                                                    ForEach(seriesGroup.cards) { card in
+                                                        smartModelRow(
+                                                            card: card,
+                                                            conv: conv,
+                                                            rubRate: rubRate,
+                                                            showProviderTag: selectedSource == .all || selectedSource == .favorites,
+                                                            indented: true
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                ForEach(seriesGroup.cards) { card in
+                                                    smartModelRow(
+                                                        card: card,
+                                                        conv: conv,
+                                                        rubRate: rubRate,
+                                                        showProviderTag: selectedSource == .all || selectedSource == .favorites,
+                                                        indented: false
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2090,7 +2224,7 @@ struct MobileModelPickerSheet: View {
                                     }
                                 }
                                 HStack {
-                                    TextField("ID модели (напр. anthropic/claude-sonnet-4.5)", text: $customModelId)
+                                    TextField("ID модели (напр. gemini-4-neon-extra)", text: $customModelId)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled(true)
                                         .font(.system(.caption, design: .monospaced))
@@ -2109,14 +2243,23 @@ struct MobileModelPickerSheet: View {
                 .listStyle(.insetGrouped)
                 .scrollDismissesKeyboard(.interactively)
             }
-            .navigationTitle("Модели по брендам")
+            .navigationTitle(smartOn ? "Модели" : "Модели (сырой список)")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if let activeP = conv.flatMap({ AetherProvider(rawValue: $0.provider) }), ready.contains(activeP) {
                     customProvider = activeP
                     if let activeModel = conv?.model, !activeModel.isEmpty {
-                        let activeBrand = AetherModelInfo.detectBrand(id: activeModel, provider: activeP)
-                        expandedBrands.insert(activeBrand)
+                        if let resolved = ModelCatalogParser.resolveActiveCard(
+                            providerRaw: activeP.rawValue,
+                            modelId: activeModel,
+                            models: chatStore.models(for: activeP, router: gateway.router),
+                            smartGrouping: smartOn
+                        ) {
+                            expandedBrands.insert(resolved.brand)
+                            expandedSeries.insert("\(resolved.brand)::\(resolved.series)")
+                        } else {
+                            expandedBrands.insert(AetherModelInfo.detectBrand(id: activeModel, provider: activeP))
+                        }
                     }
                 } else if let first = ready.first {
                     customProvider = first
@@ -2151,25 +2294,29 @@ struct MobileModelPickerSheet: View {
     }
 
     @ViewBuilder
-    private func modelRowWithOptionalSlider(
-        item: MobileCatalogEntry,
+    private func smartModelRow(
+        card: SmartModelCard,
         conv: MobileConversation?,
         rubRate: Double,
-        showProviderTag: Bool
+        showProviderTag: Bool,
+        indented: Bool
     ) -> some View {
-        let isSel = conv?.provider == item.provider.rawValue && conv?.model == item.model.id
-        let isFav = chatStore.isFavorite(provider: item.provider.rawValue, model: item.model.id)
+        let isSel = conv?.provider == card.provider.rawValue && card.contains(modelId: conv?.model ?? "")
+        let activeVariant = isSel ? card.activeVariant(for: conv?.model ?? "") : nil
+        let targetModel = activeVariant?.model ?? card.defaultModel
+        let isFav = isCardFavorite(card)
         let price = AetherModelInfo.formatRatesBadgeRub(
-            providerRaw: item.provider.rawValue,
-            modelId: item.model.id,
-            info: item.model,
+            providerRaw: card.provider.rawValue,
+            modelId: targetModel.id,
+            info: targetModel,
             rubPerUsd: rubRate
         )
+        let hasSlider = card.isVariantMerged || card.isReasoningCapable
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Button {
-                    chatStore.toggleFavorite(provider: item.provider.rawValue, model: item.model.id)
+                    chatStore.toggleFavorite(provider: card.provider.rawValue, model: targetModel.id)
                 } label: {
                     Image(systemName: isFav ? "star.fill" : "star")
                         .font(.caption)
@@ -2182,29 +2329,35 @@ struct MobileModelPickerSheet: View {
                         dismiss()
                     } else {
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            chatStore.updateActiveModel(
-                                provider: item.provider.rawValue,
-                                model: item.model.id,
-                                reasoningEffort: item.model.isReasoningCapable ? (conv?.reasoningEffort ?? "medium") : "auto"
-                            )
+                            if card.isVariantMerged {
+                                chatStore.updateActiveModel(
+                                    provider: card.provider.rawValue,
+                                    model: card.defaultModel.id,
+                                    reasoningEffort: "auto"
+                                )
+                            } else {
+                                chatStore.updateActiveModel(
+                                    provider: card.provider.rawValue,
+                                    model: card.defaultModel.id,
+                                    reasoningEffort: card.isReasoningCapable ? (conv?.reasoningEffort ?? "medium") : "auto"
+                                )
+                            }
                         }
-                        // If model has no reasoning levels, close sheet immediately; otherwise keep open so user can set slider!
-                        if !item.model.isReasoningCapable {
+                        if !hasSlider {
                             dismiss()
                         }
                     }
                 } label: {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(item.model.name)
-                                    .font(.subheadline.weight(isSel ? .semibold : .medium))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                            }
+                            Text(card.displayName)
+                                .font(.subheadline.weight(isSel ? .semibold : .medium))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+
                             HStack(spacing: 6) {
                                 if showProviderTag {
-                                    Text(item.provider.displayName)
+                                    Text(card.provider.displayName)
                                         .font(.system(size: 10, weight: .semibold))
                                         .foregroundColor(Color(red: 0.56, green: 0.72, blue: 1.0))
                                         .padding(.horizontal, 6)
@@ -2215,7 +2368,15 @@ struct MobileModelPickerSheet: View {
                                 Text(price.badge)
                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                     .foregroundColor(price.isFree ? .green : .secondary)
-                                if item.model.isReasoningCapable {
+                                if card.isVariantMerged {
+                                    Text("\(card.variants.count) ур.")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundColor(.green)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.green.opacity(0.18))
+                                        .clipShape(Capsule())
+                                } else if card.isReasoningCapable {
                                     Text("Дум.")
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundColor(Color(red: 0.74, green: 0.64, blue: 1.0))
@@ -2224,7 +2385,7 @@ struct MobileModelPickerSheet: View {
                                         .background(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.22))
                                         .clipShape(Capsule())
                                 }
-                                if item.model.supportsVision {
+                                if card.supportsVision {
                                     Text("Фото")
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundColor(.white.opacity(0.8))
@@ -2246,84 +2407,186 @@ struct MobileModelPickerSheet: View {
                 .buttonStyle(.plain)
             }
 
-            // Inline 5-stop Reasoning Effort Slider (Выкл → Low → Med → High → Extra)
-            if isSel && item.model.isReasoningCapable {
-                let currentEffort = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto") ?? .auto
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: "brain")
-                            .font(.caption2)
-                            .foregroundColor(Color(red: 0.72, green: 0.64, blue: 1.0))
-                        Text("Уровень мышления")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white.opacity(0.9))
-                        Spacer()
-                        Text(currentEffort.shortLabel)
-                            .font(.system(.caption2, design: .rounded).weight(.bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.55))
-                            .clipShape(Capsule())
-                    }
+            // Dual-Mode Reasoning Slider (Mode A: Variant-ID from model name | Mode B: API reasoning_effort)
+            if isSel && hasSlider {
+                if card.isVariantMerged {
+                    let curIndex = card.variants.firstIndex(where: { $0.model.id == conv?.model }) ?? 0
+                    let selectedVariant = card.variants[min(max(0, curIndex), card.variants.count - 1)]
+                    let maxIdx = Double(max(1, card.variants.count - 1))
 
-                    Slider(
-                        value: Binding(
-                            get: { currentEffort.sliderIndex },
-                            set: { newVal in
-                                let picked = AetherReasoningEffort.fromSliderIndex(newVal)
-                                if picked.rawValue != conv?.reasoningEffort {
-                                    chatStore.updateActiveReasoningEffort(picked.rawValue)
-                                }
-                            }
-                        ),
-                        in: 0...4,
-                        step: 1
-                    )
-                    .tint(Color(red: 0.50, green: 0.42, blue: 1.0))
-
-                    HStack(spacing: 4) {
-                        ForEach(AetherReasoningEffort.allCases) { level in
-                            let active = level == currentEffort
-                            Button {
-                                chatStore.updateActiveReasoningEffort(level.rawValue)
-                            } label: {
-                                Text(level.shortLabel)
-                                    .font(.system(size: 10.5, weight: active ? .bold : .medium))
-                                    .foregroundColor(active ? .white : .secondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 5)
-                                    .background(active ? Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.45) : Color.white.opacity(0.05))
-                                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                            }
-                            .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "brain")
+                                .font(.caption2)
+                                .foregroundColor(.green)
+                            Text("Уровень (из ID модели)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white.opacity(0.9))
+                            Spacer()
+                            Text(selectedVariant.effort.shortLabel)
+                                .font(.system(.caption2, design: .rounded).weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.38))
+                                .clipShape(Capsule())
                         }
-                    }
 
-                    Button {
-                        dismiss()
-                    } label: {
-                        Text("Использовать \(item.model.name) · \(currentEffort.shortLabel)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(Color(red: 0.22, green: 0.44, blue: 0.98))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        if card.variants.count > 1 {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(curIndex) },
+                                    set: { newVal in
+                                        let idx = min(max(0, Int(newVal.rounded())), card.variants.count - 1)
+                                        let chosen = card.variants[idx]
+                                        if chosen.model.id != conv?.model {
+                                            chatStore.updateActiveModel(
+                                                provider: card.provider.rawValue,
+                                                model: chosen.model.id,
+                                                reasoningEffort: "auto"
+                                            )
+                                        }
+                                    }
+                                ),
+                                in: 0...maxIdx,
+                                step: 1
+                            )
+                            .tint(.green)
+                        }
+
+                        HStack(spacing: 4) {
+                            ForEach(card.variants) { v in
+                                let active = v.model.id == selectedVariant.model.id
+                                Button {
+                                    chatStore.updateActiveModel(
+                                        provider: card.provider.rawValue,
+                                        model: v.model.id,
+                                        reasoningEffort: "auto"
+                                    )
+                                } label: {
+                                    Text(v.effort.shortLabel)
+                                        .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                        .foregroundColor(active ? .white : .secondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(active ? Color.green.opacity(0.36) : Color.white.opacity(0.05))
+                                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Text("ID: \(selectedVariant.model.id)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("Выбрать \(card.displayName) · \(selectedVariant.effort.shortLabel)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Color(red: 0.22, green: 0.44, blue: 0.98))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
+                    .padding(11)
+                    .background(Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.green.opacity(0.32), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(.top, 4)
+                } else {
+                    let currentEffort = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto") ?? .auto
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "brain")
+                                .font(.caption2)
+                                .foregroundColor(Color(red: 0.72, green: 0.64, blue: 1.0))
+                            Text("Уровень (параметр API)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white.opacity(0.9))
+                            Spacer()
+                            Text(currentEffort.shortLabel)
+                                .font(.system(.caption2, design: .rounded).weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.55))
+                                .clipShape(Capsule())
+                        }
+
+                        Slider(
+                            value: Binding(
+                                get: { currentEffort.sliderIndex },
+                                set: { newVal in
+                                    let picked = AetherReasoningEffort.fromSliderIndex(newVal)
+                                    if picked.rawValue != conv?.reasoningEffort {
+                                        chatStore.updateActiveReasoningEffort(picked.rawValue)
+                                    }
+                                }
+                            ),
+                            in: 0...4,
+                            step: 1
+                        )
+                        .tint(Color(red: 0.50, green: 0.42, blue: 1.0))
+
+                        HStack(spacing: 4) {
+                            ForEach(AetherReasoningEffort.allCases) { level in
+                                let active = level == currentEffort
+                                Button {
+                                    chatStore.updateActiveReasoningEffort(level.rawValue)
+                                } label: {
+                                    Text(level.shortLabel)
+                                        .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                        .foregroundColor(active ? .white : .secondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(active ? Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.45) : Color.white.opacity(0.05))
+                                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Text("ID: \(targetModel.id)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("Выбрать \(card.displayName) · \(currentEffort.shortLabel)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Color(red: 0.22, green: 0.44, blue: 0.98))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(11)
+                    .background(Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(.top, 4)
                 }
-                .padding(11)
-                .background(Color.white.opacity(0.05))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color(red: 0.42, green: 0.34, blue: 0.96).opacity(0.35), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .padding(.top, 4)
             }
         }
+        .padding(.leading, indented ? 14 : 0)
         .padding(.vertical, 3)
     }
 
@@ -2583,7 +2846,15 @@ struct MobileSettingsAndGatewaySheet: View {
                         .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
                 }
 
-                Section("Параметры ИИ") {
+                Section(
+                    header: Text("Параметры ИИ и моделей"),
+                    footer: Text("Умная группировка раскладывает модели по Бренд → Серия → Модель и объединяет суффиксы (-low, medium, -extra, -thinking) в один ползунок для sub2api и OpenAI-прокси, а для CloudCompute и OpenRouter управляет уровнем через API.")
+                ) {
+                    Toggle("Умная группировка и парсинг моделей", isOn: $chatStore.preferences.smartModelGrouping)
+                        .onChange(of: chatStore.preferences.smartModelGrouping) { _ in
+                            chatStore.savePreferences()
+                        }
+
                     Picker("Режим по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
                         ForEach(MobilePersona.all) { p in
                             Text(p.name).tag(p.id)
