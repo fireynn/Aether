@@ -417,6 +417,8 @@ final class LocalGatewayServer: ObservableObject {
                             self.mobileMessages[idx].reasoning = (self.mobileMessages[idx].reasoning ?? "") + delta
                         case .token(let delta):
                             self.mobileMessages[idx].content += delta
+                        case .usage:
+                            break
                         }
                     }
                 }
@@ -660,6 +662,7 @@ final class LocalGatewayServer: ObservableObject {
         let model = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let systemPrompt = obj["systemPrompt"] as? String
         let temperature = obj["temperature"] as? Double
+        let reasoningEffort = obj["reasoningEffort"] as? String
 
         var wireMessages: [WireChatMessage] = []
         if let rawMsgs = obj["messages"],
@@ -699,9 +702,10 @@ final class LocalGatewayServer: ObservableObject {
                         model: model,
                         systemPrompt: systemPrompt,
                         messages: wireMessages,
-                        temperature: temperature
+                        temperature: temperature,
+                        reasoningEffort: reasoningEffort
                     ) { event in
-                        var frameObj: [String: String] = [:]
+                        var frameObj: [String: Any] = [:]
                         switch event.kind {
                         case .meta(let p, let m):
                             frameObj = ["type": "meta", "provider": p, "model": m]
@@ -709,6 +713,9 @@ final class LocalGatewayServer: ObservableObject {
                             frameObj = ["type": "reasoning", "delta": d]
                         case .token(let d):
                             frameObj = ["type": "token", "delta": d]
+                        case .usage(let pTok, let cTok, let exactUsd):
+                            frameObj = ["type": "usage", "promptTokens": pTok, "completionTokens": cTok]
+                            if let usd = exactUsd { frameObj["exactUsdCost"] = usd }
                         }
                         if let json = try? JSONSerialization.data(withJSONObject: frameObj),
                            let str = String(data: json, encoding: .utf8) {
@@ -745,7 +752,8 @@ final class LocalGatewayServer: ObservableObject {
                     model: model,
                     systemPrompt: systemPrompt,
                     messages: wireMessages,
-                    temperature: temperature
+                    temperature: temperature,
+                    reasoningEffort: reasoningEffort
                 ) { _ in }
                 self.sendHTTP(
                     on: connection,

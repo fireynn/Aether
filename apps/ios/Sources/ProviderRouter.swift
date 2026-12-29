@@ -1,10 +1,179 @@
 import Foundation
 
+enum AetherReasoningEffort: String, CaseIterable, Codable, Identifiable {
+    case auto = "auto"
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case xhigh = "xhigh"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .auto: return "Выкл"
+        case .low: return "Low"
+        case .medium: return "Med"
+        case .high: return "High"
+        case .xhigh: return "Extra"
+        }
+    }
+
+    var badgeLabel: String? {
+        switch self {
+        case .auto: return nil
+        case .low: return "Low"
+        case .medium: return "Med"
+        case .high: return "High"
+        case .xhigh: return "Extra"
+        }
+    }
+
+    var sliderIndex: Double {
+        switch self {
+        case .auto: return 0
+        case .low: return 1
+        case .medium: return 2
+        case .high: return 3
+        case .xhigh: return 4
+        }
+    }
+
+    static func fromSliderIndex(_ idx: Double) -> AetherReasoningEffort {
+        switch Int(idx.rounded()) {
+        case 1: return .low
+        case 2: return .medium
+        case 3: return .high
+        case 4: return .xhigh
+        default: return .auto
+        }
+    }
+}
+
 struct AetherModelInfo: Codable {
     let id: String
     let name: String
     let supportsVision: Bool
     let contextLength: Int?
+    let promptPricePerMillion: Double?
+    let completionPricePerMillion: Double?
+    let supportsReasoning: Bool?
+
+    init(
+        id: String,
+        name: String,
+        supportsVision: Bool,
+        contextLength: Int?,
+        promptPricePerMillion: Double? = nil,
+        completionPricePerMillion: Double? = nil,
+        supportsReasoning: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.supportsVision = supportsVision
+        self.contextLength = contextLength
+        self.promptPricePerMillion = promptPricePerMillion
+        self.completionPricePerMillion = completionPricePerMillion
+        self.supportsReasoning = supportsReasoning
+    }
+
+    var isReasoningCapable: Bool {
+        if let explicit = supportsReasoning { return explicit }
+        return Self.detectReasoning(id: id, name: name)
+    }
+
+    static func detectReasoning(id: String, name: String) -> Bool {
+        let s = (id + " " + name).lowercased()
+        let markers = [
+            "reasoning", "thinking", "think", "r1", "qwq", "o1", "o3", "o4",
+            "gpt-5", "claude-3.7", "claude-4", "sonnet-4", "opus-4", "fable",
+            "gemini-2.5", "gemini-3", "neon", "carbon", "grok-3", "grok-4",
+            "magistral", "deepseek-v3.2", "nemotron", "gpt-oss"
+        ]
+        return markers.contains(where: { s.contains($0) })
+    }
+
+    static func detectBrand(id: String, provider: AetherProvider) -> String {
+        let low = id.lowercased()
+        if low.hasPrefix("anthropic/") || low.contains("claude") || low.contains("fable") { return "Anthropic" }
+        if low.hasPrefix("openai/") || low.hasPrefix("gpt-") || low.hasPrefix("o1") || low.hasPrefix("o3") || low.hasPrefix("o4") || low.contains("/gpt-") || low.contains("/o1") || low.contains("/o3") || low.contains("/o4") || low.contains("chatgpt") { return "OpenAI" }
+        if low.hasPrefix("google/") || low.contains("gemini") || low.contains("gemma") || low.contains("neon") || low.contains("carbon") || low.contains("helium") { return "Google" }
+        if low.hasPrefix("deepseek") || low.contains("deepseek") { return "DeepSeek" }
+        if low.hasPrefix("x-ai/") || low.contains("grok") { return "xAI" }
+        if low.hasPrefix("meta") || low.contains("llama") { return "Meta" }
+        if low.hasPrefix("qwen") || low.contains("qwen") || low.contains("qwq") { return "Qwen" }
+        if low.hasPrefix("mistral") || low.contains("mistral") || low.contains("codestral") || low.contains("pixtral") || low.contains("magistral") { return "Mistral" }
+        if low.hasPrefix("nvidia/") || low.contains("nemotron") { return "NVIDIA" }
+        if low.hasPrefix("cohere/") || low.contains("command-") { return "Cohere" }
+        if low.hasPrefix("perplexity/") || low.contains("sonar") { return "Perplexity" }
+        if provider == .gemini { return "Google" }
+        if provider == .mistral { return "Mistral" }
+        if provider == .nvidia { return "NVIDIA" }
+        return "Другие"
+    }
+
+    static let brandOrder: [String] = [
+        "Anthropic", "OpenAI", "Google", "DeepSeek", "xAI", "Meta", "Qwen", "Mistral", "NVIDIA", "Perplexity", "Cohere", "Другие"
+    ]
+
+    static func effectiveRatesPerMillion(
+        providerRaw: String,
+        modelId: String,
+        info: AetherModelInfo?
+    ) -> (input: Double, output: Double) {
+        if let inp = info?.promptPricePerMillion, let out = info?.completionPricePerMillion, inp >= 0, out >= 0 {
+            return (inp, out)
+        }
+        let p = providerRaw.lowercased()
+        let m = modelId.lowercased()
+        let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
+        if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
+            return (0, 0)
+        }
+        if m.contains("opus") { return (15.0, 75.0) }
+        if m.contains("sonnet") || m.contains("fable") { return (3.0, 15.0) }
+        if m.contains("haiku") { return (0.80, 4.0) }
+        if m.contains("gpt-5") && m.contains("mini") { return (0.35, 1.40) }
+        if m.contains("gpt-5") { return (2.0, 10.0) }
+        if m.contains("gpt-4o-mini") { return (0.15, 0.60) }
+        if m.contains("gpt-4.1-mini") || m.contains("o4-mini") { return (0.40, 1.60) }
+        if m.contains("o3-mini") { return (1.10, 4.40) }
+        if m.contains("o3") || m.contains("o1") { return (2.0, 8.0) }
+        if m.contains("gpt-4.1") { return (2.0, 8.0) }
+        if m.contains("gpt-4o") { return (2.50, 10.0) }
+        if m.contains("gemini") && (m.contains("pro") || m.contains("carbon")) { return (1.25, 10.0) }
+        if m.contains("gemini") && m.contains("lite") { return (0.08, 0.30) }
+        if m.contains("gemini") || m.contains("neon") || m.contains("helium") { return (0.15, 0.60) }
+        if m.contains("deepseek") && m.contains("r1") { return (0.55, 2.19) }
+        if m.contains("deepseek") { return (0.27, 1.10) }
+        if m.contains("grok-4") || m.contains("grok-3") { return (3.0, 15.0) }
+        if m.contains("grok") { return (0.30, 0.50) }
+        if m.contains("mistral-large") || m.contains("pixtral-large") { return (2.0, 6.0) }
+        if m.contains("mistral") || m.contains("codestral") || m.contains("magistral") { return (0.20, 0.60) }
+        if m.contains("qwen") || m.contains("llama") { return (0.20, 0.60) }
+        if p == "custom" { return (0, 0) }
+        return (0.50, 1.50)
+    }
+
+    static func formatRubPrice(_ rub: Double) -> String {
+        if rub <= 0.00001 { return "0 ₽" }
+        if rub < 0.01 { return String(format: "%.3f ₽", rub) }
+        if rub < 10.0 { return String(format: "%.2f ₽", rub) }
+        if rub < 100.0 { return String(format: "%.1f ₽", rub) }
+        return String(format: "%.0f ₽", rub)
+    }
+
+    static func formatRatesBadgeRub(providerRaw: String, modelId: String, info: AetherModelInfo?, rubPerUsd: Double) -> (badge: String, isFree: Bool) {
+        let rates = effectiveRatesPerMillion(providerRaw: providerRaw, modelId: modelId, info: info)
+        if rates.input == 0 && rates.output == 0 {
+            return ("Бесплатно", true)
+        }
+        let inRub = rates.input * rubPerUsd
+        let outRub = rates.output * rubPerUsd
+        let inStr = inRub < 10 ? String(format: "%.1f", inRub) : String(format: "%.0f", inRub)
+        let outStr = outRub < 10 ? String(format: "%.1f", outRub) : String(format: "%.0f", outRub)
+        return ("\(inStr)/\(outStr) ₽/1M", false)
+    }
 }
 
 struct WireImageInput: Codable {
@@ -30,6 +199,7 @@ struct StreamChunkEvent {
         case meta(provider: String, model: String)
         case reasoning(String)
         case token(String)
+        case usage(promptTokens: Int, completionTokens: Int, exactUsdCost: Double?)
     }
     let kind: Kind
 }
@@ -52,7 +222,7 @@ enum RouterError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noProviders:
-            return "Не задан ни один API-ключ. Откройте «Ключи API» в приложении или на сайте."
+            return "Не задан ни один API-ключ. Откройте «API-ключи» в приложении или на сайте."
         case .missingKey(let p):
             return "Не задан API-ключ для \(p.displayName)."
         case .invalidEndpoint(let p):
@@ -73,14 +243,23 @@ final class ProviderRouter {
     private let streamSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 180
-        cfg.timeoutIntervalForResource = 300
+        cfg.timeoutIntervalForResource = 600
+        cfg.waitsForConnectivity = true
+        cfg.shouldUseExtendedBackgroundIdleMode = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.networkServiceType = .responsiveData
         return URLSession(configuration: cfg)
     }()
 
     private let quickSession: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 25
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 40
+        cfg.waitsForConnectivity = true
+        cfg.shouldUseExtendedBackgroundIdleMode = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
         return URLSession(configuration: cfg)
     }()
 
@@ -114,76 +293,76 @@ final class ProviderRouter {
         switch provider {
         case .openrouter:
             return [
-                AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil),
-                AetherModelInfo(id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA Nemotron 3.5 Super VL (Free)", supportsVision: true, contextLength: 1_000_000),
-                AetherModelInfo(id: "google/gemma-4-31b-it:free", name: "Google Gemma 4 31B IT (Free)", supportsVision: true, contextLength: 131_072),
-                AetherModelInfo(id: "google/gemma-4-26b-a4b-it:free", name: "Google Gemma 4 26B A4B IT (Free)", supportsVision: true, contextLength: 131_072),
-                AetherModelInfo(id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA Nemotron 3 Nano Omni 30B (Free)", supportsVision: true, contextLength: 262_144),
-                AetherModelInfo(id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA Nemotron 3 Ultra 550B (Free)", supportsVision: false, contextLength: 1_000_000),
-                AetherModelInfo(id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA Nemotron 3.5 Lightning (Free)", supportsVision: false, contextLength: 1_000_000)
+                AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "nvidia/nemotron-3.5-super-vl:free", name: "NVIDIA Nemotron 3.5 Super VL (Free)", supportsVision: true, contextLength: 1_000_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "google/gemma-4-31b-it:free", name: "Google Gemma 4 31B IT (Free)", supportsVision: true, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "google/gemma-4-26b-a4b-it:free", name: "Google Gemma 4 26B A4B IT (Free)", supportsVision: true, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", name: "NVIDIA Nemotron 3 Nano Omni 30B (Free)", supportsVision: true, contextLength: 262_144, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "nvidia/nemotron-3-ultra-550b-a55b:free", name: "NVIDIA Nemotron 3 Ultra 550B (Free)", supportsVision: false, contextLength: 1_000_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "nvidia/nemotron-3.5-lightning:free", name: "NVIDIA Nemotron 3.5 Lightning (Free)", supportsVision: false, contextLength: 1_000_000, promptPricePerMillion: 0, completionPricePerMillion: 0)
             ]
         case .groq:
             return [
-                AetherModelInfo(id: "qwen/qwen3.8-27b", name: "Qwen 3.8 27B (Vision + Reasoning)", supportsVision: true, contextLength: 131_072),
-                AetherModelInfo(id: "meta-llama/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B Vision", supportsVision: true, contextLength: 131_072),
-                AetherModelInfo(id: "openai/gpt-oss-120b", name: "OpenAI GPT-OSS 120B (Reasoning)", supportsVision: false, contextLength: 131_072),
-                AetherModelInfo(id: "openai/gpt-oss-20b", name: "OpenAI GPT-OSS 20B (Fast)", supportsVision: false, contextLength: 131_072),
-                AetherModelInfo(id: "llama-3.1-8b-instant", name: "Llama 3.1 8B Instant", supportsVision: false, contextLength: 131_072)
+                AetherModelInfo(id: "qwen/qwen3.8-27b", name: "Qwen 3.8 27B (Vision + Reasoning)", supportsVision: true, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "meta-llama/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout 17B Vision", supportsVision: true, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "openai/gpt-oss-120b", name: "OpenAI GPT-OSS 120B (Reasoning)", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "openai/gpt-oss-20b", name: "OpenAI GPT-OSS 20B (Fast)", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "llama-3.1-8b-instant", name: "Llama 3.1 8B Instant", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0)
             ]
         case .mistral:
             return [
-                AetherModelInfo(id: "mistral-small-latest", name: "Mistral Small Latest (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "mistral-large-latest", name: "Mistral Large Latest (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "mistral-medium-latest", name: "Mistral Medium Latest (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "pixtral-large-latest", name: "Pixtral Large Latest (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "codestral-latest", name: "Codestral Latest (Code)", supportsVision: false, contextLength: 256_000),
-                AetherModelInfo(id: "magistral-small-latest", name: "Magistral Small Latest (Reasoning)", supportsVision: false, contextLength: 128_000)
+                AetherModelInfo(id: "mistral-small-latest", name: "Mistral Small Latest (Vision)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0.10, completionPricePerMillion: 0.30),
+                AetherModelInfo(id: "mistral-large-latest", name: "Mistral Large Latest (Vision)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 2.0, completionPricePerMillion: 6.0),
+                AetherModelInfo(id: "mistral-medium-latest", name: "Mistral Medium Latest (Vision)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0.40, completionPricePerMillion: 2.0),
+                AetherModelInfo(id: "pixtral-large-latest", name: "Pixtral Large Latest (Vision)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 2.0, completionPricePerMillion: 6.0),
+                AetherModelInfo(id: "codestral-latest", name: "Codestral Latest (Code)", supportsVision: false, contextLength: 256_000, promptPricePerMillion: 0.30, completionPricePerMillion: 0.90),
+                AetherModelInfo(id: "magistral-small-latest", name: "Magistral Small Latest (Reasoning)", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0.50, completionPricePerMillion: 1.50, supportsReasoning: true)
             ]
         case .cloudcompute:
             return [
-                AetherModelInfo(id: "openai/gpt-4o-mini", name: "OpenAI GPT-4o Mini (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "openai/gpt-4o", name: "OpenAI GPT-4o (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6 (Vision)", supportsVision: true, contextLength: 200_000),
-                AetherModelInfo(id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6 (Vision)", supportsVision: true, contextLength: 200_000),
-                AetherModelInfo(id: "anthropic/claude-haiku-4.5", name: "Claude Haiku 4.5 (Fast Vision)", supportsVision: true, contextLength: 200_000)
+                AetherModelInfo(id: "openai/gpt-4o-mini", name: "OpenAI GPT-4o Mini", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0.15, completionPricePerMillion: 0.60),
+                AetherModelInfo(id: "openai/gpt-4o", name: "OpenAI GPT-4o", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 2.50, completionPricePerMillion: 10.0),
+                AetherModelInfo(id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", supportsVision: true, contextLength: 200_000, promptPricePerMillion: 3.0, completionPricePerMillion: 15.0, supportsReasoning: true),
+                AetherModelInfo(id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6", supportsVision: true, contextLength: 200_000, promptPricePerMillion: 15.0, completionPricePerMillion: 75.0, supportsReasoning: true),
+                AetherModelInfo(id: "anthropic/claude-haiku-4.5", name: "Claude Haiku 4.5", supportsVision: true, contextLength: 200_000, promptPricePerMillion: 0.80, completionPricePerMillion: 4.0, supportsReasoning: true)
             ]
         case .github:
             return [
-                AetherModelInfo(id: "openai/gpt-4o", name: "OpenAI GPT-4o (Free GitHub)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "openai/gpt-4.1", name: "OpenAI GPT-4.1 (Vision)", supportsVision: true, contextLength: 1_000_000),
-                AetherModelInfo(id: "openai/gpt-4.1-mini", name: "OpenAI GPT-4.1 Mini (Vision)", supportsVision: true, contextLength: 1_000_000),
-                AetherModelInfo(id: "openai/o4-mini", name: "OpenAI o4-mini (Reasoning)", supportsVision: true, contextLength: 200_000),
-                AetherModelInfo(id: "deepseek/deepseek-r1", name: "DeepSeek R1 (Reasoning)", supportsVision: false, contextLength: 128_000)
+                AetherModelInfo(id: "openai/gpt-4o", name: "OpenAI GPT-4o (Free GitHub)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "openai/gpt-4.1", name: "OpenAI GPT-4.1 (Vision)", supportsVision: true, contextLength: 1_000_000, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "openai/gpt-4.1-mini", name: "OpenAI GPT-4.1 Mini (Vision)", supportsVision: true, contextLength: 1_000_000, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "openai/o4-mini", name: "OpenAI o4-mini (Reasoning)", supportsVision: true, contextLength: 200_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "deepseek/deepseek-r1", name: "DeepSeek R1 (Reasoning)", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)
             ]
         case .gemini:
             return [
-                AetherModelInfo(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash (Vision)", supportsVision: true, contextLength: 1_048_576),
-                AetherModelInfo(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash (Vision)", supportsVision: true, contextLength: 1_048_576),
-                AetherModelInfo(id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite", supportsVision: true, contextLength: 1_048_576)
+                AetherModelInfo(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", supportsVision: true, contextLength: 1_048_576, promptPricePerMillion: 0.15, completionPricePerMillion: 0.60, supportsReasoning: true),
+                AetherModelInfo(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", supportsVision: true, contextLength: 1_048_576, promptPricePerMillion: 0.15, completionPricePerMillion: 0.60, supportsReasoning: true),
+                AetherModelInfo(id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite", supportsVision: true, contextLength: 1_048_576, promptPricePerMillion: 0.08, completionPricePerMillion: 0.30)
             ]
         case .cerebras:
             return [
-                AetherModelInfo(id: "gpt-oss-120b", name: "OpenAI GPT-OSS 120B (Ultra-fast)", supportsVision: false, contextLength: 131_072),
-                AetherModelInfo(id: "qwen-3.8-27b", name: "Qwen 3.8 27B", supportsVision: false, contextLength: 131_072),
-                AetherModelInfo(id: "llama3.1-8b", name: "Llama 3.1 8B Instant", supportsVision: false, contextLength: 131_072)
+                AetherModelInfo(id: "gpt-oss-120b", name: "OpenAI GPT-OSS 120B (Ultra-fast)", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "qwen-3.8-27b", name: "Qwen 3.8 27B", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "llama3.1-8b", name: "Llama 3.1 8B Instant", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0)
             ]
         case .sambanova:
             return [
-                AetherModelInfo(id: "gemma-4-31B-it", name: "Google Gemma 4 31B IT (Vision)", supportsVision: true, contextLength: 131_072),
-                AetherModelInfo(id: "gpt-oss-120b", name: "OpenAI GPT-OSS 120B", supportsVision: false, contextLength: 131_072),
-                AetherModelInfo(id: "DeepSeek-V3.2", name: "DeepSeek V3.2", supportsVision: false, contextLength: 131_072)
+                AetherModelInfo(id: "gemma-4-31B-it", name: "Google Gemma 4 31B IT (Vision)", supportsVision: true, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "gpt-oss-120b", name: "OpenAI GPT-OSS 120B", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "DeepSeek-V3.2", name: "DeepSeek V3.2", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)
             ]
         case .huggingface:
             return [
-                AetherModelInfo(id: "Qwen/Qwen2.5-VL-72B-Instruct:fastest", name: "Qwen 2.5 VL 72B (Vision)", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "deepseek-ai/DeepSeek-R1:fastest", name: "DeepSeek R1", supportsVision: false, contextLength: 128_000),
-                AetherModelInfo(id: "openai/gpt-oss-120b:fastest", name: "OpenAI GPT-OSS 120B", supportsVision: false, contextLength: 131_072)
+                AetherModelInfo(id: "Qwen/Qwen2.5-VL-72B-Instruct:fastest", name: "Qwen 2.5 VL 72B (Vision)", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "deepseek-ai/DeepSeek-R1:fastest", name: "DeepSeek R1", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "openai/gpt-oss-120b:fastest", name: "OpenAI GPT-OSS 120B", supportsVision: false, contextLength: 131_072, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)
             ]
         case .nvidia:
             return [
-                AetherModelInfo(id: "meta/llama-3.2-90b-vision-instruct", name: "Llama 3.2 90B Vision", supportsVision: true, contextLength: 128_000),
-                AetherModelInfo(id: "nvidia/llama-3.3-nemotron-super-49b-v1", name: "Nemotron Super 49B", supportsVision: false, contextLength: 128_000),
-                AetherModelInfo(id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NIM)", supportsVision: false, contextLength: 128_000)
+                AetherModelInfo(id: "meta/llama-3.2-90b-vision-instruct", name: "Llama 3.2 90B Vision", supportsVision: true, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0),
+                AetherModelInfo(id: "nvidia/llama-3.3-nemotron-super-49b-v1", name: "Nemotron Super 49B", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
+                AetherModelInfo(id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NIM)", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)
             ]
         case .custom:
             let m = defaultModel(for: .custom)
@@ -248,6 +427,7 @@ final class ProviderRouter {
         systemPrompt: String?,
         messages: [WireChatMessage],
         temperature: Double? = nil,
+        reasoningEffort: String? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let hasImages = messages.contains { !($0.images ?? []).isEmpty }
@@ -269,7 +449,15 @@ final class ProviderRouter {
             var failures: [String] = []
             for (p, m) in candidates {
                 do {
-                    return try await streamSingleProvider(provider: p, model: m, systemPrompt: systemPrompt, messages: messages, temperature: temperature, onEvent: onEvent)
+                    return try await streamSingleProvider(
+                        provider: p,
+                        model: m,
+                        systemPrompt: systemPrompt,
+                        messages: messages,
+                        temperature: temperature,
+                        reasoningEffort: reasoningEffort,
+                        onEvent: onEvent
+                    )
                 } catch {
                     failures.append("\(p.displayName) (\(m)): \(error.localizedDescription)")
                 }
@@ -280,7 +468,15 @@ final class ProviderRouter {
         let provider = AetherProvider(rawValue: providerRaw.lowercased()) ?? .openrouter
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetModel = cleanModel.isEmpty ? defaultModel(for: provider) : cleanModel
-        return try await streamSingleProvider(provider: provider, model: targetModel, systemPrompt: systemPrompt, messages: messages, temperature: temperature, onEvent: onEvent)
+        return try await streamSingleProvider(
+            provider: provider,
+            model: targetModel,
+            systemPrompt: systemPrompt,
+            messages: messages,
+            temperature: temperature,
+            reasoningEffort: reasoningEffort,
+            onEvent: onEvent
+        )
     }
 
     private func streamSingleProvider(
@@ -289,6 +485,8 @@ final class ProviderRouter {
         systemPrompt: String?,
         messages: [WireChatMessage],
         temperature: Double? = nil,
+        reasoningEffort: String? = nil,
+        includeUsage: Bool = true,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
@@ -302,7 +500,16 @@ final class ProviderRouter {
             throw RouterError.invalidEndpoint(provider)
         }
 
-        let payloadData = try buildChatBody(model: model, systemPrompt: systemPrompt, messages: messages, stream: true, temperature: temperature)
+        let payloadData = try buildChatBody(
+            provider: provider,
+            model: model,
+            systemPrompt: systemPrompt,
+            messages: messages,
+            stream: true,
+            temperature: temperature,
+            reasoningEffort: reasoningEffort,
+            includeUsage: includeUsage
+        )
         let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
         var lastError: Error = RouterError.emptyRequest
 
@@ -319,8 +526,34 @@ final class ProviderRouter {
             }
             req.httpBody = payloadData
 
-            let (bytes, response) = try await streamSession.bytes(for: req)
-            guard let http = response as? HTTPURLResponse else {
+            var bytes: URLSession.AsyncBytes?
+            var response: URLResponse?
+            var netAttempt = 0
+            while true {
+                do {
+                    let result = try await streamSession.bytes(for: req)
+                    bytes = result.0
+                    response = result.1
+                    break
+                } catch let urlErr as URLError {
+                    let transientCodes: Set<URLError.Code> = [
+                        .networkConnectionLost,
+                        .notConnectedToInternet,
+                        .timedOut,
+                        .cannotConnectToHost,
+                        .cannotFindHost,
+                        .dnsLookupFailed,
+                        .dataNotAllowed
+                    ]
+                    if transientCodes.contains(urlErr.code) && netAttempt < 2 {
+                        netAttempt += 1
+                        try? await Task.sleep(nanoseconds: UInt64(netAttempt) * 1_200_000_000)
+                        continue
+                    }
+                    throw urlErr
+                }
+            }
+            guard let bytes = bytes, let http = response as? HTTPURLResponse else {
                 throw RouterError.httpStatus(0, "Некорректный HTTP-ответ")
             }
 
@@ -331,6 +564,35 @@ final class ProviderRouter {
                     if errData.count >= 4096 { break }
                 }
                 let rawMsg = extractErrorMessage(from: errData)
+                let lowErr = rawMsg.lowercased()
+
+                // Auto-fallback if provider rejects reasoning_effort or stream_options on a model
+                if http.statusCode == 400 && (reasoningEffort != nil && reasoningEffort != "auto") &&
+                    (lowErr.contains("reasoning") || lowErr.contains("effort") || lowErr.contains("unsupported") || lowErr.contains("unknown parameter")) {
+                    return try await streamSingleProvider(
+                        provider: provider,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: messages,
+                        temperature: temperature,
+                        reasoningEffort: nil,
+                        includeUsage: includeUsage,
+                        onEvent: onEvent
+                    )
+                }
+                if http.statusCode == 400 && includeUsage && lowErr.contains("stream_options") {
+                    return try await streamSingleProvider(
+                        provider: provider,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: messages,
+                        temperature: temperature,
+                        reasoningEffort: reasoningEffort,
+                        includeUsage: false,
+                        onEvent: onEvent
+                    )
+                }
+
                 lastError = RouterError.httpStatus(http.statusCode, rawMsg)
                 let shouldRotate = [401, 402, 403, 429].contains(http.statusCode) && (index + 1) < candidates.count
                 if shouldRotate { continue }
@@ -361,6 +623,16 @@ final class ProviderRouter {
                         onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
                     }
 
+                    // Parse real usage block (OpenAI / OpenRouter / CloudCompute / Groq / Gemini-compat)
+                    if let usage = obj["usage"] as? [String: Any] {
+                        let pTok = Self.parseInt(usage["prompt_tokens"]) ?? Self.parseInt(usage["input_tokens"]) ?? 0
+                        let cTok = Self.parseInt(usage["completion_tokens"]) ?? Self.parseInt(usage["output_tokens"]) ?? 0
+                        let exactCost = Self.parseDouble(usage["cost"]) ?? Self.parseDouble(usage["total_cost"])
+                        if pTok > 0 || cTok > 0 || exactCost != nil {
+                            onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTok, completionTokens: cTok, exactUsdCost: exactCost)))
+                        }
+                    }
+
                     guard let choices = obj["choices"] as? [[String: Any]],
                           let delta = choices.first?["delta"] as? [String: Any] else {
                         continue
@@ -381,6 +653,14 @@ final class ProviderRouter {
                 if let obj = try? JSONSerialization.jsonObject(with: fullData) as? [String: Any] {
                     if let m = obj["model"] as? String, !m.isEmpty { usedModel = m }
                     onEvent(StreamChunkEvent(kind: .meta(provider: provider.displayName, model: usedModel)))
+                    if let usage = obj["usage"] as? [String: Any] {
+                        let pTok = Self.parseInt(usage["prompt_tokens"]) ?? Self.parseInt(usage["input_tokens"]) ?? 0
+                        let cTok = Self.parseInt(usage["completion_tokens"]) ?? Self.parseInt(usage["output_tokens"]) ?? 0
+                        let exactCost = Self.parseDouble(usage["cost"]) ?? Self.parseDouble(usage["total_cost"])
+                        if pTok > 0 || cTok > 0 || exactCost != nil {
+                            onEvent(StreamChunkEvent(kind: .usage(promptTokens: pTok, completionTokens: cTok, exactUsdCost: exactCost)))
+                        }
+                    }
                     if let choices = obj["choices"] as? [[String: Any]],
                        let msg = choices.first?["message"] as? [String: Any] {
                         if let r = (msg["reasoning"] as? String) ?? (msg["reasoning_content"] as? String), !r.isEmpty {
@@ -407,11 +687,14 @@ final class ProviderRouter {
     }
 
     private func buildChatBody(
+        provider: AetherProvider,
         model: String,
         systemPrompt: String?,
         messages: [WireChatMessage],
         stream: Bool,
-        temperature: Double? = nil
+        temperature: Double? = nil,
+        reasoningEffort: String? = nil,
+        includeUsage: Bool = true
     ) throws -> Data {
         var jsonMessages: [[String: Any]] = []
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
@@ -446,6 +729,16 @@ final class ProviderRouter {
         if let temp = temperature {
             body["temperature"] = temp
         }
+        if stream && includeUsage && provider != .mistral && provider != .gemini {
+            body["stream_options"] = ["include_usage": true]
+        }
+        if let rawEffort = reasoningEffort?.lowercased(), rawEffort != "auto", !rawEffort.isEmpty {
+            if provider == .openrouter {
+                body["reasoning"] = ["effort": rawEffort]
+            } else {
+                body["reasoning_effort"] = rawEffort == "xhigh" ? "high" : rawEffort
+            }
+        }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
@@ -472,6 +765,20 @@ final class ProviderRouter {
         return String(data: data.prefix(400), encoding: .utf8) ?? "Ошибка API"
     }
 
+    private static func parseDouble(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private static func parseInt(_ value: Any?) -> Int? {
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
     private func parseModelsData(_ data: Data, provider: AetherProvider, fallback: [AetherModelInfo]) -> [AetherModelInfo] {
         var items: [[String: Any]] = []
         if let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
@@ -486,7 +793,7 @@ final class ProviderRouter {
         guard !items.isEmpty else { return [] }
 
         if provider == .openrouter {
-            var list = [AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil)]
+            var list = [AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)]
             var seen: Set<String> = ["openrouter/free"]
             var free: [AetherModelInfo] = []
             var paid: [AetherModelInfo] = []
@@ -494,16 +801,29 @@ final class ProviderRouter {
                 guard let id = item["id"] as? String, !seen.contains(id) else { continue }
                 seen.insert(id)
                 let pricing = item["pricing"] as? [String: Any]
-                let isZero = (pricing?["prompt"] as? String).flatMap(Double.init) == 0 &&
-                    (pricing?["completion"] as? String).flatMap(Double.init) == 0
+                let promptPerTok = Self.parseDouble(pricing?["prompt"])
+                let compPerTok = Self.parseDouble(pricing?["completion"])
+                let promptPerM = promptPerTok.map { $0 >= 0 ? $0 * 1_000_000.0 : 0 }
+                let compPerM = compPerTok.map { $0 >= 0 ? $0 * 1_000_000.0 : 0 }
+                let isZero = (promptPerTok == 0 && compPerTok == 0)
                 let isFree = id.hasSuffix(":free") || isZero
 
                 let arch = item["architecture"] as? [String: Any]
                 let mods = (arch?["input_modalities"] as? [String])?.map { $0.lowercased() } ?? []
+                let supportedParams = (item["supported_parameters"] as? [String])?.map { $0.lowercased() } ?? []
                 let low = id.lowercased()
-                let isVision = mods.contains("image") || low.contains("-vl") || low.contains("vision") || low.contains("omni") || low.contains("gemini") || low.contains("claude-") || low.contains("gpt-4o") || low.contains("gpt-4.1")
+                let isVision = mods.contains("image") || low.contains("-vl") || low.contains("vision") || low.contains("omni") || low.contains("gemini") || low.contains("claude-") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("gpt-5")
                 let name = (item["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id
-                let entry = AetherModelInfo(id: id, name: name, supportsVision: isVision, contextLength: item["context_length"] as? Int)
+                let isReasoning = supportedParams.contains("reasoning") || supportedParams.contains("include_reasoning") || AetherModelInfo.detectReasoning(id: id, name: name)
+                let entry = AetherModelInfo(
+                    id: id,
+                    name: name,
+                    supportsVision: isVision,
+                    contextLength: item["context_length"] as? Int,
+                    promptPricePerMillion: isFree ? 0 : promptPerM,
+                    completionPricePerMillion: isFree ? 0 : compPerM,
+                    supportsReasoning: isReasoning
+                )
                 if isFree { free.append(entry) } else { paid.append(entry) }
             }
             free.sort { ($0.supportsVision != $1.supportsVision) ? $0.supportsVision : ($0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending) }
@@ -540,9 +860,33 @@ final class ProviderRouter {
                 ?? ((item["name"] as? String).flatMap { !$0.isEmpty && !$0.hasPrefix("models/") ? $0 : nil })
                 ?? id
             let isVision = (caps?["vision"] as? Bool) ?? known?.supportsVision ??
-                (low.contains("vision") || low.contains("llama-4") || low.contains("qwen3.8") || low.contains("gemma-4") || low.contains("-vl") || low.contains("pixtral") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("gpt-5") || low.contains("claude-") || low.contains("gemini"))
+                (low.contains("vision") || low.contains("llama-4") || low.contains("qwen3.8") || low.contains("gemma-4") || low.contains("-vl") || low.contains("pixtral") || low.contains("gpt-4o") || low.contains("gpt-4.1") || low.contains("gpt-5") || low.contains("claude-") || low.contains("gemini") || low.contains("fable"))
             let ctx = (item["context_length"] as? Int) ?? (item["context_window"] as? Int) ?? (item["max_context_length"] as? Int) ?? (item["inputTokenLimit"] as? Int) ?? known?.contextLength
-            out.append(AetherModelInfo(id: id, name: known?.name ?? displayName, supportsVision: isVision, contextLength: ctx))
+
+            // Parse optional pricing from CloudCompute / custom OpenAI catalogs (either per-token or per-1M)
+            var pPerM: Double? = known?.promptPricePerMillion
+            var cPerM: Double? = known?.completionPricePerMillion
+            if let pricing = item["pricing"] as? [String: Any] {
+                if let pRaw = Self.parseDouble(pricing["prompt"] ?? pricing["input"]) {
+                    pPerM = pRaw < 0.01 ? pRaw * 1_000_000.0 : pRaw
+                }
+                if let cRaw = Self.parseDouble(pricing["completion"] ?? pricing["output"]) {
+                    cPerM = cRaw < 0.01 ? cRaw * 1_000_000.0 : cRaw
+                }
+            }
+            let isReasoning = (caps?["reasoning"] as? Bool) ?? known?.supportsReasoning ?? AetherModelInfo.detectReasoning(id: id, name: displayName)
+
+            out.append(
+                AetherModelInfo(
+                    id: id,
+                    name: known?.name ?? displayName,
+                    supportsVision: isVision,
+                    contextLength: ctx,
+                    promptPricePerMillion: pPerM,
+                    completionPricePerMillion: cPerM,
+                    supportsReasoning: isReasoning
+                )
+            )
         }
 
         return out.sorted { lhs, rhs in

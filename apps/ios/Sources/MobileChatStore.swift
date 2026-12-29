@@ -67,6 +67,13 @@ struct MobileChatPreferences: Codable {
     var oledTheme: Bool = false
     var fontSize: String = "md"
     var autoSpeak: Bool = false
+    var rubPerUsd: Double = 92.0
+    var totalSpendRub: Double = 0.0
+    var todaySpendRub: Double = 0.0
+    var todayDateKey: String = ""
+    var totalTokensSpent: Int = 0
+    var totalRequestsCount: Int = 0
+    var keepAliveInBackground: Bool = true
 
     init() {}
 
@@ -80,6 +87,13 @@ struct MobileChatPreferences: Codable {
         case oledTheme
         case fontSize
         case autoSpeak
+        case rubPerUsd
+        case totalSpendRub
+        case todaySpendRub
+        case todayDateKey
+        case totalTokensSpent
+        case totalRequestsCount
+        case keepAliveInBackground
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +107,13 @@ struct MobileChatPreferences: Codable {
         oledTheme = try c.decodeIfPresent(Bool.self, forKey: .oledTheme) ?? false
         fontSize = try c.decodeIfPresent(String.self, forKey: .fontSize) ?? "md"
         autoSpeak = try c.decodeIfPresent(Bool.self, forKey: .autoSpeak) ?? false
+        rubPerUsd = try c.decodeIfPresent(Double.self, forKey: .rubPerUsd) ?? 92.0
+        totalSpendRub = try c.decodeIfPresent(Double.self, forKey: .totalSpendRub) ?? 0.0
+        todaySpendRub = try c.decodeIfPresent(Double.self, forKey: .todaySpendRub) ?? 0.0
+        todayDateKey = try c.decodeIfPresent(String.self, forKey: .todayDateKey) ?? ""
+        totalTokensSpent = try c.decodeIfPresent(Int.self, forKey: .totalTokensSpent) ?? 0
+        totalRequestsCount = try c.decodeIfPresent(Int.self, forKey: .totalRequestsCount) ?? 0
+        keepAliveInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInBackground) ?? true
     }
 }
 
@@ -103,9 +124,13 @@ struct MobileChatMessage: Codable, Identifiable {
     var reasoning: String?
     var provider: String?
     var model: String?
+    var reasoningEffort: String? = nil
     var imageBase64: String?
     var imageMimeType: String?
     var attachmentName: String? = nil
+    var promptTokens: Int? = nil
+    var completionTokens: Int? = nil
+    var costRub: Double? = nil
     let createdAt: Int64
 }
 
@@ -116,9 +141,52 @@ struct MobileConversation: Codable, Identifiable {
     var provider: String
     var model: String
     var personaId: String
+    var reasoningEffort: String
     var messages: [MobileChatMessage]
     let createdAt: Int64
     var updatedAt: Int64
+
+    init(
+        id: String,
+        title: String,
+        pinned: Bool,
+        provider: String,
+        model: String,
+        personaId: String,
+        reasoningEffort: String = "auto",
+        messages: [MobileChatMessage],
+        createdAt: Int64,
+        updatedAt: Int64
+    ) {
+        self.id = id
+        self.title = title
+        self.pinned = pinned
+        self.provider = provider
+        self.model = model
+        self.personaId = personaId
+        self.reasoningEffort = reasoningEffort
+        self.messages = messages
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, pinned, provider, model, personaId, reasoningEffort, messages, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        pinned = try c.decode(Bool.self, forKey: .pinned)
+        provider = try c.decode(String.self, forKey: .provider)
+        model = try c.decode(String.self, forKey: .model)
+        personaId = try c.decode(String.self, forKey: .personaId)
+        reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort) ?? "auto"
+        messages = try c.decode([MobileChatMessage].self, forKey: .messages)
+        createdAt = try c.decode(Int64.self, forKey: .createdAt)
+        updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
+    }
 }
 
 final class MobileChatStore: ObservableObject {
@@ -128,10 +196,12 @@ final class MobileChatStore: ObservableObject {
     @Published var preferences: MobileChatPreferences = MobileChatPreferences()
     @Published var liveModelsByProvider: [AetherProvider: [AetherModelInfo]] = [:]
     @Published var isLoadingModels: Bool = false
+    @Published var activeTurnLiveRub: Double = 0.0
 
     var onAssistantCompleted: ((String, String) -> Void)?
 
     private var streamTask: Task<Void, Never>?
+    private var activeBgTaskId: UIBackgroundTaskIdentifier = .invalid
 
     init() {
         loadPreferences()
@@ -318,12 +388,55 @@ final class MobileChatStore: ObservableObject {
         activeConversationId = id
     }
 
-    func updateActiveModel(provider: String, model: String) {
+    func updateActiveModel(provider: String, model: String, reasoningEffort: String? = nil) {
         guard let idx = activeIndex() else { return }
         conversations[idx].provider = provider
         conversations[idx].model = model
+        if let effort = reasoningEffort {
+            conversations[idx].reasoningEffort = effort
+        }
         conversations[idx].updatedAt = nowMs()
         saveConversations()
+    }
+
+    func updateActiveReasoningEffort(_ effort: String) {
+        guard let idx = activeIndex() else { return }
+        conversations[idx].reasoningEffort = effort
+        saveConversations()
+        haptic(.light)
+    }
+
+    func modelInfo(providerRaw: String, modelId: String, router: ProviderRouter) -> AetherModelInfo? {
+        guard let p = AetherProvider(rawValue: providerRaw.lowercased()) else { return nil }
+        let list = models(for: p, router: router)
+        return list.first(where: { $0.id == modelId })
+    }
+
+    var liveTodaySpendRub: Double {
+        let today = Self.todayKey()
+        let base = (preferences.todayDateKey == today) ? preferences.todaySpendRub : 0.0
+        return base + (isStreaming ? activeTurnLiveRub : 0.0)
+    }
+
+    var liveTotalSpendRub: Double {
+        preferences.totalSpendRub + (isStreaming ? activeTurnLiveRub : 0.0)
+    }
+
+    func resetSpendStats() {
+        preferences.totalSpendRub = 0.0
+        preferences.todaySpendRub = 0.0
+        preferences.todayDateKey = Self.todayKey()
+        preferences.totalTokensSpent = 0
+        preferences.totalRequestsCount = 0
+        activeTurnLiveRub = 0.0
+        savePreferences()
+        haptic(.light)
+    }
+
+    private static func todayKey() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Date())
     }
 
     func updateActivePersona(_ personaId: String) {
@@ -392,6 +505,7 @@ final class MobileChatStore: ObservableObject {
         let rawProvider = conversations[convIdx].provider
         let providerRaw = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
         let model = rawProvider.hasPrefix("account:") ? "" : conversations[convIdx].model
+        let effort = conversations[convIdx].reasoningEffort
         let persona = MobilePersona.find(conversations[convIdx].personaId)
         let customSys = preferences.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let systemPrompt = customSys.isEmpty ? persona.systemPrompt : "\(persona.systemPrompt)\n\n\(customSys)"
@@ -420,6 +534,7 @@ final class MobileChatStore: ObservableObject {
             reasoning: "",
             provider: providerRaw,
             model: model,
+            reasoningEffort: effort == "auto" ? nil : effort,
             imageBase64: nil,
             imageMimeType: nil,
             attachmentName: nil,
@@ -432,6 +547,7 @@ final class MobileChatStore: ObservableObject {
         saveConversations()
 
         isStreaming = true
+        activeTurnLiveRub = 0.0
         haptic(.light)
 
         var wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
@@ -464,17 +580,54 @@ final class MobileChatStore: ObservableObject {
             }
         }
 
+        // Estimate prompt tokens up front so live ₽ counter ticks accurately from the first token!
+        let estPromptChars = systemPrompt.count + wireMessages.reduce(0) { $0 + $1.content.count }
+        let imageTokenPenalty = wireMessages.reduce(0) { $0 + (($1.images?.count ?? 0) * 650) }
+        let estPromptTokens = max(1, Int(ceil(Double(estPromptChars) / 3.5))) + imageTokenPenalty
+        let rubRate = preferences.rubPerUsd > 0 ? preferences.rubPerUsd : 92.0
+        let initialModelInfo = modelInfo(providerRaw: providerRaw, modelId: model, router: router)
+
         let temp = preferences.temperature
+        endBackgroundStreamTask()
+        activeBgTaskId = UIApplication.shared.beginBackgroundTask(withName: "AetherAIStream") { [weak self] in
+            self?.endBackgroundStreamTask()
+        }
         streamTask = Task { [weak self] in
             guard let self = self else { return }
             var finalText = ""
+            var resolvedProviderRaw = providerRaw
+            var resolvedModelId = model
+            var exactPromptToks: Int? = nil
+            var exactCompToks: Int? = nil
+            var exactUsdCost: Double? = nil
+            var liveContentChars = 0
+            var liveReasoningChars = 0
+
+            func computeCurrentRub() -> (rub: Double, pTok: Int, cTok: Int) {
+                let pTok = exactPromptToks ?? estPromptTokens
+                let estComp = max(0, Int(ceil(Double(liveContentChars + liveReasoningChars) / 3.5)))
+                let cTok = exactCompToks ?? estComp
+                if let usd = exactUsdCost, usd >= 0 {
+                    return (usd * rubRate, pTok, cTok)
+                }
+                let info = initialModelInfo
+                let rates = AetherModelInfo.effectiveRatesPerMillion(
+                    providerRaw: resolvedProviderRaw,
+                    modelId: resolvedModelId,
+                    info: info
+                )
+                let usd = (Double(pTok) / 1_000_000.0) * rates.input + (Double(cTok) / 1_000_000.0) * rates.output
+                return (usd * rubRate, pTok, cTok)
+            }
+
             do {
                 _ = try await router.streamCompletion(
                     providerRaw: providerRaw,
                     model: model,
                     systemPrompt: systemPrompt,
                     messages: wireMessages,
-                    temperature: temp
+                    temperature: temp,
+                    reasoningEffort: effort == "auto" ? nil : effort
                 ) { event in
                     DispatchQueue.main.async {
                         guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
@@ -483,10 +636,35 @@ final class MobileChatStore: ObservableObject {
                         case .meta(let p, let m):
                             self.conversations[cIdx].messages[mIdx].provider = p
                             self.conversations[cIdx].messages[mIdx].model = m
+                            resolvedModelId = m
+                            if let matched = AetherProvider.allCases.first(where: { $0.displayName == p }) {
+                                resolvedProviderRaw = matched.rawValue
+                            }
                         case .reasoning(let delta):
+                            liveReasoningChars += delta.count
                             self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
+                            let calc = computeCurrentRub()
+                            self.activeTurnLiveRub = calc.rub
+                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                         case .token(let delta):
+                            liveContentChars += delta.count
                             self.conversations[cIdx].messages[mIdx].content += delta
+                            let calc = computeCurrentRub()
+                            self.activeTurnLiveRub = calc.rub
+                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+                        case .usage(let pTok, let cTok, let usd):
+                            if pTok > 0 { exactPromptToks = pTok }
+                            if cTok > 0 { exactCompToks = cTok }
+                            if let usd = usd { exactUsdCost = usd }
+                            let calc = computeCurrentRub()
+                            self.activeTurnLiveRub = calc.rub
+                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                         }
                     }
                 }
@@ -511,8 +689,27 @@ final class MobileChatStore: ObservableObject {
                 if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                    let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
                     finalText = self.conversations[cIdx].messages[mIdx].content
+                    if !finalText.isEmpty && !finalText.hasPrefix("Ошибка:") && finalText != "Генерация остановлена." {
+                        let calc = computeCurrentRub()
+                        self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                        self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                        self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+
+                        let today = Self.todayKey()
+                        if self.preferences.todayDateKey != today {
+                            self.preferences.todayDateKey = today
+                            self.preferences.todaySpendRub = 0.0
+                        }
+                        self.preferences.todaySpendRub += calc.rub
+                        self.preferences.totalSpendRub += calc.rub
+                        self.preferences.totalTokensSpent += (calc.pTok + calc.cTok)
+                        self.preferences.totalRequestsCount += 1
+                        self.savePreferences()
+                    }
                 }
+                self.activeTurnLiveRub = 0.0
                 self.isStreaming = false
+                self.endBackgroundStreamTask()
                 self.saveConversations()
                 self.haptic(.soft)
                 if self.preferences.autoSpeak && !finalText.isEmpty && !finalText.hasPrefix("Ошибка:") {
@@ -543,6 +740,16 @@ final class MobileChatStore: ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
+        activeTurnLiveRub = 0.0
+        endBackgroundStreamTask()
+    }
+
+    private func endBackgroundStreamTask() {
+        let taskId = activeBgTaskId
+        activeBgTaskId = .invalid
+        if taskId != .invalid {
+            UIApplication.shared.endBackgroundTask(taskId)
+        }
     }
 
     func exportActiveMarkdown() -> String {

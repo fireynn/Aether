@@ -1,29 +1,73 @@
 import Foundation
 import AVFoundation
+import UIKit
 
-/// Keeps local HTTP/Proxy NWListeners alive in the background on sideloaded iOS builds
-/// by maintaining a zero-volume silent audio loop mixed with other audio.
+/// Keeps local HTTP/Proxy NWListeners and active AI streaming requests alive in the background
+/// on sideloaded iOS builds by maintaining an inaudible (-96 dB) continuous audio loop mixed
+/// with other apps (never interrupts music/calls) and automatically recovering from interruptions.
 final class BackgroundKeeper: ObservableObject {
     @Published var isActive: Bool = false
     @Published var lastError: String?
 
     private var engine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
-    private var interruptionObserver: NSObjectProtocol?
+    private var shouldStayActive: Bool = false
+    private var observers: [NSObjectProtocol] = []
 
     init() {
-        interruptionObserver = NotificationCenter.default.addObserver(
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
             self?.handleInterruption(notification)
-        }
+        })
+
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverIfNeeded()
+        })
+
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverIfNeeded()
+        })
+
+        observers.append(nc.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverIfNeeded()
+        })
+
+        observers.append(nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverIfNeeded()
+        })
+
+        observers.append(nc.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverIfNeeded()
+        })
     }
 
     deinit {
-        if let observer = interruptionObserver {
-            NotificationCenter.default.removeObserver(observer)
+        for obs in observers {
+            NotificationCenter.default.removeObserver(obs)
         }
         stop()
     }
@@ -37,7 +81,28 @@ final class BackgroundKeeper: ObservableObject {
     }
 
     func start() {
-        guard !isActive else { return }
+        shouldStayActive = true
+        if isActive, let engine = engine, engine.isRunning {
+            return
+        }
+        startEngineInternal()
+    }
+
+    /// Re-activates the silent keep-alive audio session if it was enabled and paused by mic/route/system changes.
+    func ensureRunning() {
+        guard shouldStayActive else { return }
+        if engine?.isRunning == true && playerNode?.isPlaying == true {
+            return
+        }
+        startEngineInternal()
+    }
+
+    private func startEngineInternal() {
+        playerNode?.stop()
+        engine?.stop()
+        playerNode = nil
+        engine = nil
+
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
@@ -53,16 +118,24 @@ final class BackgroundKeeper: ObservableObject {
 
             guard let format = AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1),
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8000) else {
-                lastError = "Не удалось создать тихий аудиобуфер"
+                lastError = "Не удалось создать аудиобуфер"
                 return
             }
             buffer.frameLength = 8000
             if let channelData = buffer.floatChannelData {
-                memset(channelData[0], 0, Int(buffer.frameLength) * MemoryLayout<Float>.size)
+                // Ultra-low -96 dB sub-audible sine keeps CoreAudio active in background
+                // without producing any audible sound or disturbing other audio apps.
+                let samples = channelData[0]
+                let amp: Float = 0.000015
+                let step: Float = (2.0 * Float.pi * 20.0) / 8000.0
+                for i in 0..<8000 {
+                    samples[i] = sin(Float(i) * step) * amp
+                }
             }
 
             audioEngine.connect(node, to: audioEngine.mainMixerNode, format: format)
-            audioEngine.mainMixerNode.outputVolume = 0.0
+            audioEngine.mainMixerNode.outputVolume = 0.05
+            audioEngine.prepare()
             try audioEngine.start()
 
             node.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
@@ -79,6 +152,7 @@ final class BackgroundKeeper: ObservableObject {
     }
 
     func stop() {
+        shouldStayActive = false
         playerNode?.stop()
         engine?.stop()
         playerNode = nil
@@ -87,8 +161,15 @@ final class BackgroundKeeper: ObservableObject {
         isActive = false
     }
 
+    private func recoverIfNeeded() {
+        guard shouldStayActive else { return }
+        if engine?.isRunning != true || playerNode?.isPlaying != true {
+            startEngineInternal()
+        }
+    }
+
     private func handleInterruption(_ notification: Notification) {
-        guard isActive,
+        guard shouldStayActive,
               let info = notification.userInfo,
               let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
@@ -96,9 +177,7 @@ final class BackgroundKeeper: ObservableObject {
         }
 
         if type == .ended {
-            try? AVAudioSession.sharedInstance().setActive(true)
-            try? engine?.start()
-            playerNode?.play()
+            startEngineInternal()
         }
     }
 }
