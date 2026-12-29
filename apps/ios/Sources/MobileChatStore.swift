@@ -1,9 +1,16 @@
 import Foundation
 import UIKit
 
+struct MobileDocumentAttachment {
+    let fileName: String
+    let mimeType: String
+    let base64: String
+}
+
 struct MobilePersona: Identifiable {
     let id: String
     let name: String
+    let subtitle: String
     let icon: String
     let systemPrompt: String
 
@@ -11,24 +18,35 @@ struct MobilePersona: Identifiable {
         MobilePersona(
             id: "universal",
             name: "Универсал",
+            subtitle: "Обычный умный помощник",
             icon: "sparkles",
             systemPrompt: "Ты — Aether, умный ассистент. Отвечай ясно, структурированно и без воды на языке пользователя."
         ),
         MobilePersona(
             id: "hardcore",
-            name: "Агент / Код",
-            icon: "terminal.fill",
-            systemPrompt: "Ты — Aether Hardcore Engineering Agent. Пиши чистый продакшн-код, предлагай точные шаги, проверяй граничные случаи и давай конкретные решения."
+            name: "Код / Canvas",
+            subtitle: "Код, архитектура и рефакторинг",
+            icon: "chevron.left.forwardslash.chevron.right",
+            systemPrompt: "Ты — Aether Engineering Agent. Пиши чистый продакшн-код, предлагай точные шаги, проверяй граничные случаи и давай конкретные решения."
         ),
         MobilePersona(
             id: "analyst",
-            name: "Аналитик",
-            icon: "chart.bar.doc.horizontal",
-            systemPrompt: "Ты — глубокий аналитик. Разбирай задачи по пунктам, сравнивай варианты и делай чёткие выводы."
+            name: "Глубокий анализ",
+            subtitle: "Подробный разбор и таблицы",
+            icon: "magnifyingglass.circle",
+            systemPrompt: "Ты — глубокий аналитик. Разбирай задачи по пунктам, сравнивай варианты в таблицах и делай чёткие выводы."
+        ),
+        MobilePersona(
+            id: "tutor",
+            name: "Репетитор / Учёба",
+            subtitle: "Пошаговые решения и формулы",
+            icon: "book.closed",
+            systemPrompt: "Ты — понятный и терпеливый репетитор. Объясняй простым языком, решай задачи пошагово, аккуратно оформляй формулы и в конце давай чёткий итог."
         ),
         MobilePersona(
             id: "concise",
-            name: "Кратко",
+            name: "Краткий ответ",
+            subtitle: "Только суть без лишней воды",
             icon: "bolt.fill",
             systemPrompt: "Отвечай максимально кратко, чётко и по существу — только главный ответ."
         )
@@ -223,35 +241,26 @@ final class MobileChatStore: ObservableObject {
     }
 
     @MainActor
-    func syncDefaultSelection(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
+    func syncDefaultSelection(router: ProviderRouter) {
         let ready = readyProviders(using: router)
-        let signedAccounts = accountEngine?.signedInList ?? []
         guard let idx = activeIndex() else { return }
         let curProvider = conversations[idx].provider
-        if let accSvc = MobileAccountService.fromProviderRaw(curProvider) {
-            if signedAccounts.contains(accSvc) { return }
-            if let firstAcc = signedAccounts.first {
-                conversations[idx].provider = firstAcc.providerKey
+        if curProvider.hasPrefix("account:") {
+            if ready.count >= 2 {
+                conversations[idx].provider = "auto"
                 conversations[idx].model = ""
-                saveConversations()
-                return
-            }
-            if let firstApi = ready.first {
+            } else if let firstApi = ready.first {
                 conversations[idx].provider = firstApi.rawValue
                 conversations[idx].model = router.defaultModel(for: firstApi)
-                saveConversations()
-                return
+            } else {
+                conversations[idx].provider = "auto"
+                conversations[idx].model = ""
             }
+            saveConversations()
             return
         }
         if curProvider == "auto" {
-            if ready.isEmpty, let firstAcc = signedAccounts.first {
-                conversations[idx].provider = firstAcc.providerKey
-                conversations[idx].model = ""
-                saveConversations()
-                return
-            }
-            if ready.count == 1 && signedAccounts.isEmpty, let only = ready.first {
+            if ready.count == 1, let only = ready.first {
                 conversations[idx].provider = only.rawValue
                 conversations[idx].model = router.defaultModel(for: only)
                 saveConversations()
@@ -259,10 +268,7 @@ final class MobileChatStore: ObservableObject {
             return
         }
         if let p = AetherProvider(rawValue: curProvider), !router.isReady(p) {
-            if let firstAcc = signedAccounts.first {
-                conversations[idx].provider = firstAcc.providerKey
-                conversations[idx].model = ""
-            } else if ready.count >= 2 {
+            if ready.count >= 2 {
                 conversations[idx].provider = "auto"
                 conversations[idx].model = ""
             } else if let first = ready.first {
@@ -274,37 +280,25 @@ final class MobileChatStore: ObservableObject {
     }
 
     @MainActor
-    func createNewChat(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
+    func createNewChat(router: ProviderRouter) {
         stopStreaming()
         let ready = readyProviders(using: router)
-        let signedAccounts = accountEngine?.signedInList ?? []
         let cur = activeConversation
         var p = cur?.provider ?? "auto"
         var m = cur?.model ?? ""
-        if let accSvc = MobileAccountService.fromProviderRaw(p) {
-            if !signedAccounts.contains(accSvc) {
-                if let firstAcc = signedAccounts.first {
-                    p = firstAcc.providerKey
-                    m = ""
-                } else if let firstApi = ready.first {
-                    p = firstApi.rawValue
-                    m = router.defaultModel(for: firstApi)
-                } else {
-                    p = "auto"
-                    m = ""
-                }
+        if p.hasPrefix("account:") {
+            if ready.count == 1, let only = ready.first {
+                p = only.rawValue
+                m = router.defaultModel(for: only)
+            } else {
+                p = "auto"
+                m = ""
             }
-        } else if p == "auto" && ready.isEmpty, let firstAcc = signedAccounts.first {
-            p = firstAcc.providerKey
-            m = ""
         } else if p == "auto" && ready.count == 1, let only = ready.first {
             p = only.rawValue
             m = router.defaultModel(for: only)
         } else if let existingP = AetherProvider(rawValue: p), !router.isReady(existingP) {
-            if let firstAcc = signedAccounts.first {
-                p = firstAcc.providerKey
-                m = ""
-            } else if let first = ready.first {
+            if let first = ready.first {
                 p = first.rawValue
                 m = router.defaultModel(for: first)
             } else {
@@ -388,16 +382,16 @@ final class MobileChatStore: ObservableObject {
         attachmentName: String? = nil,
         attachmentBase64: String? = nil,
         attachmentMimeType: String? = nil,
-        router: ProviderRouter,
-        accountEngine: AccountWebEngine? = nil
+        router: ProviderRouter
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || imageBase64 != nil || attachmentBase64 != nil), !isStreaming else { return }
         guard let convIdx = activeIndex() else { return }
 
         let convId = conversations[convIdx].id
-        let providerRaw = conversations[convIdx].provider
-        let model = conversations[convIdx].model
+        let rawProvider = conversations[convIdx].provider
+        let providerRaw = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
+        let model = rawProvider.hasPrefix("account:") ? "" : conversations[convIdx].model
         let persona = MobilePersona.find(conversations[convIdx].personaId)
         let customSys = preferences.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let systemPrompt = customSys.isEmpty ? persona.systemPrompt : "\(persona.systemPrompt)\n\n\(customSys)"
@@ -470,85 +464,29 @@ final class MobileChatStore: ObservableObject {
             }
         }
 
-        var accAttachments: [AccountAttachmentPayload] = []
-        if let b64 = imageBase64, !b64.isEmpty {
-            let ext = (imageMimeType ?? "").lowercased().contains("png") ? "png" : "jpg"
-            accAttachments.append(
-                AccountAttachmentPayload(
-                    fileName: "photo.\(ext)",
-                    mimeType: imageMimeType ?? "image/jpeg",
-                    base64: b64
-                )
-            )
-        }
-        if let docB64 = attachmentBase64, !docB64.isEmpty {
-            accAttachments.append(
-                AccountAttachmentPayload(
-                    fileName: attachmentName ?? "document.pdf",
-                    mimeType: attachmentMimeType ?? "application/octet-stream",
-                    base64: docB64
-                )
-            )
-        }
-
         let temp = preferences.temperature
         streamTask = Task { [weak self] in
             guard let self = self else { return }
             var finalText = ""
             do {
-                if let accService = MobileAccountService.fromProviderRaw(providerRaw) {
-                    guard let engine = accountEngine else {
-                        throw AccountEngineError.notSignedIn(accService)
-                    }
-                    _ = try await engine.runChatTurn(
-                        service: accService,
-                        model: model,
-                        conversationId: convId,
-                        prompt: trimmed,
-                        attachments: accAttachments,
-                        onMeta: { p, m in
-                            DispatchQueue.main.async {
-                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                                self.conversations[cIdx].messages[mIdx].provider = p
-                                self.conversations[cIdx].messages[mIdx].model = m
-                            }
-                        },
-                        onReasoning: { delta in
-                            DispatchQueue.main.async {
-                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                                self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
-                            }
-                        },
-                        onToken: { delta in
-                            DispatchQueue.main.async {
-                                guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                                      let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                                self.conversations[cIdx].messages[mIdx].content += delta
-                            }
-                        }
-                    )
-                } else {
-                    _ = try await router.streamCompletion(
-                        providerRaw: providerRaw,
-                        model: model,
-                        systemPrompt: systemPrompt,
-                        messages: wireMessages,
-                        temperature: temp
-                    ) { event in
-                        DispatchQueue.main.async {
-                            guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                                  let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                            switch event.kind {
-                            case .meta(let p, let m):
-                                self.conversations[cIdx].messages[mIdx].provider = p
-                                self.conversations[cIdx].messages[mIdx].model = m
-                            case .reasoning(let delta):
-                                self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
-                            case .token(let delta):
-                                self.conversations[cIdx].messages[mIdx].content += delta
-                            }
+                _ = try await router.streamCompletion(
+                    providerRaw: providerRaw,
+                    model: model,
+                    systemPrompt: systemPrompt,
+                    messages: wireMessages,
+                    temperature: temp
+                ) { event in
+                    DispatchQueue.main.async {
+                        guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                              let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                        switch event.kind {
+                        case .meta(let p, let m):
+                            self.conversations[cIdx].messages[mIdx].provider = p
+                            self.conversations[cIdx].messages[mIdx].model = m
+                        case .reasoning(let delta):
+                            self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
+                        case .token(let delta):
+                            self.conversations[cIdx].messages[mIdx].content += delta
                         }
                     }
                 }
@@ -584,7 +522,7 @@ final class MobileChatStore: ObservableObject {
         }
     }
 
-    func regenerateLast(router: ProviderRouter, accountEngine: AccountWebEngine? = nil) {
+    func regenerateLast(router: ProviderRouter) {
         guard !isStreaming, let idx = activeIndex() else { return }
         let msgs = conversations[idx].messages
         guard msgs.count >= 2, msgs.last?.role == "assistant" else { return }
@@ -597,8 +535,7 @@ final class MobileChatStore: ObservableObject {
             prompt: lastUser.content,
             imageBase64: lastUser.imageBase64,
             imageMimeType: lastUser.imageMimeType,
-            router: router,
-            accountEngine: accountEngine
+            router: router
         )
     }
 
@@ -680,9 +617,8 @@ final class MobileChatStore: ObservableObject {
             let title = (item["title"] as? String) ?? "Чат с ПК"
             let pinned = (item["pinned"] as? Bool) ?? false
             let rawProvider = (item["provider"] as? String) ?? "auto"
-            let validAccount = MobileAccountService.fromProviderRaw(rawProvider) != nil
-            let provider = (rawProvider.hasPrefix("account:") && !validAccount) ? "auto" : rawProvider
-            let model = (rawProvider.hasPrefix("account:") && !validAccount) ? "" : ((item["model"] as? String) ?? "")
+            let provider = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
+            let model = rawProvider.hasPrefix("account:") ? "" : ((item["model"] as? String) ?? "")
             let createdAt = Self.parseInt64(item["createdAt"]) ?? nowMs()
             let updatedAt = Self.parseInt64(item["updatedAt"]) ?? createdAt
             let incomingMsgs = (msgsByConv[id] ?? []).sorted { $0.createdAt < $1.createdAt }

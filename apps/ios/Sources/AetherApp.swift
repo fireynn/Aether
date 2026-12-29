@@ -2,7 +2,6 @@ import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
-import WebKit
 
 private func dismissMobileKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -10,9 +9,6 @@ private func dismissMobileKeyboard() {
 
 private func mobileModelPriceBadge(provider: String, modelId: String) -> (badge: String, isFree: Bool) {
     let p = provider.lowercased()
-    if p.hasPrefix("account:") || p == "google" || p == "chatgpt" || p == "perplexity" {
-        return ("Подписка", true)
-    }
     let m = modelId.lowercased()
     let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
     if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
@@ -41,34 +37,151 @@ private func mobileApproxTokens(_ text: String) -> Int {
     return max(1, Int(ceil(Double(text.count) / 3.6)))
 }
 
-private struct AetherTheme {
+// MARK: - Gemini-Inspired Obsidian Theme
+
+private struct GeminiTheme {
     let oled: Bool
 
-    var chrome: Color { oled ? .black : Color(red: 0.035, green: 0.035, blue: 0.043) }
-    var root: Color { oled ? .black : Color(red: 0.047, green: 0.047, blue: 0.059) }
-    var panel: Color { oled ? Color(red: 0.035, green: 0.035, blue: 0.042) : Color(red: 0.078, green: 0.078, blue: 0.094) }
-    var elevated: Color { oled ? Color(red: 0.075, green: 0.075, blue: 0.09) : Color(red: 0.110, green: 0.110, blue: 0.133) }
-    var codeBg: Color { oled ? Color(red: 0.02, green: 0.02, blue: 0.026) : Color(red: 0.043, green: 0.043, blue: 0.055) }
-    var border: Color { Color.white.opacity(oled ? 0.12 : 0.09) }
-    var borderStrong: Color { Color.white.opacity(oled ? 0.22 : 0.18) }
-    var muted: Color { Color(red: 0.56, green: 0.56, blue: 0.62) }
+    var canvas: Color { oled ? .black : Color(red: 0.024, green: 0.026, blue: 0.032) }
+    var sheetBg: Color { Color(red: 0.075, green: 0.078, blue: 0.090) }
+    var pill: Color { Color.white.opacity(0.085) }
+    var card: Color { Color(red: 0.11, green: 0.115, blue: 0.132) }
+    var userBubble: Color { Color(red: 0.125, green: 0.130, blue: 0.148) }
+    var border: Color { Color.white.opacity(0.10) }
+    var borderBright: Color { Color.white.opacity(0.18) }
+    var muted: Color { Color(red: 0.56, green: 0.58, blue: 0.64) }
+    var accentBlue: Color { Color(red: 0.22, green: 0.44, blue: 0.98) }
+    var accentIndigo: Color { Color(red: 0.42, green: 0.34, blue: 0.96) }
 
     static func bodyFont(for sizeKey: String) -> Font {
         switch sizeKey {
-        case "sm": return .system(size: 14)
+        case "sm": return .system(size: 14.5)
         case "lg": return .system(size: 18)
         default: return .system(size: 16)
         }
     }
+}
 
-    static func codeFont(for sizeKey: String) -> Font {
-        switch sizeKey {
-        case "sm": return .system(size: 11.5, design: .monospaced)
-        case "lg": return .system(size: 14.5, design: .monospaced)
-        default: return .system(size: 13, design: .monospaced)
+// MARK: - Signature 4-Point Gemini-Style Luminous Sparkle
+
+private struct GeminiSparkleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let cx = rect.midX
+        let cy = rect.midY
+        let curve: CGFloat = 0.14
+        var p = Path()
+        p.move(to: CGPoint(x: cx, y: rect.minY))
+        p.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: cy),
+            control: CGPoint(x: cx + w * curve, y: cy - h * curve)
+        )
+        p.addQuadCurve(
+            to: CGPoint(x: cx, y: rect.maxY),
+            control: CGPoint(x: cx + w * curve, y: cy + h * curve)
+        )
+        p.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: cy),
+            control: CGPoint(x: cx - w * curve, y: cy + h * curve)
+        )
+        p.addQuadCurve(
+            to: CGPoint(x: cx, y: rect.minY),
+            control: CGPoint(x: cx - w * curve, y: cy - h * curve)
+        )
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct GeminiSparkleIcon: View {
+    var size: CGFloat = 34
+
+    var body: some View {
+        ZStack {
+            GeminiSparkleShape()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.30, green: 0.62, blue: 1.0),
+                            Color(red: 0.58, green: 0.42, blue: 1.0),
+                            Color(red: 0.25, green: 0.85, blue: 0.72)
+                        ],
+                        startPoint: .topTrailing,
+                        endPoint: .bottomLeading
+                    )
+                )
+                .frame(width: size, height: size)
+                .blur(radius: size * 0.35)
+                .opacity(0.55)
+
+            GeminiSparkleShape()
+                .fill(
+                    AngularGradient(
+                        gradient: Gradient(colors: [
+                            Color(red: 0.32, green: 0.58, blue: 1.0),
+                            Color(red: 0.24, green: 0.84, blue: 0.66),
+                            Color(red: 0.98, green: 0.78, blue: 0.32),
+                            Color(red: 0.94, green: 0.38, blue: 0.46),
+                            Color(red: 0.56, green: 0.44, blue: 1.0),
+                            Color(red: 0.32, green: 0.58, blue: 1.0)
+                        ]),
+                        center: .center
+                    )
+                )
+                .frame(width: size, height: size)
         }
     }
 }
+
+// MARK: - Ambient Dotted Mesh Glow behind Gemini Composer
+
+private struct GeminiComposerAmbientGlow: View {
+    var body: some View {
+        ZStack {
+            RadialGradient(
+                colors: [
+                    Color(red: 0.34, green: 0.24, blue: 0.72).opacity(0.42),
+                    Color(red: 0.18, green: 0.32, blue: 0.82).opacity(0.26),
+                    Color.clear
+                ],
+                center: .bottom,
+                startRadius: 10,
+                endRadius: 210
+            )
+
+            Canvas { ctx, size in
+                let spacing: CGFloat = 10
+                let cols = Int(size.width / spacing)
+                let rows = Int(size.height / spacing)
+                let centerX = size.width * 0.5
+                let centerY = size.height * 0.85
+                let maxDist = max(size.width * 0.58, 180)
+                for row in 0...rows {
+                    for col in 0...cols {
+                        let x = CGFloat(col) * spacing
+                        let y = CGFloat(row) * spacing
+                        let dx = (x - centerX) * 0.92
+                        let dy = (y - centerY) * 1.35
+                        let dist = sqrt(dx * dx + dy * dy)
+                        if dist < maxDist {
+                            let alpha = max(0, 1.0 - dist / maxDist) * 0.24
+                            let rect = CGRect(x: x - 1, y: y - 1, width: 2.0, height: 2.0)
+                            ctx.fill(
+                                Path(ellipseIn: rect),
+                                with: .color(Color(red: 0.68, green: 0.64, blue: 1.0).opacity(alpha))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: 190)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - App Entry
 
 @main
 struct AetherApp: App {
@@ -83,50 +196,16 @@ struct AetherApp: App {
 struct AetherRootView: View {
     @StateObject private var gateway = LocalGatewayServer()
     @StateObject private var chatStore = MobileChatStore()
-    @StateObject private var accountEngine = AccountWebEngine()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: Int = 0
     @State private var pocketMode = false
 
     var body: some View {
         ZStack {
-            // Full-alpha 390x844 live host placed BEHIND an opaque black shield + TabView
-            // so iOS WebKit NEVER suspends WKWebViews AND zero pixels bleed through!
-            AccountWebHostView(engine: accountEngine)
-                .frame(width: 390, height: 844)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
-            Color.black.ignoresSafeArea()
-
-            TabView(selection: $selectedTab) {
-                MobileChatTabView(
-                    gateway: gateway,
-                    chatStore: chatStore,
-                    accountEngine: accountEngine,
-                    onOpenSettingsTab: {
-                        dismissMobileKeyboard()
-                        selectedTab = 1
-                    }
-                )
-                .tabItem {
-                    Label("Чаты", systemImage: "bubble.left.and.bubble.right.fill")
-                }
-                .tag(0)
-
-                MobileSettingsAndGatewayTabView(
-                    gateway: gateway,
-                    keeper: gateway.backgroundKeeper,
-                    chatStore: chatStore,
-                    accountEngine: accountEngine,
-                    pocketMode: $pocketMode
-                )
-                .tabItem {
-                    Label("Настройки", systemImage: "slider.horizontal.3")
-                }
-                .tag(1)
-            }
-            .tint(.white)
+            GeminiChatMainView(
+                gateway: gateway,
+                chatStore: chatStore,
+                pocketMode: $pocketMode
+            )
 
             if pocketMode {
                 OLEDPocketOverlay(gateway: gateway, isPresented: $pocketMode)
@@ -135,41 +214,28 @@ struct AetherRootView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             gateway.chatStore = chatStore
-            gateway.accountEngine = accountEngine
             gateway.requestLocalNetworkAccess()
             gateway.start()
-            Task {
-                await accountEngine.refreshSignInStatuses()
-                accountEngine.prewarmSignedInAccounts()
-                chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
-                // Only auto-fetch providers that don't have a cached model list in DB yet
-                let missingCache = chatStore.readyProviders(using: gateway.router).filter {
-                    chatStore.liveModelsByProvider[$0] == nil
-                }
-                for p in missingCache {
-                    chatStore.refreshModels(for: p, router: gateway.router)
-                }
+            chatStore.syncDefaultSelection(router: gateway.router)
+            let missingCache = chatStore.readyProviders(using: gateway.router).filter {
+                chatStore.liveModelsByProvider[$0] == nil
+            }
+            for p in missingCache {
+                chatStore.refreshModels(for: p, router: gateway.router)
             }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: gateway.keysRevision) { _ in
-            chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
+            chatStore.syncDefaultSelection(router: gateway.router)
             chatStore.refreshAllModels(router: gateway.router)
-        }
-        .onChange(of: accountEngine.signedInServices) { _ in
-            chatStore.syncDefaultSelection(router: gateway.router, accountEngine: accountEngine)
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 UIApplication.shared.isIdleTimerDisabled = true
                 gateway.chatStore = chatStore
-                gateway.accountEngine = accountEngine
                 gateway.refreshIPs()
-                Task {
-                    await accountEngine.refreshSignInStatuses()
-                }
                 if !gateway.isRunning {
                     gateway.requestLocalNetworkAccess()
                     gateway.start()
@@ -210,170 +276,201 @@ struct OLEDPocketOverlay: View {
     }
 }
 
-// MARK: - TAB 1 (MAIN SCREEN): Flagship Chatbot v2.0
+// MARK: - Main Gemini-Style Chat Screen
 
-struct MobileChatTabView: View {
+struct GeminiChatMainView: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
-    @ObservedObject var accountEngine: AccountWebEngine
-    let onOpenSettingsTab: () -> Void
+    @Binding var pocketMode: Bool
 
     @StateObject private var voice = MobileVoiceManager()
     @FocusState private var isComposerFocused: Bool
     @State private var inputText = ""
-    @State private var showRightDrawer = false
+    @State private var showLeftDrawer = false
     @State private var showModelSheet = false
+    @State private var showPlusSheet = false
+    @State private var showSettingsSheet = false
     @State private var showKeysSheet = false
     @State private var showCameraPicker = false
     @State private var showFileImporter = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pendingImageData: Data?
-    @State private var pendingDocument: AccountAttachmentPayload?
+    @State private var pendingDocument: MobileDocumentAttachment?
     @State private var fileImportError: String?
+    @State private var copiedToast: String?
 
-    private let starterPrompts: [(String, String, String)] = [
-        ("Объясни сложное просто", "lightbulb", "Объясни простыми словами с примерами: "),
-        ("Напиши и проверь код", "chevron.left.forwardslash.chevron.right", "Напиши чистый код на Python/TypeScript для задачи: "),
-        ("Разбери фото задачи", "camera.viewfinder", "Посмотри на прикреплённое фото и подробно реши задачу."),
-        ("Сделай краткий итог", "text.alignleft", "Сделай чёткий структурированный конспект по тексту: ")
-    ]
-
-    private var theme: AetherTheme {
-        AetherTheme(oled: chatStore.preferences.oledTheme)
+    private var theme: GeminiTheme {
+        GeminiTheme(oled: chatStore.preferences.oledTheme || true)
     }
 
     var body: some View {
         let conv = chatStore.activeConversation
         let ready = chatStore.readyProviders(using: gateway.router)
-        let hasAnySource = !ready.isEmpty || !accountEngine.signedInList.isEmpty
+        let isEmptyChat = (conv?.messages.isEmpty ?? true)
 
-        ZStack(alignment: .trailing) {
-            VStack(spacing: 0) {
-                topHeaderBar(conv: conv, ready: ready, hasAnySource: hasAnySource)
+        ZStack(alignment: .leading) {
+            ZStack(alignment: .bottom) {
+                theme.canvas.ignoresSafeArea()
 
-                Divider().background(theme.border)
+                // Ambient Gemini glow rising behind the floating composer when chat is empty
+                if isEmptyChat {
+                    GeminiComposerAmbientGlow()
+                        .ignoresSafeArea(edges: .horizontal)
+                }
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            if let messages = conv?.messages, !messages.isEmpty {
-                                ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                    let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
-                                    MobileMessageRow(
-                                        message: msg,
-                                        theme: theme,
-                                        fontSizeKey: chatStore.preferences.fontSize,
-                                        isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
-                                        canRegenerate: isLastAssistant,
-                                        isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
-                                        onToggleSpeak: {
-                                            voice.toggleSpeak(messageId: msg.id, text: msg.content)
-                                        },
-                                        onRegenerate: {
-                                            chatStore.regenerateLast(router: gateway.router, accountEngine: accountEngine)
+                VStack(spacing: 0) {
+                    geminiTopBar(conv: conv, ready: ready, isEmptyChat: isEmptyChat)
+
+                    if isEmptyChat {
+                        geminiEmptyHero(hasProviders: !ready.isEmpty)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                isComposerFocused = false
+                                dismissMobileKeyboard()
+                            }
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 22) {
+                                    if let messages = conv?.messages {
+                                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                                            let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
+                                            GeminiMessageRow(
+                                                message: msg,
+                                                theme: theme,
+                                                fontSizeKey: chatStore.preferences.fontSize,
+                                                isStreaming: chatStore.isStreaming && idx == messages.count - 1 && msg.role == "assistant",
+                                                canRegenerate: isLastAssistant,
+                                                isSpeaking: voice.isSpeaking && voice.speakingMessageId == msg.id,
+                                                onToggleSpeak: {
+                                                    voice.toggleSpeak(messageId: msg.id, text: msg.content)
+                                                },
+                                                onRegenerate: {
+                                                    chatStore.regenerateLast(router: gateway.router)
+                                                }
+                                            )
+                                            .id(msg.id)
                                         }
-                                    )
-                                    .id(msg.id)
+                                    }
+                                    Color.clear
+                                        .frame(maxWidth: .infinity, minHeight: 24)
+                                        .id("chat_bottom")
                                 }
-                            } else {
-                                emptyChatHero(hasAnySource: hasAnySource, conv: conv)
+                                .padding(.horizontal, 18)
+                                .padding(.top, 12)
+                                .padding(.bottom, 16)
                             }
-                            Color.clear
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .contentShape(Rectangle())
-                                .id("chat_bottom")
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 320, alignment: .top)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 16)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        isComposerFocused = false
-                        dismissMobileKeyboard()
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: conv?.messages.last?.content ?? "") { _ in
-                        if chatStore.preferences.autoScroll {
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                proxy.scrollTo("chat_bottom", anchor: .bottom)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                isComposerFocused = false
+                                dismissMobileKeyboard()
                             }
-                        }
-                    }
-                    .onChange(of: conv?.messages.count ?? 0) { _ in
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo("chat_bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: isComposerFocused) { focused in
-                        if focused {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                                withAnimation(.easeOut(duration: 0.22)) {
+                            .scrollDismissesKeyboard(.interactively)
+                            .onChange(of: conv?.messages.last?.content ?? "") { _ in
+                                if chatStore.preferences.autoScroll {
+                                    withAnimation(.easeOut(duration: 0.14)) {
+                                        proxy.scrollTo("chat_bottom", anchor: .bottom)
+                                    }
+                                }
+                            }
+                            .onChange(of: conv?.messages.count ?? 0) { _ in
+                                withAnimation(.easeOut(duration: 0.18)) {
                                     proxy.scrollTo("chat_bottom", anchor: .bottom)
                                 }
                             }
-                        }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            withAnimation(.easeOut(duration: 0.22)) {
-                                proxy.scrollTo("chat_bottom", anchor: .bottom)
+                            .onChange(of: isComposerFocused) { focused in
+                                if focused {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                        withAnimation(.easeOut(duration: 0.2)) {
+                                            proxy.scrollTo("chat_bottom", anchor: .bottom)
+                                        }
+                                    }
+                                }
+                            }
+                            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        proxy.scrollTo("chat_bottom", anchor: .bottom)
+                                    }
+                                }
                             }
                         }
                     }
+
+                    geminiFloatingComposer(conv: conv, ready: ready, isEmptyChat: isEmptyChat)
                 }
 
-                composerDock(conv: conv, ready: ready)
+                if let toast = copiedToast {
+                    VStack {
+                        Text(toast)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                            .padding(.top, 58)
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
             }
-            .background(theme.root.ignoresSafeArea())
-            .toolbar(isComposerFocused ? .hidden : .visible, for: .tabBar)
             .gesture(
-                DragGesture(minimumDistance: 28, coordinateSpace: .local)
+                DragGesture(minimumDistance: 26, coordinateSpace: .local)
                     .onEnded { value in
-                        // Swipe left from right side to open the Antigravity/Gemini right chat panel
-                        if value.translation.width < -55 && abs(value.translation.height) < 60 && !showRightDrawer {
+                        // Swipe right from left side opens the Gemini left drawer
+                        if value.translation.width > 55 && abs(value.translation.height) < 60 && !showLeftDrawer {
                             isComposerFocused = false
                             dismissMobileKeyboard()
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                                showRightDrawer = true
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+                                showLeftDrawer = true
                             }
                         }
                     }
             )
 
-            if showRightDrawer {
-                Color.black.opacity(0.55)
+            // Left Slide-Over Drawer (Exact Gemini Sidebar)
+            if showLeftDrawer {
+                Color.black.opacity(0.6)
                     .ignoresSafeArea()
                     .onTapGesture {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                            showRightDrawer = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                            showLeftDrawer = false
                         }
                     }
                     .transition(.opacity)
 
-                MobileRightChatDrawer(
+                GeminiLeftChatDrawer(
                     chatStore: chatStore,
                     gateway: gateway,
-                    accountEngine: accountEngine,
                     theme: theme,
                     onClose: {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                            showRightDrawer = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                            showLeftDrawer = false
                         }
                     },
                     onOpenModels: {
-                        showRightDrawer = false
+                        showLeftDrawer = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                             showModelSheet = true
                         }
                     },
+                    onOpenKeys: {
+                        showLeftDrawer = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showKeysSheet = true
+                        }
+                    },
                     onOpenSettings: {
-                        showRightDrawer = false
-                        onOpenSettingsTab()
+                        showLeftDrawer = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showSettingsSheet = true
+                        }
                     }
                 )
-                .transition(.move(edge: .trailing))
-                .zIndex(10)
+                .transition(.move(edge: .leading))
+                .zIndex(20)
             }
         }
         .onAppear {
@@ -384,20 +481,65 @@ struct MobileChatTabView: View {
         .onDisappear {
             voice.stopListening()
         }
-        .sheet(isPresented: $showModelSheet) {
-            MobileModelPickerSheet(
-                gateway: gateway,
-                chatStore: chatStore,
-                accountEngine: accountEngine,
+        .sheet(isPresented: $showPlusSheet) {
+            GeminiPlusSheet(
+                activePersonaId: conv?.personaId ?? "universal",
+                selectedPhotoItem: $selectedPhotoItem,
+                onPickCamera: {
+                    showPlusSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showCameraPicker = true
+                    }
+                },
+                onPickDocument: {
+                    showPlusSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showFileImporter = true
+                    }
+                },
+                onSelectPersona: { personaId in
+                    chatStore.updateActivePersona(personaId)
+                    showPlusSheet = false
+                },
                 onOpenKeys: {
-                    showModelSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    showPlusSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                         showKeysSheet = true
                     }
                 },
                 onOpenSettings: {
+                    showPlusSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showSettingsSheet = true
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showModelSheet) {
+            MobileModelPickerSheet(
+                gateway: gateway,
+                chatStore: chatStore,
+                onOpenKeys: {
                     showModelSheet = false
-                    onOpenSettingsTab()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        showKeysSheet = true
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            MobileSettingsAndGatewaySheet(
+                gateway: gateway,
+                keeper: gateway.backgroundKeeper,
+                chatStore: chatStore,
+                pocketMode: $pocketMode,
+                onOpenKeys: {
+                    showSettingsSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        showKeysSheet = true
+                    }
                 }
             )
         }
@@ -433,7 +575,7 @@ struct MobileChatTabView: View {
                        let jpeg = img.jpegData(compressionQuality: 0.78) {
                         pendingImageData = jpeg
                     } else {
-                        pendingDocument = AccountAttachmentPayload(
+                        pendingDocument = MobileDocumentAttachment(
                             fileName: url.lastPathComponent,
                             mimeType: mime,
                             base64: data.base64EncodedString()
@@ -449,10 +591,11 @@ struct MobileChatTabView: View {
         }
         .onChange(of: selectedPhotoItem) { item in
             guard let item = item else { return }
+            showPlusSheet = false
             Task {
                 if let rawData = try? await item.loadTransferable(type: Data.self),
                    let img = UIImage(data: rawData),
-                   let jpeg = img.jpegData(compressionQuality: 0.72) {
+                   let jpeg = img.jpegData(compressionQuality: 0.75) {
                     DispatchQueue.main.async {
                         pendingImageData = jpeg
                     }
@@ -461,407 +604,300 @@ struct MobileChatTabView: View {
         }
     }
 
-    private func topHeaderBar(conv: MobileConversation?, ready: [AetherProvider], hasAnySource: Bool) -> some View {
-        HStack(spacing: 8) {
+    // MARK: - Top Bar (Exact Gemini Layout)
+
+    private func geminiTopBar(conv: MobileConversation?, ready: [AetherProvider], isEmptyChat: Bool) -> some View {
+        HStack(spacing: 12) {
+            // Left circular 2-line hamburger menu button
             Button {
                 isComposerFocused = false
                 dismissMobileKeyboard()
-                showModelSheet = true
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+                    showLeftDrawer = true
+                }
             } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(hasAnySource ? Color.green : Color.gray)
-                        .frame(width: 6, height: 6)
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                    .frame(width: 40, height: 40)
+                    .background(theme.pill)
+                    .overlay(Circle().stroke(theme.border, lineWidth: 1))
+                    .clipShape(Circle())
+            }
+
+            // Borderless Gemini-style model selector right beside menu
+            Button {
+                isComposerFocused = false
+                dismissMobileKeyboard()
+                if ready.isEmpty {
+                    showKeysSheet = true
+                } else {
+                    showModelSheet = true
+                }
+            } label: {
+                HStack(spacing: 5) {
                     Text(activeModelLabel(conv: conv, ready: ready))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(.white.opacity(0.94))
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(theme.muted)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.vertical, 6)
             }
 
-            Button {
-                isComposerFocused = false
-                dismissMobileKeyboard()
-                showModelSheet = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Все")
-                        .font(.caption2.weight(.bold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(Color.white)
-                .foregroundColor(.black)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
+            Spacer(minLength: 4)
 
-            Spacer(minLength: 2)
-
-            Button {
-                isComposerFocused = false
-                dismissMobileKeyboard()
-                chatStore.createNewChat(router: gateway.router, accountEngine: accountEngine)
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(.white)
-                    .frame(width: 34, height: 34)
-                    .background(theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-
-            // Right side slide-over chat panel button (Gemini / Antigravity style)
-            Button {
-                isComposerFocused = false
-                dismissMobileKeyboard()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                    showRightDrawer.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("\(chatStore.conversations.count)")
-                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                        .foregroundColor(theme.muted)
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 34)
-                .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(theme.chrome)
-        .onTapGesture {
-            isComposerFocused = false
-            dismissMobileKeyboard()
-        }
-    }
-
-    private func emptyChatHero(hasAnySource: Bool, conv: MobileConversation?) -> some View {
-        VStack(spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(red: 0.04, green: 0.04, blue: 0.05))
-                    .frame(width: 64, height: 64)
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.22), lineWidth: 1))
-                    .shadow(color: Color.white.opacity(0.08), radius: 14, x: 0, y: 0)
-                Ellipse()
-                    .stroke(Color.white.opacity(0.45), lineWidth: 1.4)
-                    .frame(width: 48, height: 18)
-                    .rotationEffect(.degrees(-24))
-                Path { p in
-                    p.move(to: CGPoint(x: 32, y: 14))
-                    p.addLine(to: CGPoint(x: 19, y: 48))
-                    p.addLine(to: CGPoint(x: 24.5, y: 48))
-                    p.addLine(to: CGPoint(x: 32, y: 27.5))
-                    p.addLine(to: CGPoint(x: 39.5, y: 48))
-                    p.addLine(to: CGPoint(x: 45, y: 48))
-                    p.closeSubpath()
-                }
-                .fill(Color.white)
-                .frame(width: 64, height: 64)
-                Image(systemName: "sparkle")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(.white)
-                    .offset(y: 4)
-            }
-            .padding(.top, 22)
-
-            VStack(spacing: 5) {
-                Text("Aether")
-                    .font(.title2.weight(.bold))
-                Text("Подключите Google / ChatGPT в Настройках или добавьте API-ключ и выбирайте модели прямо в чате.")
-                    .font(.caption)
-                    .foregroundColor(theme.muted)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-            }
-
-            // Persona quick strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(MobilePersona.all) { persona in
-                        let active = (conv?.personaId ?? "universal") == persona.id
-                        Button {
-                            chatStore.updateActivePersona(persona.id)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: persona.icon)
-                                    .font(.caption2)
-                                Text(persona.name)
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(active ? Color.white : theme.panel)
-                            .foregroundColor(active ? .black : .white.opacity(0.82))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }
-                .padding(.horizontal, 2)
-            }
-
-            if !hasAnySource {
-                VStack(spacing: 10) {
-                    Text("Подключите аккаунт или API")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Войдите в Google / ChatGPT в Настройках → Аккаунты, чтобы пользоваться подпиской прямо из чата, или добавьте API-ключ.")
-                        .font(.caption)
-                        .foregroundColor(theme.muted)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 8) {
-                        Button {
-                            onOpenSettingsTab()
-                        } label: {
-                            Text("Войти в аккаунт")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(Color.white)
-                                .foregroundColor(.black)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        Button {
-                            showKeysSheet = true
-                        } label: {
-                            Text("Добавить API-ключ")
-                                .font(.caption.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(theme.elevated)
-                                .foregroundColor(.white)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }
-                .padding(14)
-                .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-            } else {
-                Button {
-                    showModelSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.caption)
-                        Text("Открыть каталог всех доступных моделей")
-                            .font(.caption.weight(.semibold))
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundColor(theme.muted)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderStrong, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(starterPrompts, id: \.0) { title, icon, prefix in
-                        Button {
-                            inputText = prefix
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Image(systemName: icon)
-                                    .font(.caption)
-                                    .foregroundColor(.white.opacity(0.85))
-                                Text(title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(11)
-                            .background(theme.panel)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func composerDock(conv: MobileConversation?, ready: [AetherProvider]) -> some View {
-        VStack(spacing: 8) {
-            if let voiceErr = voice.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-                    Text(voiceErr)
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.85))
-                        .lineLimit(2)
-                    Spacer()
-                    Button {
-                        voice.errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundColor(theme.muted)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-            }
-
-            if let fileErr = fileImportError {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-                    Text(fileErr)
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.85))
-                        .lineLimit(2)
-                    Spacer()
-                    Button {
-                        fileImportError = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundColor(theme.muted)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-            }
-
-            if pendingImageData != nil || pendingDocument != nil {
-                HStack(spacing: 10) {
-                    if let data = pendingImageData, let uiImg = UIImage(data: data) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(uiImage: uiImg)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 60, height: 60)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.borderStrong, lineWidth: 1))
-                            Button {
-                                pendingImageData = nil
-                                selectedPhotoItem = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.white)
-                                    .background(Color.black.clipShape(Circle()))
-                            }
-                            .offset(x: 4, y: -4)
-                        }
-                    }
-
-                    if let doc = pendingDocument {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.fill")
-                                .font(.caption)
-                                .foregroundColor(.white.opacity(0.88))
-                            Text(doc.fileName)
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                            Button {
-                                pendingDocument = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(theme.muted)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(theme.elevated)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.borderStrong, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                    }
-
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-            }
-
-            HStack(alignment: .bottom, spacing: 6) {
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 15))
-                        .foregroundColor(.white.opacity(0.82))
-                        .frame(width: 32, height: 36)
-                        .background(theme.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                }
-
-                Button {
-                    showCameraPicker = true
-                } label: {
-                    Image(systemName: "camera")
-                        .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.82))
-                        .frame(width: 32, height: 36)
-                        .background(theme.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                }
-
+            if isEmptyChat {
+                // Single circular new-chat / settings pill on empty screen
                 Button {
                     isComposerFocused = false
                     dismissMobileKeyboard()
-                    showFileImporter = true
+                    if ready.isEmpty {
+                        showKeysSheet = true
+                    } else {
+                        showSettingsSheet = true
+                    }
                 } label: {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.82))
-                        .frame(width: 32, height: 36)
-                        .background(theme.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    Image(systemName: ready.isEmpty ? "key.fill" : "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 40, height: 40)
+                        .background(theme.pill)
+                        .overlay(Circle().stroke(theme.border, lineWidth: 1))
+                        .clipShape(Circle())
                 }
+            } else {
+                // Gemini-style combined pill: New Chat + More menu
+                HStack(spacing: 0) {
+                    Button {
+                        isComposerFocused = false
+                        dismissMobileKeyboard()
+                        chatStore.createNewChat(router: gateway.router)
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(.white.opacity(0.9))
+                            .frame(width: 40, height: 38)
+                    }
 
-                TextField(voice.isListening ? "Слушаю речь..." : "Сообщение или задача...", text: $inputText, axis: .vertical)
-                    .focused($isComposerFocused)
-                    .lineLimit(1...5)
-                    .font(AetherTheme.bodyFont(for: chatStore.preferences.fontSize))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(theme.panel)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(voice.isListening ? Color.red.opacity(0.75) : theme.borderStrong, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .toolbar {
-                        ToolbarItemGroup(placement: .keyboard) {
-                            Spacer()
-                            Button("Готово") {
-                                isComposerFocused = false
-                                dismissMobileKeyboard()
+                    Menu {
+                        Button {
+                            let md = chatStore.exportActiveMarkdown()
+                            UIPasteboard.general.string = md
+                            showToast("Чат скопирован в Markdown")
+                        } label: {
+                            Label("Копировать чат (Markdown)", systemImage: "doc.on.doc")
+                        }
+
+                        Button {
+                            showModelSheet = true
+                        } label: {
+                            Label("Выбрать модель", systemImage: "square.grid.2x2")
+                        }
+
+                        Button {
+                            showKeysSheet = true
+                        } label: {
+                            Label("API-ключи", systemImage: "key.fill")
+                        }
+
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            Label("Настройки и Шлюз", systemImage: "slider.horizontal.3")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            chatStore.clearActiveMessages()
+                        } label: {
+                            Label("Очистить текущий чат", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                            .frame(width: 36, height: 38)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .background(theme.pill)
+                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - Empty Chat Hero (Exact Gemini Minimalism)
+
+    private func geminiEmptyHero(hasProviders: Bool) -> some View {
+        VStack(spacing: 16) {
+            Spacer()
+
+            GeminiSparkleIcon(size: 36)
+
+            Text("Над чем\nпоработаем?")
+                .font(.system(size: 30, weight: .regular))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+
+            if !hasProviders {
+                Button {
+                    showKeysSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "key.fill")
+                            .font(.caption)
+                        Text("Подключить API-ключ")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.10))
+                    .overlay(Capsule().stroke(theme.borderBright, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+                .padding(.top, 8)
+            }
+
+            Spacer()
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 28)
+    }
+
+    // MARK: - Floating Gemini Capsule Composer
+
+    private func geminiFloatingComposer(conv: MobileConversation?, ready: [AetherProvider], isEmptyChat: Bool) -> some View {
+        let activePersona = MobilePersona.find(conv?.personaId ?? "universal")
+        let hasTextOrMedia = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil || pendingDocument != nil
+
+        return VStack(spacing: 8) {
+            if let voiceErr = voice.errorMessage {
+                dismissibleBanner(text: voiceErr) { voice.errorMessage = nil }
+            }
+            if let fileErr = fileImportError {
+                dismissibleBanner(text: fileErr) { fileImportError = nil }
+            }
+
+            // Active mode chip + photo/file previews above the capsule
+            if activePersona.id != "universal" || pendingImageData != nil || pendingDocument != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if activePersona.id != "universal" {
+                            HStack(spacing: 6) {
+                                Image(systemName: activePersona.icon)
+                                    .font(.caption2)
+                                    .foregroundColor(theme.accentBlue)
+                                Text(activePersona.name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                Button {
+                                    chatStore.updateActivePersona("universal")
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(theme.muted)
+                                }
                             }
-                            .fontWeight(.semibold)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(theme.card)
+                            .overlay(Capsule().stroke(theme.accentBlue.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+
+                        if let data = pendingImageData, let uiImg = UIImage(data: data) {
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: uiImg)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 54, height: 54)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderBright, lineWidth: 1))
+                                Button {
+                                    pendingImageData = nil
+                                    selectedPhotoItem = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.white)
+                                        .background(Color.black.clipShape(Circle()))
+                                }
+                                .offset(x: 4, y: -4)
+                            }
+                        }
+
+                        if let doc = pendingDocument {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.fill")
+                                    .font(.caption)
+                                    .foregroundColor(theme.accentBlue)
+                                Text(doc.fileName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Button {
+                                    pendingDocument = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundColor(theme.muted)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .background(theme.card)
+                            .overlay(Capsule().stroke(theme.borderBright, lineWidth: 1))
+                            .clipShape(Capsule())
                         }
                     }
+                    .padding(.horizontal, 16)
+                }
+            }
+
+            // Main frosted floating capsule
+            HStack(alignment: .bottom, spacing: 8) {
+                Button {
+                    isComposerFocused = false
+                    dismissMobileKeyboard()
+                    showPlusSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(.white.opacity(0.86))
+                        .frame(width: 36, height: 38)
+                }
+
+                TextField(
+                    voice.isListening ? "Слушаю речь..." : "Спросить Aether",
+                    text: $inputText,
+                    axis: .vertical
+                )
+                .focused($isComposerFocused)
+                .lineLimit(1...5)
+                .font(GeminiTheme.bodyFont(for: chatStore.preferences.fontSize))
+                .foregroundColor(.white)
+                .padding(.vertical, 9)
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Готово") {
+                            isComposerFocused = false
+                            dismissMobileKeyboard()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
 
                 Button {
                     voice.toggleListening { transcript in
@@ -869,12 +905,9 @@ struct MobileChatTabView: View {
                     }
                 } label: {
                     Image(systemName: voice.isListening ? "mic.fill" : "mic")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 34, height: 36)
-                        .background(voice.isListening ? Color.red.opacity(0.85) : theme.panel)
-                        .foregroundColor(voice.isListening ? .white : .white.opacity(0.82))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(voice.isListening ? .red : .white.opacity(0.82))
+                        .frame(width: 34, height: 38)
                 }
 
                 if chatStore.isStreaming {
@@ -883,72 +916,683 @@ struct MobileChatTabView: View {
                     } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 13, weight: .bold))
-                            .frame(width: 36, height: 36)
-                            .background(Color.red.opacity(0.85))
                             .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .frame(width: 38, height: 38)
+                            .background(Color.red.opacity(0.88))
+                            .clipShape(Circle())
                     }
-                } else {
-                    let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingImageData != nil || pendingDocument != nil
+                } else if hasTextOrMedia {
                     Button {
-                        voice.stopListening()
-                        isComposerFocused = false
-                        dismissMobileKeyboard()
-                        let txt = inputText
-                        let imgB64 = pendingImageData?.base64EncodedString()
-                        let doc = pendingDocument
-                        inputText = ""
-                        pendingImageData = nil
-                        selectedPhotoItem = nil
-                        pendingDocument = nil
-                        chatStore.send(
-                            prompt: txt,
-                            imageBase64: imgB64,
-                            imageMimeType: imgB64 != nil ? "image/jpeg" : nil,
-                            attachmentName: doc?.fileName,
-                            attachmentBase64: doc?.base64,
-                            attachmentMimeType: doc?.mimeType,
-                            router: gateway.router,
-                            accountEngine: accountEngine
-                        )
+                        sendCurrentPrompt()
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
-                            .frame(width: 36, height: 36)
-                            .background(canSend ? Color.white : theme.elevated)
-                            .foregroundColor(canSend ? .black : theme.muted)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(
+                                LinearGradient(
+                                    colors: [theme.accentBlue, theme.accentIndigo],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .clipShape(Circle())
                     }
-                    .disabled(!canSend)
+                } else {
+                    // Signature Gemini cobalt-blue waveform circle when empty
+                    Button {
+                        voice.toggleListening { transcript in
+                            inputText = transcript
+                        }
+                    } label: {
+                        Image(systemName: voice.isListening ? "stop.fill" : "waveform")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(
+                                voice.isListening
+                                    ? Color.red.opacity(0.88)
+                                    : theme.accentBlue
+                            )
+                            .clipShape(Circle())
+                    }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.leading, 10)
+            .padding(.trailing, 7)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(isEmptyChat ? Color.white.opacity(0.085) : Color(red: 0.11, green: 0.115, blue: 0.132))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .stroke(
+                        voice.isListening
+                            ? Color.red.opacity(0.75)
+                            : (isEmptyChat ? Color.white.opacity(0.18) : Color.white.opacity(0.12)),
+                        lineWidth: 1
+                    )
+            )
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
         }
-        .background(theme.chrome)
+    }
+
+    private func sendCurrentPrompt() {
+        voice.stopListening()
+        isComposerFocused = false
+        dismissMobileKeyboard()
+        let txt = inputText
+        let imgB64 = pendingImageData?.base64EncodedString()
+        let doc = pendingDocument
+        inputText = ""
+        pendingImageData = nil
+        selectedPhotoItem = nil
+        pendingDocument = nil
+        chatStore.send(
+            prompt: txt,
+            imageBase64: imgB64,
+            imageMimeType: imgB64 != nil ? "image/jpeg" : nil,
+            attachmentName: doc?.fileName,
+            attachmentBase64: doc?.base64,
+            attachmentMimeType: doc?.mimeType,
+            router: gateway.router
+        )
+    }
+
+    private func dismissibleBanner(text: String, onDismiss: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.caption2)
+                .foregroundColor(.orange)
+            Text(text)
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.88))
+                .lineLimit(2)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+                    .foregroundColor(theme.muted)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            copiedToast = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if copiedToast == text { copiedToast = nil }
+            }
+        }
     }
 
     private func activeModelLabel(conv: MobileConversation?, ready: [AetherProvider]) -> String {
-        let signedAccounts = accountEngine.signedInList
-        if ready.isEmpty && signedAccounts.isEmpty { return "Подключить" }
-        guard let conv = conv else { return "Модель" }
-        if let accSvc = MobileAccountService.fromProviderRaw(conv.provider) {
-            if conv.model.isEmpty || conv.model.lowercased().hasPrefix("auto") || conv.model.lowercased().hasPrefix("авто") {
-                return "\(accSvc.shortName) · Авто"
-            }
-            let short = conv.model.count > 16 ? String(conv.model.prefix(16)) + "…" : conv.model
-            return "\(accSvc.shortName) · \(short)"
-        }
+        if ready.isEmpty { return "Aether · API" }
+        guard let conv = conv else { return "Aether" }
         if conv.provider == "auto" {
-            if ready.isEmpty, let firstAcc = signedAccounts.first {
-                return "\(firstAcc.shortName) · Auto"
-            }
-            return ready.count >= 2 ? "Auto (\(ready.count))" : (ready.first?.displayName ?? "Выбрать")
+            return ready.count >= 2 ? "Aether Auto" : (ready.first?.displayName ?? "Aether")
         }
         let pName = AetherProvider(rawValue: conv.provider)?.displayName ?? conv.provider
         if conv.model.isEmpty { return pName }
         let short = conv.model.split(separator: "/").last.map(String.init) ?? conv.model
-        return short.count > 16 ? String(short.prefix(16)) + "…" : short
+        return short.count > 20 ? String(short.prefix(20)) + "…" : short
+    }
+}
+
+// MARK: - Gemini-Style `+` Bottom Sheet (Photos / Camera / Files + Modes)
+
+private struct GeminiPlusSheet: View {
+    let activePersonaId: String
+    @Binding var selectedPhotoItem: PhotosPickerItem?
+    let onPickCamera: () -> Void
+    let onPickDocument: () -> Void
+    let onSelectPersona: (String) -> Void
+    let onOpenKeys: () -> Void
+    let onOpenSettings: () -> Void
+
+    private let bg = Color(red: 0.075, green: 0.078, blue: 0.090)
+    private let cardBg = Color.white.opacity(0.065)
+    private let muted = Color(red: 0.56, green: 0.58, blue: 0.64)
+
+    var body: some View {
+        ZStack {
+            bg.ignoresSafeArea()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Top squircle cards row: Photos | Camera | Files (exact Gemini sheet top!)
+                    HStack(spacing: 10) {
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            squircleCard(icon: "photo.on.rectangle", title: "Фото")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onPickCamera) {
+                            squircleCard(icon: "camera", title: "Камера")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onPickDocument) {
+                            squircleCard(icon: "doc.badge.plus", title: "Файлы")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 18)
+
+                    // Vertical Gemini tool / mode list
+                    VStack(spacing: 4) {
+                        ForEach(MobilePersona.all.filter { $0.id != "universal" }) { persona in
+                            let isActive = activePersonaId == persona.id
+                            Button {
+                                onSelectPersona(isActive ? "universal" : persona.id)
+                            } label: {
+                                sheetListRow(
+                                    icon: persona.icon,
+                                    title: persona.name,
+                                    subtitle: persona.subtitle,
+                                    badge: isActive ? "Активно" : nil,
+                                    accent: isActive
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Divider()
+                            .background(Color.white.opacity(0.08))
+                            .padding(.vertical, 6)
+
+                        Button(action: onOpenKeys) {
+                            sheetListRow(
+                                icon: "key.fill",
+                                title: "API-ключи и провайдеры",
+                                subtitle: "CloudCompute, OpenRouter, Groq, Mistral, Custom…",
+                                badge: nil,
+                                accent: false
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onOpenSettings) {
+                            sheetListRow(
+                                icon: "slider.horizontal.3",
+                                title: "Настройки и Wi-Fi шлюз",
+                                subtitle: "Локальный IP :8080, OLED-тема, голос, температура",
+                                badge: nil,
+                                accent: false
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 28)
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func squircleCard(icon: String, title: String) -> some View {
+        VStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 21, weight: .regular))
+                .foregroundColor(.white.opacity(0.92))
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.white.opacity(0.92))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 86)
+        .background(cardBg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func sheetListRow(icon: String, title: String, subtitle: String, badge: String?, accent: Bool) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .regular))
+                .foregroundColor(accent ? Color(red: 0.35, green: 0.58, blue: 1.0) : .white.opacity(0.88))
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.medium))
+                    .foregroundColor(.white)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundColor(muted)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            if let badge = badge {
+                Text(badge)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(Color(red: 0.45, green: 0.68, blue: 1.0))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color(red: 0.22, green: 0.44, blue: 0.98).opacity(0.18))
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
+        .background(accent ? Color.white.opacity(0.05) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+// MARK: - Gemini-Style Message Row
+
+private struct GeminiMessageRow: View {
+    let message: MobileChatMessage
+    let theme: GeminiTheme
+    let fontSizeKey: String
+    let isStreaming: Bool
+    let canRegenerate: Bool
+    let isSpeaking: Bool
+    let onToggleSpeak: () -> Void
+    let onRegenerate: () -> Void
+
+    @State private var thinkingExpanded = false
+    @State private var copied = false
+
+    var body: some View {
+        if message.role == "user" {
+            HStack {
+                Spacer(minLength: 48)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if let b64 = message.imageBase64,
+                       let data = Data(base64Encoded: b64),
+                       let uiImg = UIImage(data: data) {
+                        Image(uiImage: uiImg)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 230, maxHeight: 190)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    if let docName = message.attachmentName, !docName.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.fill")
+                                .font(.caption2)
+                                .foregroundColor(theme.accentBlue)
+                            Text(docName)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(.white.opacity(0.92))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Capsule())
+                    }
+                    if !message.content.isEmpty {
+                        Text(message.content)
+                            .font(GeminiTheme.bodyFont(for: fontSizeKey))
+                            .foregroundColor(.white)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(theme.userBubble)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                // Collapsible Thinking / Reasoning pill
+                if let r = message.reasoning, !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                thinkingExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 7) {
+                                GeminiSparkleIcon(size: 13)
+                                Text("Размышления (\(r.count) симв.)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white.opacity(0.8))
+                                Spacer()
+                                Image(systemName: thinkingExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption2)
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+                        if thinkingExpanded {
+                            Text(r)
+                                .font(.caption)
+                                .foregroundColor(theme.muted)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(theme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+
+                if message.content.isEmpty {
+                    HStack(spacing: 8) {
+                        GeminiSparkleIcon(size: 16)
+                        Text("Думаю…")
+                            .font(GeminiTheme.bodyFont(for: fontSizeKey))
+                            .foregroundColor(theme.muted)
+                    }
+                } else {
+                    MobileRichMarkdownView(
+                        rawText: message.content,
+                        fontSizeKey: fontSizeKey,
+                        oled: theme.oled
+                    )
+                }
+
+                // Minimal Gemini icon action row underneath response
+                if !isStreaming && !message.content.isEmpty {
+                    HStack(spacing: 18) {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 14))
+                                .foregroundColor(copied ? .green : theme.muted)
+                        }
+
+                        if canRegenerate {
+                            Button(action: onRegenerate) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+
+                        Spacer()
+
+                        let toks = mobileApproxTokens(message.content + (message.reasoning ?? ""))
+                        let shortModel = (message.model ?? "").split(separator: "/").last.map(String.init) ?? ""
+                        if !shortModel.isEmpty {
+                            Text("\(shortModel) · ~\(toks) ток.")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(theme.muted.opacity(0.75))
+                                .lineLimit(1)
+                        }
+
+                        Button(action: onToggleSpeak) {
+                            Image(systemName: isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
+                                .font(.system(size: 14))
+                                .foregroundColor(isSpeaking ? .white : theme.muted)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Gemini Left Slide-Over Chat Drawer
+
+private struct GeminiLeftChatDrawer: View {
+    @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var gateway: LocalGatewayServer
+    let theme: GeminiTheme
+    let onClose: () -> Void
+    let onOpenModels: () -> Void
+    let onOpenKeys: () -> Void
+    let onOpenSettings: () -> Void
+
+    @State private var searchText = ""
+    @State private var renamingConv: MobileConversation?
+    @State private var renameDraft = ""
+
+    private var filtered: [MobileConversation] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let list = chatStore.sortedConversations
+        guard !q.isEmpty else { return list }
+        return list.filter {
+            $0.title.lowercased().contains(q) ||
+            $0.messages.contains(where: { $0.content.lowercased().contains(q) })
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top search + close
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14))
+                        .foregroundColor(theme.muted)
+                    TextField("Поиск чатов", text: $searchText)
+                        .font(.subheadline)
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.white.opacity(0.08))
+                .clipShape(Capsule())
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(theme.muted)
+                        .frame(width: 34, height: 34)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+
+            // Quick Actions (New chat + Models)
+            VStack(spacing: 4) {
+                Button {
+                    chatStore.createNewChat(router: gateway.router)
+                    onClose()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 16))
+                            .frame(width: 22)
+                        Text("Новый чат")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+
+                Button(action: onOpenModels) {
+                    HStack(spacing: 12) {
+                        GeminiSparkleIcon(size: 16)
+                            .frame(width: 22)
+                        Text("Все модели")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundColor(theme.muted)
+                    }
+                    .foregroundColor(.white.opacity(0.92))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            Divider().background(theme.border)
+
+            // Conversations list
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    let pinned = filtered.filter(\.pinned)
+                    let regular = filtered.filter { !$0.pinned }
+
+                    if !pinned.isEmpty {
+                        Text("Закреплённые")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(theme.muted)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
+                            .padding(.bottom, 2)
+                        ForEach(pinned) { conv in
+                            drawerChatRow(conv)
+                        }
+                    }
+
+                    Text(pinned.isEmpty ? "Недавние" : "Чаты")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(theme.muted)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
+
+                    ForEach(regular) { conv in
+                        drawerChatRow(conv)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 16)
+            }
+
+            Divider().background(theme.border)
+
+            // Bottom Footer: API Keys + Settings & Gateway
+            VStack(spacing: 2) {
+                Button(action: onOpenKeys) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 15))
+                            .frame(width: 22)
+                        Text("API-ключи")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("\(chatStore.readyProviders(using: gateway.router).count)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(theme.muted)
+                    }
+                    .foregroundColor(.white.opacity(0.9))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
+                Button(action: onOpenSettings) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 15))
+                            .frame(width: 22)
+                        Text("Настройки и Шлюз")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Circle()
+                            .fill(gateway.isRunning ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                    }
+                    .foregroundColor(.white.opacity(0.9))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .frame(maxWidth: 312, maxHeight: .infinity)
+        .background(Color(red: 0.06, green: 0.063, blue: 0.072).ignoresSafeArea())
+        .overlay(
+            Rectangle()
+                .fill(theme.border)
+                .frame(width: 1),
+            alignment: .trailing
+        )
+        .shadow(color: .black.opacity(0.65), radius: 24, x: 6, y: 0)
+        .gesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    if value.translation.width < -55 {
+                        onClose()
+                    }
+                }
+        )
+        .alert("Переименовать чат", isPresented: Binding(
+            get: { renamingConv != nil },
+            set: { if !$0 { renamingConv = nil } }
+        )) {
+            TextField("Название", text: $renameDraft)
+            Button("Отмена", role: .cancel) { renamingConv = nil }
+            Button("Сохранить") {
+                if let c = renamingConv {
+                    chatStore.renameChat(c.id, title: renameDraft)
+                }
+                renamingConv = nil
+            }
+        }
+    }
+
+    private func drawerChatRow(_ conv: MobileConversation) -> some View {
+        let isActive = chatStore.activeConversationId == conv.id
+        return Button {
+            chatStore.selectChat(conv.id)
+            onClose()
+        } label: {
+            HStack(spacing: 8) {
+                if conv.pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundColor(theme.accentBlue)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(conv.title)
+                        .font(.subheadline.weight(isActive ? .semibold : .regular))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    let subtitleModel = conv.model.isEmpty ? conv.provider : (conv.model.split(separator: "/").last.map(String.init) ?? conv.model)
+                    Text("\(subtitleModel) · \(conv.messages.count)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(theme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(isActive ? Color.white.opacity(0.10) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .contextMenu {
+            Button {
+                chatStore.togglePin(conv.id)
+            } label: {
+                Label(conv.pinned ? "Открепить" : "Закрепить", systemImage: conv.pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                renameDraft = conv.title
+                renamingConv = conv
+            } label: {
+                Label("Переименовать", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                chatStore.deleteChat(conv.id)
+            } label: {
+                Label("Удалить", systemImage: "trash")
+            }
+        }
     }
 }
 
@@ -978,7 +1622,7 @@ struct MobileCameraPicker: UIViewControllerRepresentable {
 
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             if let img = info[.originalImage] as? UIImage,
-               let jpeg = img.jpegData(compressionQuality: 0.72) {
+               let jpeg = img.jpegData(compressionQuality: 0.75) {
                 parent.onImageData(jpeg)
             }
             parent.dismiss()
@@ -990,757 +1634,52 @@ struct MobileCameraPicker: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Message Content Block Parser (Text + Fenced Code Cards)
-
-private enum MobileContentBlock: Identifiable {
-    case text(id: Int, content: String)
-    case code(id: Int, language: String, code: String)
-
-    var id: Int {
-        switch self {
-        case .text(let id, _): return id
-        case .code(let id, _, _): return id
-        }
-    }
-}
-
-private func parseMobileContentBlocks(_ raw: String) -> [MobileContentBlock] {
-    let lines = raw.components(separatedBy: "\n")
-    var blocks: [MobileContentBlock] = []
-    var inCode = false
-    var currentLang = ""
-    var buffer: [String] = []
-    var nextId = 0
-
-    func flushText() {
-        let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !joined.isEmpty {
-            blocks.append(.text(id: nextId, content: joined))
-            nextId += 1
-        }
-        buffer.removeAll()
-    }
-
-    func flushCode() {
-        let joined = buffer.joined(separator: "\n")
-        blocks.append(.code(id: nextId, language: currentLang, code: joined))
-        nextId += 1
-        buffer.removeAll()
-        currentLang = ""
-    }
-
-    for line in lines {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("```") {
-            if inCode {
-                flushCode()
-                inCode = false
-            } else {
-                flushText()
-                inCode = true
-                currentLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            }
-        } else {
-            buffer.append(line)
-        }
-    }
-
-    if inCode {
-        flushCode()
-    } else {
-        flushText()
-    }
-    return blocks
-}
-
-private struct MobileCodeBlockCard: View {
-    let language: String
-    let code: String
-    let theme: AetherTheme
-    let fontSizeKey: String
-
-    @State private var copied = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(language.isEmpty ? "code" : language)
-                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                    .foregroundColor(theme.muted)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { copied = false }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        Text(copied ? "Скопировано" : "Копировать")
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(copied ? .green : .white.opacity(0.85))
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(theme.elevated)
-
-            Divider().background(theme.border)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
-                    .font(AetherTheme.codeFont(for: fontSizeKey))
-                    .foregroundColor(.white.opacity(0.94))
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .background(theme.codeBg)
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.borderStrong, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-    }
-}
-
-// MARK: - Message Row (Markdown + Code Cards + Thinking + TTS + Copy/Regenerate)
-
-private struct MobileMessageRow: View {
-    let message: MobileChatMessage
-    let theme: AetherTheme
-    let fontSizeKey: String
-    let isStreaming: Bool
-    let canRegenerate: Bool
-    let isSpeaking: Bool
-    let onToggleSpeak: () -> Void
-    let onRegenerate: () -> Void
-
-    @State private var thinkingExpanded = false
-    @State private var copied = false
-
-    var body: some View {
-        if message.role == "user" {
-            HStack {
-                Spacer(minLength: 44)
-                VStack(alignment: .trailing, spacing: 6) {
-                    if let b64 = message.imageBase64,
-                       let data = Data(base64Encoded: b64),
-                       let uiImg = UIImage(data: data) {
-                        Image(uiImage: uiImg)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 220, maxHeight: 180)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    if let docName = message.attachmentName, !docName.isEmpty {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.fill")
-                                .font(.caption2)
-                            Text(docName)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundColor(.white.opacity(0.9))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(theme.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.border, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                    }
-                    if !message.content.isEmpty {
-                        Text(message.content)
-                            .font(AetherTheme.bodyFont(for: fontSizeKey))
-                            .foregroundColor(.white)
-                            .textSelection(.enabled)
-                    }
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .background(theme.elevated)
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(theme.borderStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("Aether")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                    if let model = message.model, !model.isEmpty {
-                        Text(model.split(separator: "/").last.map(String.init) ?? model)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(theme.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(theme.panel)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    }
-                    if !isStreaming && !message.content.isEmpty {
-                        let toks = mobileApproxTokens(message.content + (message.reasoning ?? ""))
-                        let priceInfo = mobileModelPriceBadge(provider: message.provider ?? "", modelId: message.model ?? "")
-                        Text("~\(toks) ток. · \(priceInfo.isFree ? "$0" : priceInfo.badge)")
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(theme.muted)
-                    }
-                    if isStreaming {
-                        ProgressView()
-                            .scaleEffect(0.65)
-                    }
-                }
-
-                if let r = message.reasoning, !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                thinkingExpanded.toggle()
-                            }
-                        } label: {
-                            HStack {
-                                Label("Размышления (\(r.count) симв.)", systemImage: "sparkles")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundColor(.white.opacity(0.78))
-                                Spacer()
-                                Image(systemName: thinkingExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundColor(theme.muted)
-                            }
-                        }
-                        if thinkingExpanded {
-                            Text(r)
-                                .font(.caption)
-                                .foregroundColor(theme.muted)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(10)
-                    .background(theme.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(theme.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                }
-
-                if message.content.isEmpty {
-                    Text("Думаю...")
-                        .font(AetherTheme.bodyFont(for: fontSizeKey))
-                        .foregroundColor(theme.muted)
-                } else {
-                    MobileRichMarkdownView(
-                        rawText: message.content,
-                        fontSizeKey: fontSizeKey,
-                        oled: theme.oled
-                    )
-                }
-
-                if !isStreaming && !message.content.isEmpty {
-                    HStack(spacing: 14) {
-                        Button {
-                            UIPasteboard.general.string = message.content
-                            copied = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
-                        } label: {
-                            Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                .font(.caption2)
-                                .foregroundColor(copied ? .green : theme.muted)
-                        }
-
-                        Button {
-                            onToggleSpeak()
-                        } label: {
-                            Label(isSpeaking ? "Стоп" : "Озвучить", systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
-                                .font(.caption2)
-                                .foregroundColor(isSpeaking ? .white : theme.muted)
-                        }
-
-                        if canRegenerate {
-                            Button {
-                                onRegenerate()
-                            } label: {
-                                Label("Повторить", systemImage: "arrow.clockwise")
-                                    .font(.caption2)
-                                    .foregroundColor(theme.muted)
-                            }
-                        }
-                    }
-                    .padding(.top, 2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
-        }
-    }
-
-    @ViewBuilder
-    private func renderedMarkdownText(_ raw: String) -> some View {
-        if let attr = try? AttributedString(
-            markdown: raw,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            Text(attr)
-        } else {
-            Text(raw)
-        }
-    }
-}
-
-// MARK: - Right Side Slide-Over Chat Panel (Gemini / Antigravity style)
-
-private struct MobileRightChatDrawer: View {
-    @ObservedObject var chatStore: MobileChatStore
-    @ObservedObject var gateway: LocalGatewayServer
-    @ObservedObject var accountEngine: AccountWebEngine
-    let theme: AetherTheme
-    let onClose: () -> Void
-    let onOpenModels: () -> Void
-    let onOpenSettings: () -> Void
-
-    @State private var searchText = ""
-    @State private var renamingConv: MobileConversation?
-    @State private var renameDraft = ""
-
-    private var filtered: [MobileConversation] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let list = chatStore.sortedConversations
-        guard !q.isEmpty else { return list }
-        return list.filter {
-            $0.title.lowercased().contains(q) ||
-            $0.messages.contains(where: { $0.content.lowercased().contains(q) })
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Drawer Header
-            HStack {
-                HStack(spacing: 8) {
-                    Circle()
-                        .stroke(Color.white.opacity(0.85), lineWidth: 1.8)
-                        .frame(width: 16, height: 16)
-                        .overlay(Circle().fill(Color.white).frame(width: 5, height: 5))
-                    Text("Aether")
-                        .font(.headline.weight(.bold))
-                        .foregroundColor(.white)
-                }
-                Spacer()
-                Button {
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(theme.muted)
-                        .frame(width: 30, height: 30)
-                        .background(theme.panel)
-                        .clipShape(Circle())
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
-            // New Chat + Search
-            VStack(spacing: 8) {
-                Button {
-                    chatStore.createNewChat(router: gateway.router, accountEngine: accountEngine)
-                    onClose()
-                } label: {
-                    HStack {
-                        Image(systemName: "plus")
-                            .font(.subheadline.weight(.bold))
-                        Text("Новый чат")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color.white)
-                    .foregroundColor(.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                }
-
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundColor(theme.muted)
-                    TextField("Поиск по чатам...", text: $searchText)
-                        .font(.callout)
-                        .foregroundColor(.white)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(theme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 10)
-
-            // Quick Actions (Gemini / Antigravity style)
-            VStack(spacing: 2) {
-                drawerNavButton(icon: "square.grid.2x2", title: "Все модели", action: onOpenModels)
-                drawerNavButton(icon: "person.crop.circle", title: "Аккаунты и Настройки", action: onOpenSettings)
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
-
-            Divider().background(theme.border)
-
-            // Conversations List
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    let pinned = filtered.filter(\.pinned)
-                    let regular = filtered.filter { !$0.pinned }
-
-                    if !pinned.isEmpty {
-                        Text("ЗАКРЕПЛЁННЫЕ")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(theme.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 8)
-                        ForEach(pinned) { conv in
-                            drawerChatRow(conv)
-                        }
-                    }
-
-                    Text(pinned.isEmpty ? "ЧАТЫ (\(filtered.count))" : "НЕДАВНИЕ")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(theme.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 8)
-
-                    ForEach(regular) { conv in
-                        drawerChatRow(conv)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 16)
-            }
-
-            Divider().background(theme.border)
-
-            // Footer
-            HStack {
-                Button {
-                    onOpenSettings()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.callout)
-                        Text("Настройки и Шлюз")
-                            .font(.callout.weight(.medium))
-                    }
-                    .foregroundColor(.white)
-                }
-                Spacer()
-                Circle()
-                    .fill(gateway.isRunning ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(theme.chrome)
-        }
-        .frame(maxWidth: 320, maxHeight: .infinity)
-        .background(theme.chrome.ignoresSafeArea())
-        .overlay(
-            Rectangle()
-                .fill(theme.borderStrong)
-                .frame(width: 1),
-            alignment: .leading
-        )
-        .shadow(color: .black.opacity(0.6), radius: 22, x: -6, y: 0)
-        .gesture(
-            DragGesture(minimumDistance: 20)
-                .onEnded { value in
-                    if value.translation.width > 55 {
-                        onClose()
-                    }
-                }
-        )
-        .alert("Переименовать чат", isPresented: Binding(
-            get: { renamingConv != nil },
-            set: { if !$0 { renamingConv = nil } }
-        )) {
-            TextField("Название", text: $renameDraft)
-            Button("Отмена", role: .cancel) { renamingConv = nil }
-            Button("Сохранить") {
-                if let c = renamingConv {
-                    chatStore.renameChat(c.id, title: renameDraft)
-                }
-                renamingConv = nil
-            }
-        }
-    }
-
-    private func drawerNavButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.callout)
-                    .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 20)
-                Text(title)
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.white.opacity(0.9))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundColor(theme.muted)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-        }
-    }
-
-    private func drawerChatRow(_ conv: MobileConversation) -> some View {
-        let isActive = chatStore.activeConversationId == conv.id
-        return Button {
-            chatStore.selectChat(conv.id)
-            onClose()
-        } label: {
-            HStack(spacing: 8) {
-                if conv.pinned {
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.8))
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(conv.title)
-                        .font(.subheadline.weight(isActive ? .semibold : .regular))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text(drawerModelSubtitle(conv))
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundColor(theme.muted)
-                        .lineLimit(1)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(isActive ? theme.elevated : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-        }
-        .contextMenu {
-            Button {
-                chatStore.togglePin(conv.id)
-            } label: {
-                Label(conv.pinned ? "Открепить" : "Закрепить", systemImage: conv.pinned ? "pin.slash" : "pin")
-            }
-            Button {
-                renameDraft = conv.title
-                renamingConv = conv
-            } label: {
-                Label("Переименовать", systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                chatStore.deleteChat(conv.id)
-            } label: {
-                Label("Удалить", systemImage: "trash")
-            }
-        }
-    }
-
-    private func drawerModelSubtitle(_ conv: MobileConversation) -> String {
-        if let accSvc = MobileAccountService.fromProviderRaw(conv.provider) {
-            let m = conv.model.isEmpty ? "Auto" : conv.model
-            return "\(accSvc.shortName) · \(m) · \(conv.messages.count)"
-        }
-        return "\(conv.model.isEmpty ? conv.provider : conv.model) · \(conv.messages.count)"
-    }
-}
-
-// MARK: - Multi-Chat Selector Sheet
-
-struct MobileChatsSheet: View {
-    @ObservedObject var chatStore: MobileChatStore
-    let router: ProviderRouter
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var searchText = ""
-    @State private var renamingConv: MobileConversation?
-    @State private var renameDraft = ""
-
-    private var filtered: [MobileConversation] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let list = chatStore.sortedConversations
-        guard !q.isEmpty else { return list }
-        return list.filter {
-            $0.title.lowercased().contains(q) ||
-            $0.messages.contains(where: { $0.content.lowercased().contains(q) })
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                let pinned = filtered.filter(\.pinned)
-                let regular = filtered.filter { !$0.pinned }
-
-                if !pinned.isEmpty {
-                    Section("Закреплённые") {
-                        ForEach(pinned) { conv in
-                            chatRow(conv)
-                        }
-                    }
-                }
-
-                Section(pinned.isEmpty ? "Все чаты (\(filtered.count))" : "Недавние") {
-                    ForEach(regular) { conv in
-                        chatRow(conv)
-                    }
-                }
-            }
-            .searchable(text: $searchText, prompt: "Поиск по чатам...")
-            .navigationTitle("Чаты")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        chatStore.createNewChat(router: router)
-                        dismiss()
-                    } label: {
-                        Label("Новый чат", systemImage: "plus")
-                    }
-                }
-            }
-            .alert("Переименовать чат", isPresented: Binding(
-                get: { renamingConv != nil },
-                set: { if !$0 { renamingConv = nil } }
-            )) {
-                TextField("Название", text: $renameDraft)
-                Button("Отмена", role: .cancel) { renamingConv = nil }
-                Button("Сохранить") {
-                    if let c = renamingConv {
-                        chatStore.renameChat(c.id, title: renameDraft)
-                    }
-                    renamingConv = nil
-                }
-            }
-        }
-    }
-
-    private func chatRow(_ conv: MobileConversation) -> some View {
-        let isActive = chatStore.activeConversationId == conv.id
-        return Button {
-            chatStore.selectChat(conv.id)
-            dismiss()
-        } label: {
-            HStack(spacing: 10) {
-                if conv.pinned {
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundColor(.white)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(conv.title)
-                        .font(.subheadline.weight(isActive ? .bold : .medium))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                    Text("\(conv.model.isEmpty ? conv.provider : conv.model) · \(conv.messages.count) сообщ.")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if isActive {
-                    Image(systemName: "checkmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.white)
-                }
-            }
-        }
-        .swipeActions(edge: .leading) {
-            Button {
-                chatStore.togglePin(conv.id)
-            } label: {
-                Label(conv.pinned ? "Открепить" : "Закрепить", systemImage: conv.pinned ? "pin.slash" : "pin")
-            }
-            .tint(.gray)
-        }
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                chatStore.deleteChat(conv.id)
-            } label: {
-                Label("Удалить", systemImage: "trash")
-            }
-            Button {
-                renameDraft = conv.title
-                renamingConv = conv
-            } label: {
-                Label("Имя", systemImage: "pencil")
-            }
-            .tint(.blue)
-        }
-    }
-}
-
-// MARK: - All Models Catalog Sheet (Top Source Row: Google / DeepSeek / CloudCompute + Clean Cards Below)
+// MARK: - All Models Catalog Sheet (Pure APIs, Zero Subscription Clutter)
 
 private enum MobileModelSourceTab: Hashable {
     case all
     case favorites
-    case account(MobileAccountService)
     case api(AetherProvider)
 }
 
 struct MobileModelPickerSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
-    @ObservedObject var accountEngine: AccountWebEngine
     let onOpenKeys: () -> Void
-    let onOpenSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var search = ""
     @State private var selectedSource: MobileModelSourceTab = .all
-    @State private var customProvider: AetherProvider = .gemini
+    @State private var customProvider: AetherProvider = .cloudcompute
     @State private var customModelId = ""
-    @State private var loginServiceSheet: MobileAccountService?
-
-    private func normalizedAccountModel(_ raw: String) -> String {
-        let low = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if low.hasPrefix("auto") || low.hasPrefix("авто") { return "" }
-        return raw
-    }
 
     private var showsManualApiSection: Bool {
         switch selectedSource {
         case .all, .api: return true
-        case .favorites, .account: return false
+        case .favorites: return false
         }
     }
 
     var body: some View {
         let ready = chatStore.readyProviders(using: gateway.router)
-        let signedAccounts = accountEngine.signedInList
-        let hasAny = !ready.isEmpty || !signedAccounts.isEmpty
         let conv = chatStore.activeConversation
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         NavigationStack {
             VStack(spacing: 0) {
-                if hasAny {
-                    // Single horizontal source bar at the very top: Все | ⭐ | Google | DeepSeek | CloudCompute | ...
+                if !ready.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
                             sourceTabPill(title: "Все", dotGreen: false, tab: .all)
                             sourceTabPill(title: "⭐", dotGreen: false, tab: .favorites)
-
-                            ForEach(signedAccounts) { svc in
-                                sourceTabPill(title: svc.shortName, dotGreen: true, tab: .account(svc))
-                            }
-
                             ForEach(ready, id: \.rawValue) { p in
                                 sourceTabPill(title: p.displayName, dotGreen: true, tab: .api(p))
                             }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 8)
+                        .padding(.vertical, 8)
                     }
 
-                    // Clean top search bar (never overlaps bottom table rows!)
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.caption)
@@ -1750,19 +1689,17 @@ struct MobileModelPickerSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                         if !search.isEmpty {
-                            Button {
-                                search = ""
-                            } label: {
+                            Button { search = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
                         }
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
                     .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(Capsule())
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
 
@@ -1770,129 +1707,32 @@ struct MobileModelPickerSheet: View {
                 }
 
                 List {
-                    if !hasAny {
+                    if ready.isEmpty {
                         Section {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Нет подключённых моделей")
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Нет подключённых API")
                                     .font(.subheadline.weight(.semibold))
-                                Text("Войдите в Google / ChatGPT / Claude в Настройках → Аккаунты или добавьте API-ключ — все доступные модели появятся здесь.")
+                                Text("Добавьте API-ключ (CloudCompute, OpenRouter, Groq, Mistral, Gemini API или Custom) — все доступные модели появятся здесь.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
-                                HStack(spacing: 10) {
-                                    Button("Войти в аккаунт") { onOpenSettings() }
-                                        .buttonStyle(.borderedProminent)
-                                    Button("Добавить ключ") { onOpenKeys() }
-                                        .buttonStyle(.bordered)
-                                }
-                                .padding(.top, 4)
+                                Button("Добавить API-ключ") { onOpenKeys() }
+                                    .buttonStyle(.borderedProminent)
+                                    .padding(.top, 4)
                             }
                             .padding(.vertical, 6)
                         }
                     } else {
-                        // 1. Subscription Account Sections
-                        let visibleAccounts: [MobileAccountService] = {
-                            switch selectedSource {
-                            case .all, .favorites: return signedAccounts
-                            case .account(let svc): return signedAccounts.contains(svc) ? [svc] : []
-                            case .api: return []
-                            }
-                        }()
-
-                        ForEach(visibleAccounts) { service in
-                            let subModels = accountEngine.models(for: service).filter { name in
-                                let norm = normalizedAccountModel(name)
-                                if case .favorites = selectedSource {
-                                    if !chatStore.isFavorite(provider: service.providerKey, model: norm) { return false }
-                                }
-                                return q.isEmpty
-                                    || name.lowercased().contains(q)
-                                    || service.displayName.lowercased().contains(q)
-                                    || service.shortName.lowercased().contains(q)
-                            }
-
-                            if !subModels.isEmpty || selectedSource == .account(service) {
-                                Section {
-                                    ForEach(subModels, id: \.self) { subName in
-                                        let norm = normalizedAccountModel(subName)
-                                        let isSel = conv?.provider == service.providerKey && (conv?.model ?? "") == norm
-                                        let isFav = chatStore.isFavorite(provider: service.providerKey, model: norm)
-
-                                        HStack(spacing: 10) {
-                                            Button {
-                                                chatStore.toggleFavorite(provider: service.providerKey, model: norm)
-                                            } label: {
-                                                Image(systemName: isFav ? "star.fill" : "star")
-                                                    .font(.caption)
-                                                    .foregroundColor(isFav ? .yellow : .secondary)
-                                            }
-                                            .buttonStyle(.plain)
-
-                                            Button {
-                                                chatStore.updateActiveModel(provider: service.providerKey, model: norm)
-                                                dismiss()
-                                            } label: {
-                                                HStack {
-                                                    VStack(alignment: .leading, spacing: 2) {
-                                                        Text(subName)
-                                                            .font(.subheadline.weight(.medium))
-                                                            .foregroundColor(.white)
-                                                        Text(service.displayName)
-                                                            .font(.system(.caption2, design: .monospaced))
-                                                            .foregroundColor(.secondary)
-                                                    }
-                                                    Spacer()
-                                                    Text("Подписка")
-                                                        .font(.system(.caption2, design: .monospaced))
-                                                        .foregroundColor(.green)
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.green.opacity(0.14))
-                                                        .clipShape(Capsule())
-                                                    if isSel {
-                                                        Image(systemName: "checkmark").foregroundColor(.white)
-                                                    }
-                                                }
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .padding(.vertical, 2)
-                                    }
-                                } header: {
-                                    HStack(spacing: 8) {
-                                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                                        Text("\(service.shortName) (\(subModels.count))")
-                                        Spacer()
-                                        Button {
-                                            Task { await accountEngine.discoverModels(for: service) }
-                                        } label: {
-                                            if accountEngine.isDiscoveringModels {
-                                                ProgressView().scaleEffect(0.65)
-                                            } else {
-                                                Text("Обновить")
-                                                    .font(.caption2)
-                                            }
-                                        }
-                                        Button("Открыть") {
-                                            loginServiceSheet = service
-                                        }
-                                        .font(.caption2)
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. Smart Auto API mode (only on Все tab when 2+ APIs)
                         if selectedSource == .all && ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
-                            Section("Умный режим API") {
+                            Section("Умный режим") {
                                 Button {
                                     chatStore.updateActiveModel(provider: "auto", model: "")
                                     dismiss()
                                 } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text("Авто-выбор среди ваших API")
+                                            Text("Aether Auto")
                                                 .foregroundColor(.white)
-                                            Text("Автопереход при лимите 429 (\(ready.count) активных)")
+                                            Text("Автопереход при лимите 429 (\(ready.count) провайдеров)")
                                                 .font(.caption2)
                                                 .foregroundColor(.secondary)
                                         }
@@ -1905,11 +1745,9 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        // 3. Configured API Provider Sections
                         let visibleAPIs: [AetherProvider] = {
                             switch selectedSource {
                             case .all, .favorites: return ready
-                            case .account: return []
                             case .api(let p): return ready.contains(p) ? [p] : []
                             }
                         }()
@@ -1985,7 +1823,7 @@ struct MobileModelPickerSheet: View {
                                     HStack {
                                         Text("\(provider.displayName) (\(models.count))")
                                         Spacer()
-                                        Button("Обновить и сохранить") {
+                                        Button("Обновить") {
                                             chatStore.refreshModels(for: provider, router: gateway.router)
                                         }
                                         .font(.caption2)
@@ -1994,7 +1832,7 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        if !ready.isEmpty && showsManualApiSection {
+                        if showsManualApiSection {
                             Section("Ввести модель вручную") {
                                 Picker("Провайдер", selection: $customProvider) {
                                     ForEach(ready, id: \.rawValue) { p in
@@ -2016,14 +1854,6 @@ struct MobileModelPickerSheet: View {
                                 }
                             }
                         }
-
-                        Section {
-                            Button {
-                                onOpenSettings()
-                            } label: {
-                                Label("Добавить аккаунт (Google, ChatGPT, Claude...)", systemImage: "person.badge.plus")
-                            }
-                        }
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -2031,11 +1861,7 @@ struct MobileModelPickerSheet: View {
             }
             .navigationTitle("Модели")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $loginServiceSheet) { svc in
-                AccountLoginSheet(engine: accountEngine, service: svc)
-            }
             .onAppear {
-                Task { await accountEngine.refreshSignInStatuses() }
                 if let activeP = conv.flatMap({ AetherProvider(rawValue: $0.provider) }), ready.contains(activeP) {
                     customProvider = activeP
                 } else if let first = ready.first {
@@ -2047,16 +1873,11 @@ struct MobileModelPickerSheet: View {
                     Button("Закрыть") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if hasAny {
+                    if !ready.isEmpty {
                         Button {
                             chatStore.refreshAllModels(router: gateway.router)
-                            Task {
-                                for svc in signedAccounts {
-                                    await accountEngine.discoverModels(for: svc)
-                                }
-                            }
                         } label: {
-                            if chatStore.isLoadingModels || accountEngine.isDiscoveringModels {
+                            if chatStore.isLoadingModels {
                                 ProgressView().scaleEffect(0.75)
                             } else {
                                 Image(systemName: "arrow.clockwise")
@@ -2071,6 +1892,7 @@ struct MobileModelPickerSheet: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func sourceTabPill(title: String, dotGreen: Bool, tab: MobileModelSourceTab) -> some View {
@@ -2081,7 +1903,7 @@ struct MobileModelPickerSheet: View {
             HStack(spacing: 5) {
                 if dotGreen {
                     Circle()
-                        .fill(selected ? Color.green : Color.green.opacity(0.8))
+                        .fill(Color.green)
                         .frame(width: 6, height: 6)
                 }
                 Text(title)
@@ -2090,7 +1912,7 @@ struct MobileModelPickerSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(selected ? Color.white : Color.white.opacity(0.1))
+            .background(selected ? Color.white : Color.white.opacity(0.10))
             .foregroundColor(selected ? .black : .white)
             .clipShape(Capsule())
         }
@@ -2098,125 +1920,25 @@ struct MobileModelPickerSheet: View {
     }
 }
 
-// MARK: - TAB 2: Settings, Subscription Accounts, Wi-Fi Gateway & LAN Sync
+// MARK: - Settings & Wi-Fi Gateway Sheet (Clean, No Subscription Accounts)
 
-struct MobileSettingsAndGatewayTabView: View {
+struct MobileSettingsAndGatewaySheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var keeper: BackgroundKeeper
     @ObservedObject var chatStore: MobileChatStore
-    @ObservedObject var accountEngine: AccountWebEngine
     @Binding var pocketMode: Bool
+    let onOpenKeys: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
-    @State private var showKeysSheet = false
-    @State private var activeLoginService: MobileAccountService?
-    @State private var testingService: MobileAccountService?
     @State private var copied: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(
-                    header: Text("Аккаунты (подписки)"),
-                    footer: Text("Войдите в Google, ChatGPT, Claude, DeepSeek или Perplexity — они сразу появятся в выборе моделей в Чатах и на локальном сайте (:8080).")
-                ) {
-                    ForEach(MobileAccountService.allCases) { service in
-                        let signed = accountEngine.isSignedIn(service)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(signed ? Color.green : Color.gray.opacity(0.45))
-                                    .frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(service.displayName)
-                                        .font(.subheadline.weight(.medium))
-                                    Text(signed ? "Подключён · \(accountEngine.models(for: service).count) моделей" : "Не подключён")
-                                        .font(.caption2)
-                                        .foregroundColor(signed ? .green : .secondary)
-                                }
-                                Spacer()
-                                if signed {
-                                    Button {
-                                        guard testingService == nil else { return }
-                                        testingService = service
-                                        Task {
-                                            _ = await accountEngine.testAccount(service)
-                                            testingService = nil
-                                        }
-                                    } label: {
-                                        if testingService == service {
-                                            ProgressView().scaleEffect(0.7)
-                                        } else {
-                                            Text("Тест")
-                                                .font(.caption.weight(.semibold))
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .disabled(testingService != nil || accountEngine.isBusy)
-
-                                    Button("Открыть") {
-                                        activeLoginService = service
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .buttonStyle(.bordered)
-
-                                    Button(role: .destructive) {
-                                        Task { await accountEngine.signOut(service) }
-                                    } label: {
-                                        Image(systemName: "rectangle.portrait.and.arrow.right")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-                                } else {
-                                    Button("Войти") {
-                                        activeLoginService = service
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .buttonStyle(.borderedProminent)
-                                }
-                            }
-
-                            if let diag = accountEngine.lastDiagnosticByService[service], !diag.isEmpty {
-                                Text(diag)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundColor(diag.hasPrefix("✅") ? .green : .orange)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    Button {
-                        Task {
-                            await accountEngine.refreshSignInStatuses()
-                            accountEngine.prewarmSignedInAccounts()
-                        }
-                    } label: {
-                        Label("Обновить и прогреть аккаунты", systemImage: "arrow.clockwise")
-                            .font(.caption)
-                    }
-
-                    if !accountEngine.diagnosticLog.isEmpty {
-                        Button {
-                            let text = accountEngine.exportDiagnosticLogText()
-                            UIPasteboard.general.string = text
-                            copied = "diag_log"
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                if copied == "diag_log" { copied = nil }
-                            }
-                        } label: {
-                            Label(
-                                copied == "diag_log" ? "Лог диагностики скопирован ✓" : "Скопировать лог диагностики (\(accountEngine.diagnosticLog.count))",
-                                systemImage: copied == "diag_log" ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.caption)
-                        }
-                    }
-                }
-
                 Section("Подключённые API (Keychain)") {
                     let ready = chatStore.readyProviders(using: gateway.router)
                     if ready.isEmpty {
-                        Text("Нет подключённых API-ключей (опционально, если используете аккаунты выше).")
+                        Text("Нет подключённых API-ключей. Добавьте CloudCompute, OpenRouter, Groq, Mistral или Custom API.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
@@ -2234,7 +1956,7 @@ struct MobileSettingsAndGatewayTabView: View {
                     }
 
                     Button {
-                        showKeysSheet = true
+                        onOpenKeys()
                     } label: {
                         Label("Управление API-ключами и PIN", systemImage: "key.fill")
                     }
@@ -2242,7 +1964,7 @@ struct MobileSettingsAndGatewayTabView: View {
 
                 Section(
                     header: Text("Локальный Wi-Fi и Шлюз (:8080)"),
-                    footer: Text("Откройте Wi-Fi адрес в браузере любого компьютера в той же сети Wi-Fi, чтобы пользоваться чатами, API и аккаунтами с iPhone.")
+                    footer: Text("Откройте Wi-Fi адрес в браузере любого компьютера в той же сети Wi-Fi, чтобы пользоваться чатами и API через iPhone.")
                 ) {
                     HStack {
                         Text("Статус сервера")
@@ -2304,14 +2026,6 @@ struct MobileSettingsAndGatewayTabView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
 
-                    HStack {
-                        Text("Чатов готово к LAN Sync")
-                        Spacer()
-                        Text("\(chatStore.conversations.count)")
-                            .font(.system(.caption, design: .monospaced).weight(.semibold))
-                            .foregroundColor(.secondary)
-                    }
-
                     Button {
                         keeper.toggle()
                     } label: {
@@ -2323,7 +2037,10 @@ struct MobileSettingsAndGatewayTabView: View {
                     }
 
                     Button {
-                        pocketMode = true
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            pocketMode = true
+                        }
                     } label: {
                         Label("Карманный OLED режим", systemImage: "moon.fill")
                     }
@@ -2347,9 +2064,6 @@ struct MobileSettingsAndGatewayTabView: View {
                 }
 
                 Section("Внешний вид и голос") {
-                    Toggle("Чисто-чёрная OLED тема (#000)", isOn: $chatStore.preferences.oledTheme)
-                        .onChange(of: chatStore.preferences.oledTheme) { _ in chatStore.savePreferences() }
-
                     Picker("Размер шрифта", selection: $chatStore.preferences.fontSize) {
                         Text("Компактный").tag("sm")
                         Text("Стандартный").tag("md")
@@ -2367,8 +2081,8 @@ struct MobileSettingsAndGatewayTabView: View {
                         .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
                 }
 
-                Section("Параметры чата и ИИ") {
-                    Picker("Персона по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
+                Section("Параметры ИИ") {
+                    Picker("Режим по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
                         ForEach(MobilePersona.all) { p in
                             Text(p.name).tag(p.id)
                         }
@@ -2420,17 +2134,17 @@ struct MobileSettingsAndGatewayTabView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Настройки Aether")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
             .onAppear {
                 gateway.refreshIPs()
-                Task { await accountEngine.refreshSignInStatuses() }
-            }
-            .sheet(isPresented: $showKeysSheet) {
-                KeychainKeysSheet(gateway: gateway)
-            }
-            .sheet(item: $activeLoginService) { svc in
-                AccountLoginSheet(engine: accountEngine, service: svc)
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func endpointCopyRow(label: String, value: String, accentGreen: Bool) -> some View {
@@ -2463,7 +2177,7 @@ struct MobileSettingsAndGatewayTabView: View {
     }
 }
 
-// MARK: - Clean Keychain Keys & PIN Editor (Only Added Providers Shown)
+// MARK: - Keychain API Keys & PIN Sheet
 
 struct KeychainKeysSheet: View {
     @ObservedObject var gateway: LocalGatewayServer
@@ -2471,7 +2185,7 @@ struct KeychainKeysSheet: View {
 
     @State private var keys: [AetherProvider: String] = [:]
     @State private var visibleProviders: [AetherProvider] = []
-    @State private var selectedToAdd: AetherProvider = .gemini
+    @State private var selectedToAdd: AetherProvider = .cloudcompute
     @State private var customURL = ""
     @State private var customModel = ""
     @State private var pin = ""
@@ -2548,7 +2262,7 @@ struct KeychainKeysSheet: View {
                     SecureField("PIN-код для подключения с ПК", text: $pin)
                 }
             }
-            .navigationTitle("API-провайдеры")
+            .navigationTitle("API-ключи")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2577,17 +2291,21 @@ struct KeychainKeysSheet: View {
                     }
                 }
                 visibleProviders = readyList
-                customURL = gateway.keyStore.customBaseURL
-                customModel = gateway.keyStore.customDefaultModel
-                pin = gateway.keyStore.gatewayPin
                 if let firstAvail = AetherProvider.allCases.first(where: { !readyList.contains($0) }) {
                     selectedToAdd = firstAvail
                 }
+                customURL = gateway.keyStore.customBaseURL
+                customModel = gateway.keyStore.customDefaultModel
+                pin = gateway.keyStore.gatewayPin
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func binding(for p: AetherProvider) -> Binding<String> {
-        Binding(get: { keys[p] ?? "" }, set: { keys[p] = $0 })
+        Binding(
+            get: { keys[p] ?? "" },
+            set: { keys[p] = $0 }
+        )
     }
 }

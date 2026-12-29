@@ -95,7 +95,6 @@ final class LocalGatewayServer: ObservableObject {
     let router: ProviderRouter
     let backgroundKeeper = BackgroundKeeper()
     weak var chatStore: MobileChatStore?
-    weak var accountEngine: AccountWebEngine?
     private let proxyServer = ForwardProxyServer(port: 8081)
 
     private let bonjourType = "_aether._tcp"
@@ -531,13 +530,7 @@ final class LocalGatewayServer: ObservableObject {
             sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
 
         case ("GET", "/accounts"):
-            Task { @MainActor [weak self] in
-                guard let self = self else { connection.cancel(); return }
-                await self.accountEngine?.refreshSignInStatuses()
-                let arr = self.accountEngine?.exportAccountsPayload() ?? []
-                let data = (try? JSONSerialization.data(withJSONObject: arr)) ?? Data("[]".utf8)
-                self.sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: data)
-            }
+            sendHTTP(on: connection, status: 200, statusText: "OK", contentType: "application/json; charset=utf-8", body: Data("[]".utf8))
 
         case ("POST", "/settings"):
             handleSettings(req: req, on: connection)
@@ -684,140 +677,6 @@ final class LocalGatewayServer: ObservableObject {
         }
 
         appendLog("\(streamSSE ? "SSE" : "POST") /solve [\(providerRaw)\(model.isEmpty ? "" : " • \(model)")]")
-
-        // Bridge iPhone subscription accounts (Google, ChatGPT, Claude, DeepSeek, Perplexity) to :8080 Web UI
-        if let accService = MobileAccountService.fromProviderRaw(providerRaw) {
-            let lastUserMsg = wireMessages.last(where: { $0.role == "user" })
-            let promptText = lastUserMsg?.content ?? (obj["text"] as? String) ?? ""
-            let convKey = (obj["conversationId"] as? String) ?? "web_\(accService.rawValue)"
-
-            var accAttachments: [AccountAttachmentPayload] = []
-            if let imgs = lastUserMsg?.images {
-                for (idx, img) in imgs.enumerated() where !img.base64.isEmpty {
-                    let mime = img.mimeType ?? "image/jpeg"
-                    let ext = mime.lowercased().contains("png") ? "png" : "jpg"
-                    accAttachments.append(
-                        AccountAttachmentPayload(
-                            fileName: "image_\(idx + 1).\(ext)",
-                            mimeType: mime,
-                            base64: img.base64
-                        )
-                    )
-                }
-            }
-            if let rawAtts = obj["attachments"] as? [[String: Any]] {
-                for att in rawAtts {
-                    if let b64 = att["base64"] as? String, !b64.isEmpty {
-                        accAttachments.append(
-                            AccountAttachmentPayload(
-                                fileName: (att["fileName"] as? String) ?? "file.bin",
-                                mimeType: (att["mimeType"] as? String) ?? "application/octet-stream",
-                                base64: b64
-                            )
-                        )
-                    }
-                }
-            }
-
-            if streamSSE {
-                let headers = [
-                    "HTTP/1.1 200 OK",
-                    "Content-Type: text/event-stream; charset=utf-8",
-                    "Cache-Control: no-cache",
-                    "Access-Control-Allow-Origin: *",
-                    "Access-Control-Allow-Headers: Content-Type, X-Aether-Pin",
-                    "Connection: close",
-                    "",
-                    ""
-                ].joined(separator: "\r\n")
-                connection.send(content: Data(headers.utf8), completion: .idempotent)
-
-                Task { @MainActor [weak self] in
-                    guard let self = self else { connection.cancel(); return }
-                    do {
-                        guard let engine = self.accountEngine else {
-                            throw AccountEngineError.notSignedIn(accService)
-                        }
-                        _ = try await engine.runChatTurn(
-                            service: accService,
-                            model: model,
-                            conversationId: convKey,
-                            prompt: promptText,
-                            attachments: accAttachments,
-                            onMeta: { p, m in
-                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "meta", "provider": p, "model": m]),
-                                   let str = String(data: json, encoding: .utf8) {
-                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
-                                }
-                            },
-                            onReasoning: { delta in
-                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "reasoning", "delta": delta]),
-                                   let str = String(data: json, encoding: .utf8) {
-                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
-                                }
-                            },
-                            onToken: { delta in
-                                if let json = try? JSONSerialization.data(withJSONObject: ["type": "token", "delta": delta]),
-                                   let str = String(data: json, encoding: .utf8) {
-                                    connection.send(content: Data("data: \(str)\n\n".utf8), completion: .idempotent)
-                                }
-                            }
-                        )
-                        self.appendLog("SSE Account OK [\(accService.shortName)]")
-                        connection.send(
-                            content: Data("data: [DONE]\n\n".utf8),
-                            contentContext: .finalMessage,
-                            isComplete: true,
-                            completion: .contentProcessed { _ in connection.cancel() }
-                        )
-                    } catch {
-                        self.appendLog("SSE Account ошибка: \(error.localizedDescription)")
-                        let errPayload = (try? JSONSerialization.data(withJSONObject: ["type": "error", "error": error.localizedDescription]))
-                            .flatMap { String(data: $0, encoding: .utf8) } ?? #"{"type":"error","error":"failed"}"#
-                        connection.send(
-                            content: Data("data: \(errPayload)\n\ndata: [DONE]\n\n".utf8),
-                            contentContext: .finalMessage,
-                            isComplete: true,
-                            completion: .contentProcessed { _ in connection.cancel() }
-                        )
-                    }
-                }
-                return
-            }
-
-            Task { @MainActor [weak self] in
-                guard let self = self else { connection.cancel(); return }
-                do {
-                    guard let engine = self.accountEngine else {
-                        throw AccountEngineError.notSignedIn(accService)
-                    }
-                    let answer = try await engine.runChatTurn(
-                        service: accService,
-                        model: model,
-                        conversationId: convKey,
-                        prompt: promptText,
-                        attachments: accAttachments,
-                        onMeta: { _, _ in },
-                        onReasoning: nil,
-                        onToken: { _ in }
-                    )
-                    self.sendHTTP(
-                        on: connection,
-                        status: 200,
-                        statusText: "OK",
-                        contentType: "text/plain; charset=utf-8",
-                        body: Data(answer.utf8),
-                        extraHeaders: [
-                            "X-Aether-Provider": accService.shortName,
-                            "X-Aether-Model": model.isEmpty ? "Auto" : model
-                        ]
-                    )
-                } catch {
-                    self.sendHTTP(on: connection, status: 502, statusText: "Bad Gateway", contentType: "text/plain; charset=utf-8", body: Data(error.localizedDescription.utf8))
-                }
-            }
-            return
-        }
 
         if streamSSE {
             let headers = [
