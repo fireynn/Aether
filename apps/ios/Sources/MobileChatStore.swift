@@ -76,6 +76,9 @@ struct MobileChatPreferences: Codable {
     var totalRequestsCount: Int = 0
     var keepAliveInBackground: Bool = true
     var smartModelGrouping: Bool = true
+    var memoryEnabled: Bool = true
+    var userMemoryFacts: [String] = []
+    var strictTokenSaver: Bool = false
 
     init() {}
 
@@ -97,6 +100,9 @@ struct MobileChatPreferences: Codable {
         case totalRequestsCount
         case keepAliveInBackground
         case smartModelGrouping
+        case memoryEnabled
+        case userMemoryFacts
+        case strictTokenSaver
     }
 
     init(from decoder: Decoder) throws {
@@ -118,6 +124,9 @@ struct MobileChatPreferences: Codable {
         totalRequestsCount = try c.decodeIfPresent(Int.self, forKey: .totalRequestsCount) ?? 0
         keepAliveInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInBackground) ?? true
         smartModelGrouping = try c.decodeIfPresent(Bool.self, forKey: .smartModelGrouping) ?? true
+        memoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? true
+        userMemoryFacts = try c.decodeIfPresent([String].self, forKey: .userMemoryFacts) ?? []
+        strictTokenSaver = try c.decodeIfPresent(Bool.self, forKey: .strictTokenSaver) ?? false
     }
 }
 
@@ -439,6 +448,28 @@ final class MobileChatStore: ObservableObject {
         haptic(.light)
     }
 
+    func addMemoryFact(_ raw: String) {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if !preferences.userMemoryFacts.contains(clean) {
+            preferences.userMemoryFacts.append(clean)
+            savePreferences()
+            haptic(.light)
+        }
+    }
+
+    func removeMemoryFact(at index: Int) {
+        guard preferences.userMemoryFacts.indices.contains(index) else { return }
+        preferences.userMemoryFacts.remove(at: index)
+        savePreferences()
+    }
+
+    func clearAllMemory() {
+        preferences.userMemoryFacts.removeAll()
+        savePreferences()
+        haptic(.light)
+    }
+
     private static func todayKey() -> String {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd"
@@ -513,9 +544,21 @@ final class MobileChatStore: ObservableObject {
         let providerRaw = rawProvider.hasPrefix("account:") ? "auto" : rawProvider
         let model = rawProvider.hasPrefix("account:") ? "" : conversations[convIdx].model
         let effort = conversations[convIdx].reasoningEffort
+        let strictSaver = preferences.strictTokenSaver
         let persona = MobilePersona.find(conversations[convIdx].personaId)
         let customSys = preferences.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let systemPrompt = customSys.isEmpty ? persona.systemPrompt : "\(persona.systemPrompt)\n\n\(customSys)"
+        var sysParts: [String] = []
+        if strictSaver {
+            sysParts.append("Отвечай максимально кратко, точно и по сути без воды.")
+        } else {
+            sysParts.append(persona.systemPrompt)
+            if !customSys.isEmpty { sysParts.append(customSys) }
+        }
+        if preferences.memoryEnabled && !preferences.userMemoryFacts.isEmpty {
+            let memList = preferences.userMemoryFacts.prefix(strictSaver ? 5 : 20).joined(separator: "; ")
+            sysParts.append("Память о пользователе: \(memList)")
+        }
+        let systemPrompt = sysParts.joined(separator: "\n")
 
         if conversations[convIdx].messages.isEmpty {
             conversations[convIdx].title = trimmed.isEmpty ? (attachmentName ?? "Фото задачи") : String(trimmed.prefix(44))
@@ -558,12 +601,21 @@ final class MobileChatStore: ObservableObject {
         statusPhaseText = webSearchEnabled ? "Ищу в интернете…" : (AetherModelInfo.isImageGenerationModel(id: model) ? "Рисую изображение…" : "Думаю…")
         haptic(.light)
 
-        var wireMessages: [WireChatMessage] = conversations[convIdx].messages.dropLast().map { m in
+        let rawHistory = Array(conversations[convIdx].messages.dropLast())
+        let windowedHistory: [MobileChatMessage] = strictSaver ? Array(rawHistory.suffix(4)) : rawHistory
+        var wireMessages: [WireChatMessage] = windowedHistory.enumerated().map { idx, m in
+            let isLatest = (idx == windowedHistory.count - 1)
             var imgs: [WireImageInput]? = nil
-            if let b64 = m.imageBase64, !b64.isEmpty {
-                imgs = [WireImageInput(base64: b64, mimeType: m.imageMimeType ?? "image/jpeg")]
+            // In strict token-saver mode, never re-send old images from earlier turns & downscale current photo!
+            if let b64 = m.imageBase64, !b64.isEmpty, (!strictSaver || isLatest) {
+                let finalB64 = strictSaver ? Self.downscaleImageBase64(b64, maxDimension: 768, quality: 0.58) : b64
+                imgs = [WireImageInput(base64: finalB64, mimeType: strictSaver ? "image/jpeg" : (m.imageMimeType ?? "image/jpeg"))]
             }
-            return WireChatMessage(role: m.role, content: m.content, images: imgs)
+            var content = m.content
+            if strictSaver && !isLatest && content.count > 550 {
+                content = String(content.prefix(550)) + "…"
+            }
+            return WireChatMessage(role: m.role, content: content, images: imgs)
         }
 
         // Extract attached image / PDF (via PDFKit!) / text / code file so EVERY AI model can read it
@@ -659,14 +711,21 @@ final class MobileChatStore: ObservableObject {
                     }
                 }
 
+                let effectiveEffort: String? = {
+                    if effort == "auto" { return nil }
+                    if strictSaver && (effort == "high" || effort == "xhigh") { return "low" }
+                    return effort
+                }()
+
                 _ = try await router.streamCompletion(
                     providerRaw: providerRaw,
                     model: model,
                     systemPrompt: systemPrompt,
                     messages: finalWire,
                     temperature: temp,
-                    reasoningEffort: effort == "auto" ? nil : effort,
-                    enableWebSearch: webSearchEnabled
+                    reasoningEffort: effectiveEffort,
+                    enableWebSearch: webSearchEnabled,
+                    maxTokens: strictSaver ? 1024 : nil
                 ) { event in
                     DispatchQueue.main.async {
                         guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
@@ -819,6 +878,22 @@ final class MobileChatStore: ObservableObject {
             imageMimeType: orig.imageMimeType,
             router: router
         )
+    }
+
+    private static func downscaleImageBase64(_ b64: String, maxDimension: CGFloat, quality: CGFloat) -> String {
+        guard let data = Data(base64Encoded: b64), let img = UIImage(data: data) else { return b64 }
+        let size = img.size
+        let maxSide = max(size.width, size.height)
+        if maxSide <= maxDimension {
+            return img.jpegData(compressionQuality: quality)?.base64EncodedString() ?? b64
+        }
+        let scale = maxDimension / maxSide
+        let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let resized = renderer.image { _ in
+            img.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+        return resized.jpegData(compressionQuality: quality)?.base64EncodedString() ?? b64
     }
 
     private static func extractPDFText(from data: Data) -> String? {

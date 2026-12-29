@@ -530,6 +530,7 @@ struct GeminiChatMainView: View {
             GeminiPlusSheet(
                 activePersonaId: conv?.personaId ?? "universal",
                 webSearchEnabled: webSearchEnabled,
+                strictTokenSaver: chatStore.preferences.strictTokenSaver,
                 selectedPhotoItem: $selectedPhotoItem,
                 onPickCamera: {
                     showPlusSheet = false
@@ -545,6 +546,11 @@ struct GeminiChatMainView: View {
                 },
                 onToggleWebSearch: {
                     webSearchEnabled.toggle()
+                    showPlusSheet = false
+                },
+                onToggleTokenSaver: {
+                    chatStore.preferences.strictTokenSaver.toggle()
+                    chatStore.savePreferences()
                     showPlusSheet = false
                 },
                 onPickImageGenMode: {
@@ -992,10 +998,34 @@ struct GeminiChatMainView: View {
                 dismissibleBanner(text: fileErr) { fileImportError = nil }
             }
 
-            // Active mode chips + web search + photo/file previews above the capsule
-            if activePersona.id != "universal" || webSearchEnabled || pendingImageData != nil || pendingDocument != nil {
+            // Active mode chips + token saver + web search + photo/file previews above the capsule
+            if activePersona.id != "universal" || webSearchEnabled || chatStore.preferences.strictTokenSaver || pendingImageData != nil || pendingDocument != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        if chatStore.preferences.strictTokenSaver {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.caption2)
+                                    .foregroundColor(.yellow)
+                                Text("Эконом токенов")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                Button {
+                                    chatStore.preferences.strictTokenSaver = false
+                                    chatStore.savePreferences()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(theme.muted)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.yellow.opacity(0.14))
+                            .overlay(Capsule().stroke(Color.yellow.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+
                         if webSearchEnabled {
                             HStack(spacing: 6) {
                                 Image(systemName: "globe")
@@ -1286,10 +1316,12 @@ struct GeminiChatMainView: View {
 private struct GeminiPlusSheet: View {
     let activePersonaId: String
     let webSearchEnabled: Bool
+    let strictTokenSaver: Bool
     @Binding var selectedPhotoItem: PhotosPickerItem?
     let onPickCamera: () -> Void
     let onPickDocument: () -> Void
     let onToggleWebSearch: () -> Void
+    let onToggleTokenSaver: () -> Void
     let onPickImageGenMode: () -> Void
     let onSelectPersona: (String) -> Void
     let onOpenKeys: () -> Void
@@ -1333,6 +1365,17 @@ private struct GeminiPlusSheet: View {
                                 subtitle: "Актуальные факты и ссылки для любой модели",
                                 badge: webSearchEnabled ? "Вкл" : nil,
                                 accent: webSearchEnabled
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onToggleTokenSaver) {
+                            sheetListRow(
+                                icon: "bolt.fill",
+                                title: "Жёсткая экономия токенов",
+                                subtitle: "4 последних сообщения, сжатые фото, краткий ответ",
+                                badge: strictTokenSaver ? "Вкл" : nil,
+                                accent: strictTokenSaver
                             )
                         }
                         .buttonStyle(.plain)
@@ -2143,6 +2186,8 @@ struct MobileModelPickerSheet: View {
     @State private var quickFilter: MobileModelQuickFilter = .all
     @State private var expandedBrands: Set<String> = []
     @State private var expandedSeries: Set<String> = []
+    @State private var showUnavailableSection = false
+    @State private var pingingModelKey: String? = nil
     @State private var customProvider: AetherProvider = .cloudcompute
     @State private var customModelId = ""
 
@@ -2175,7 +2220,14 @@ struct MobileModelPickerSheet: View {
             || chatStore.isFavorite(provider: card.provider.rawValue, model: card.defaultModel.id)
     }
 
-    private func buildBrandGroups(ready: [AetherProvider], query: String) -> [SmartBrandGroup] {
+    private func isCardUnavailable(_ card: SmartModelCard) -> Bool {
+        if card.isVariantMerged {
+            return card.variants.allSatisfy { netHealth.isMarkedUnavailable(provider: card.provider, modelId: $0.model.id) }
+        }
+        return netHealth.isMarkedUnavailable(provider: card.provider, modelId: card.defaultModel.id)
+    }
+
+    private func buildBrandGroups(ready: [AetherProvider], query: String) -> (available: [SmartBrandGroup], unavailable: [SmartModelCard]) {
         let visibleAPIs: [AetherProvider] = {
             switch selectedSource {
             case .all, .favorites: return ready
@@ -2184,7 +2236,8 @@ struct MobileModelPickerSheet: View {
         }()
 
         let smartOn = chatStore.preferences.smartModelGrouping
-        var allCards: [SmartModelCard] = []
+        var availableCards: [SmartModelCard] = []
+        var unavailableCards: [SmartModelCard] = []
 
         for provider in visibleAPIs {
             let rawModels = chatStore.models(for: provider, router: gateway.router)
@@ -2211,14 +2264,19 @@ struct MobileModelPickerSheet: View {
                     let hay = "\(card.displayName) \(card.series) \(card.brand) \(card.provider.displayName) \(card.defaultModel.id) \(variantIds)".lowercased()
                     if !hay.contains(query) { continue }
                 }
-                allCards.append(card)
+
+                if isCardUnavailable(card) {
+                    unavailableCards.append(card)
+                } else {
+                    availableCards.append(card)
+                }
             }
         }
 
-        let byBrand = Dictionary(grouping: allCards, by: \.brand)
+        let byBrand = Dictionary(grouping: availableCards, by: \.brand)
         let orderIndex = Dictionary(uniqueKeysWithValues: AetherModelInfo.brandOrder.enumerated().map { ($0.element, $0.offset) })
 
-        return byBrand.map { brand, brandCards in
+        let groups: [SmartBrandGroup] = byBrand.map { brand, brandCards in
             let bySeries = Dictionary(grouping: brandCards, by: \.series)
             let seriesGroups: [SmartSeriesGroup] = bySeries.map { series, cards in
                 let sortedCards: [SmartModelCard]
@@ -2245,7 +2303,6 @@ struct MobileModelPickerSheet: View {
                 return SmartSeriesGroup(brand: brand, series: series, cards: sortedCards)
             }
             .sorted { lhs, rhs in
-                // Newer series first (e.g. Gemini 4 > Gemini 3 > Gemini 2.5 > Gemini)
                 lhs.series.localizedStandardCompare(rhs.series) == .orderedDescending
             }
 
@@ -2261,6 +2318,8 @@ struct MobileModelPickerSheet: View {
             if lIdx != rIdx { return lIdx < rIdx }
             return lhs.brand < rhs.brand
         }
+
+        return (groups, unavailableCards.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending })
     }
 
     var body: some View {
@@ -2269,7 +2328,9 @@ struct MobileModelPickerSheet: View {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let rubRate = chatStore.preferences.rubPerUsd > 0 ? chatStore.preferences.rubPerUsd : 92.0
         let smartOn = chatStore.preferences.smartModelGrouping
-        let brandGroups = buildBrandGroups(ready: ready, query: q)
+        let catalog = buildBrandGroups(ready: ready, query: q)
+        let brandGroups = catalog.available
+        let unavailableCards = catalog.unavailable
         let totalVisibleCount = brandGroups.reduce(0) { $0 + $1.totalCards }
         let autoExpandAll = !q.isEmpty || selectedSource == .favorites || quickFilter != .all || brandGroups.count <= 2
 
@@ -2369,6 +2430,57 @@ struct MobileModelPickerSheet: View {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                            }
+
+                            // Micro-Ping batch check button (~1 token per text model, 0 RUB for image models)
+                            if netHealth.isProbingModels {
+                                Button {
+                                    netHealth.cancelModelProbing()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        ProgressView().scaleEffect(0.6)
+                                        Text("Стоп \(netHealth.probeProgressText)")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.red.opacity(0.35))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Menu {
+                                    ForEach(ready, id: \.rawValue) { p in
+                                        let list = chatStore.models(for: p, router: gateway.router)
+                                        Button {
+                                            netHealth.probeProviderModels(provider: p, models: list, router: gateway.router)
+                                        } label: {
+                                            Label("Проверить \(p.displayName) (\(list.count))", systemImage: "waveform.path.ecg")
+                                        }
+                                    }
+                                    if !netHealth.modelProbes.isEmpty {
+                                        Divider()
+                                        Button(role: .destructive) {
+                                            netHealth.clearModelProbes()
+                                        } label: {
+                                            Label("Сбросить результаты проверок", systemImage: "arrow.counterclockwise")
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "waveform.path.ecg")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("Пинг (~1 ток.)")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundColor(.green)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.green.opacity(0.16))
+                                    .overlay(Capsule().stroke(Color.green.opacity(0.4), lineWidth: 1))
+                                    .clipShape(Capsule())
+                                }
                             }
                         }
                         .padding(.horizontal, 14)
@@ -2527,6 +2639,57 @@ struct MobileModelPickerSheet: View {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !unavailableCards.isEmpty {
+                            Section {
+                                Button {
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                        showUnavailableSection.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.red.opacity(0.85))
+                                        Text("Недоступные")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundColor(.white.opacity(0.85))
+                                        Text("\(unavailableCards.count)")
+                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                                            .foregroundColor(.red)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.red.opacity(0.16))
+                                            .clipShape(Capsule())
+                                        Spacer()
+                                        Image(systemName: showUnavailableSection ? "chevron.down" : "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if showUnavailableSection {
+                                    ForEach(unavailableCards) { card in
+                                        smartModelRow(
+                                            card: card,
+                                            conv: conv,
+                                            rubRate: rubRate,
+                                            showProviderTag: true,
+                                            indented: false
+                                        )
+                                        .opacity(0.75)
+                                    }
+                                    Button(role: .destructive) {
+                                        netHealth.clearModelProbes()
+                                    } label: {
+                                        Label("Сбросить список недоступных", systemImage: "arrow.counterclockwise")
+                                            .font(.caption)
                                     }
                                 }
                             }
@@ -2722,12 +2885,48 @@ struct MobileModelPickerSheet: View {
                             }
                         }
                         Spacer(minLength: 4)
+                        let probe = netHealth.probeResult(provider: card.provider, modelId: targetModel.id)
+                        if let pr = probe {
+                            Text(pr.shortBadge)
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(pr.ok ? .green : (pr.isUnavailable ? .red : .orange))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((pr.ok ? Color.green : (pr.isUnavailable ? Color.red : Color.orange)).opacity(0.16))
+                                .clipShape(Capsule())
+                        }
                         if isSel {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundColor(Color(red: 0.35, green: 0.60, blue: 1.0))
                         }
                     }
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // Single-model micro-ping button (~1 token, 0 RUB for image models)
+                let singleProbeKey = netHealth.probeKey(provider: card.provider, modelId: targetModel.id)
+                Button {
+                    pingingModelKey = singleProbeKey
+                    Task {
+                        let res = await gateway.router.probeModelMicroPing(provider: card.provider, model: targetModel.id)
+                        DispatchQueue.main.async {
+                            netHealth.recordModelProbe(res)
+                            if pingingModelKey == singleProbeKey { pingingModelKey = nil }
+                        }
+                    }
+                } label: {
+                    if pingingModelKey == singleProbeKey {
+                        ProgressView().scaleEffect(0.6)
+                            .frame(width: 22, height: 22)
+                    } else {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Color.white.opacity(0.06))
+                            .clipShape(Circle())
+                    }
                 }
                 .buttonStyle(.plain)
             }
@@ -2952,6 +3151,7 @@ struct MobileSettingsAndGatewaySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var copied: String?
+    @State private var newMemoryFact = ""
 
     private func pingColor(_ res: ProviderPingResult) -> Color {
         guard res.ok, let ms = res.latencyMs else { return .red }
@@ -3075,10 +3275,61 @@ struct MobileSettingsAndGatewaySheet: View {
                         chatStore.savePreferences()
                     }
 
+                    Toggle("Жёсткая экономия токенов (до −80%)", isOn: $chatStore.preferences.strictTokenSaver)
+                        .onChange(of: chatStore.preferences.strictTokenSaver) { _ in
+                            chatStore.savePreferences()
+                        }
+
                     Button(role: .destructive) {
                         chatStore.resetSpendStats()
                     } label: {
                         Label("Сбросить счётчик расходов", systemImage: "arrow.counterclockwise")
+                    }
+                }
+
+                Section(
+                    header: Text("Память пользователя (Memory)"),
+                    footer: Text("Факты из памяти автоматически учитываются во всех чатах (например: стиль ответов, класс/профессия, стек).")
+                ) {
+                    Toggle("Использовать память между чатами", isOn: $chatStore.preferences.memoryEnabled)
+                        .onChange(of: chatStore.preferences.memoryEnabled) { _ in
+                            chatStore.savePreferences()
+                        }
+
+                    ForEach(Array(chatStore.preferences.userMemoryFacts.enumerated()), id: \.offset) { idx, fact in
+                        HStack(spacing: 8) {
+                            Text(fact)
+                                .font(.caption)
+                                .foregroundColor(.white)
+                            Spacer()
+                            Button(role: .destructive) {
+                                chatStore.removeMemoryFact(at: idx)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+
+                    HStack {
+                        TextField("Добавить факт (напр. Отвечай кратко)", text: $newMemoryFact)
+                            .font(.caption)
+                        Button("Добавить") {
+                            chatStore.addMemoryFact(newMemoryFact)
+                            newMemoryFact = ""
+                        }
+                        .font(.caption.weight(.semibold))
+                        .disabled(newMemoryFact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if !chatStore.preferences.userMemoryFacts.isEmpty {
+                        Button(role: .destructive) {
+                            chatStore.clearAllMemory()
+                        } label: {
+                            Label("Очистить всю память", systemImage: "trash")
+                                .font(.caption)
+                        }
                     }
                 }
 

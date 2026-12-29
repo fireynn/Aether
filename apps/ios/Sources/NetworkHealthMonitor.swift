@@ -31,7 +31,12 @@ final class NetworkHealthMonitor: ObservableObject {
     @Published var isCheckingInternet: Bool = false
     @Published var isPingingAPIs: Bool = false
     @Published var providerPings: [AetherProvider: ProviderPingResult] = [:]
+    @Published var modelProbes: [String: ModelProbeResult] = [:]
+    @Published var isProbingModels: Bool = false
+    @Published var probeProgressText: String = ""
 
+    private let probesDefaultsKey = "aether_model_probes_v1"
+    private var probeTask: Task<Void, Never>?
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.local.aether.nethealth", qos: .utility)
 
@@ -44,6 +49,10 @@ final class NetworkHealthMonitor: ObservableObject {
     }()
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: probesDefaultsKey),
+           let decoded = try? JSONDecoder().decode([String: ModelProbeResult].self, from: data) {
+            self.modelProbes = decoded
+        }
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self = self else { return }
             let satisfied = (path.status == .satisfied)
@@ -231,6 +240,117 @@ final class NetworkHealthMonitor: ObservableObject {
             return ProviderPingResult(provider: provider, ok: false, latencyMs: nil, httpStatus: nil, detail: msg, checkedAt: Date())
         } catch {
             return ProviderPingResult(provider: provider, ok: false, latencyMs: nil, httpStatus: nil, detail: "Ошибка", checkedAt: Date())
+        }
+    }
+
+    func probeKey(provider: AetherProvider, modelId: String) -> String {
+        "\(provider.rawValue)::\(modelId)"
+    }
+
+    func probeResult(provider: AetherProvider, modelId: String) -> ModelProbeResult? {
+        modelProbes[probeKey(provider: provider, modelId: modelId)]
+    }
+
+    func isMarkedUnavailable(provider: AetherProvider, modelId: String) -> Bool {
+        probeResult(provider: provider, modelId: modelId)?.isUnavailable == true
+    }
+
+    func recordModelProbe(_ res: ModelProbeResult) {
+        modelProbes[res.id] = res
+        saveModelProbes()
+    }
+
+    func probeSingleModel(provider: AetherProvider, modelId: String, router: ProviderRouter) {
+        Task { [weak self] in
+            guard let self = self else { return }
+            let res = await router.probeModelMicroPing(provider: provider, model: modelId)
+            DispatchQueue.main.async {
+                self.modelProbes[res.id] = res
+                self.saveModelProbes()
+            }
+        }
+    }
+
+    func probeProviderModels(provider: AetherProvider, models: [AetherModelInfo], router: ProviderRouter) {
+        probeTask?.cancel()
+        let uniqueIds = Array(NSOrderedSet(array: models.map(\.id))) as? [String] ?? models.map(\.id)
+        guard !uniqueIds.isEmpty else { return }
+        DispatchQueue.main.async {
+            self.isProbingModels = true
+            self.probeProgressText = "0 / \(uniqueIds.count)"
+        }
+        probeTask = Task { [weak self] in
+            guard let self = self else { return }
+            let total = uniqueIds.count
+            var done = 0
+            var consecutive429 = 0
+
+            // Run in small chunks of 3 to stay fast while respecting rate limits
+            var idx = 0
+            while idx < total && !Task.isCancelled {
+                let end = min(idx + 3, total)
+                let slice = Array(uniqueIds[idx..<end])
+                var chunkResults: [ModelProbeResult] = []
+
+                await withTaskGroup(of: ModelProbeResult.self) { group in
+                    for mId in slice {
+                        group.addTask {
+                            await router.probeModelMicroPing(provider: provider, model: mId)
+                        }
+                    }
+                    for await r in group {
+                        chunkResults.append(r)
+                    }
+                }
+
+                done += chunkResults.count
+                for r in chunkResults {
+                    if r.httpStatus == 429 { consecutive429 += 1 } else { consecutive429 = 0 }
+                }
+
+                DispatchQueue.main.async {
+                    for r in chunkResults {
+                        self.modelProbes[r.id] = r
+                    }
+                    self.probeProgressText = "\(done) / \(total)"
+                    self.saveModelProbes()
+                }
+
+                // Stop batch early if provider starts rate-limiting heavily
+                if consecutive429 >= 3 { break }
+                idx = end
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+
+            DispatchQueue.main.async {
+                self.isProbingModels = false
+                self.probeProgressText = ""
+            }
+        }
+    }
+
+    func cancelModelProbing() {
+        probeTask?.cancel()
+        probeTask = nil
+        DispatchQueue.main.async {
+            self.isProbingModels = false
+            self.probeProgressText = ""
+        }
+    }
+
+    func clearModelProbes(for provider: AetherProvider? = nil) {
+        if let p = provider {
+            let prefix = "\(p.rawValue)::"
+            modelProbes = modelProbes.filter { !$0.key.hasPrefix(prefix) }
+        } else {
+            modelProbes.removeAll()
+        }
+        saveModelProbes()
+    }
+
+    private func saveModelProbes() {
+        if let data = try? JSONEncoder().encode(modelProbes) {
+            UserDefaults.standard.set(data, forKey: probesDefaultsKey)
         }
     }
 

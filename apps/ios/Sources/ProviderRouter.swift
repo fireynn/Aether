@@ -295,8 +295,33 @@ enum RouterError: LocalizedError {
     }
 }
 
+struct ModelProbeResult: Codable, Identifiable {
+    let provider: String
+    let modelId: String
+    let ok: Bool
+    let isUnavailable: Bool
+    let latencyMs: Int?
+    let httpStatus: Int?
+    let workingProtocol: String?
+    let detail: String
+    let checkedAt: Date
+
+    var id: String { "\(provider)::\(modelId)" }
+
+    var shortBadge: String {
+        if ok {
+            if let ms = latencyMs { return "\(ms) мс" }
+            return detail
+        }
+        return detail
+    }
+}
+
 final class ProviderRouter {
     let keyStore: KeychainStore
+    private let protocolCacheLock = NSLock()
+    private let protocolCacheDefaultsKey = "aether_working_protocols_v1"
+    private var protocolCache: [String: String] = [:]
 
     private let streamSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -323,6 +348,27 @@ final class ProviderRouter {
 
     init(keyStore: KeychainStore) {
         self.keyStore = keyStore
+        if let saved = UserDefaults.standard.dictionary(forKey: protocolCacheDefaultsKey) as? [String: String] {
+            self.protocolCache = saved
+        }
+    }
+
+    func cachedProtocol(provider: AetherProvider, model: String) -> String? {
+        protocolCacheLock.lock()
+        defer { protocolCacheLock.unlock() }
+        return protocolCache["\(provider.rawValue)::\(model)"]
+    }
+
+    func rememberProtocol(_ proto: String, provider: AetherProvider, model: String) {
+        protocolCacheLock.lock()
+        let key = "\(provider.rawValue)::\(model)"
+        let changed = protocolCache[key] != proto
+        protocolCache[key] = proto
+        let snapshot = protocolCache
+        protocolCacheLock.unlock()
+        if changed {
+            UserDefaults.standard.set(snapshot, forKey: protocolCacheDefaultsKey)
+        }
     }
 
     func isReady(_ provider: AetherProvider) -> Bool {
@@ -548,6 +594,7 @@ final class ProviderRouter {
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
         enableWebSearch: Bool = false,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let hasImages = messages.contains { !($0.images ?? []).isEmpty }
@@ -577,6 +624,7 @@ final class ProviderRouter {
                         temperature: temperature,
                         reasoningEffort: reasoningEffort,
                         enableWebSearch: enableWebSearch,
+                        maxTokens: maxTokens,
                         onEvent: onEvent
                     )
                 } catch {
@@ -597,12 +645,13 @@ final class ProviderRouter {
             temperature: temperature,
             reasoningEffort: reasoningEffort,
             enableWebSearch: enableWebSearch,
+            maxTokens: maxTokens,
             onEvent: onEvent
         )
     }
 
     /// Routes to the best protocol for `sub2api`, `CloudCompute`, `Custom`, and standard providers,
-    /// with automatic 404 recovery across Chat Completions / Responses / Anthropic Messages / Gemini Native.
+    /// using cached working protocols first and falling back automatically on 404 without changing models.
     private func dispatchProvider(
         provider: AetherProvider,
         model: String,
@@ -611,35 +660,76 @@ final class ProviderRouter {
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
         enableWebSearch: Bool = false,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let effectiveSearch = enableWebSearch || (provider == .sub2api && keyStore.sub2apiNativeSearch)
 
-        // Respect explicit sub2api protocol selection if set
+        // 0. Check cached winning protocol for this exact (provider, model) first (0ms overhead!)
+        if let cached = cachedProtocol(provider: provider, model: model) {
+            switch cached {
+            case "responses":
+                if let res = try? await streamOpenAIResponses(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, reasoningEffort: reasoningEffort,
+                    enableWebSearch: effectiveSearch, maxTokens: maxTokens, onEvent: onEvent
+                ) { return res }
+            case "anthropic":
+                if let res = try? await streamAnthropicMessages(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, maxTokens: maxTokens, onEvent: onEvent
+                ) { return res }
+            case "gemini":
+                if let res = try? await streamGeminiNative(
+                    provider: provider, model: model, systemPrompt: systemPrompt,
+                    messages: messages, temperature: temperature,
+                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, maxTokens: maxTokens, onEvent: onEvent
+                ) { return res }
+            case "stripped":
+                if let slashIdx = model.firstIndex(of: "/") {
+                    let stripped = String(model[model.index(after: slashIdx)...])
+                    if !stripped.isEmpty, let res = try? await streamSingleProvider(
+                        provider: provider, model: stripped, systemPrompt: systemPrompt,
+                        messages: messages, temperature: temperature,
+                        reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch,
+                        maxTokens: maxTokens, onEvent: onEvent
+                    ) { return res }
+                }
+            default:
+                break
+            }
+        }
+
+        // 1. Respect explicit sub2api protocol selection if set
         if provider == .sub2api {
             switch keyStore.sub2apiProtocolMode {
             case .responses:
                 if let res = try? await streamOpenAIResponses(
                     provider: provider, model: model, systemPrompt: systemPrompt,
                     messages: messages, reasoningEffort: reasoningEffort,
-                    enableWebSearch: effectiveSearch, onEvent: onEvent
+                    enableWebSearch: effectiveSearch, maxTokens: maxTokens, onEvent: onEvent
                 ) {
+                    rememberProtocol("responses", provider: provider, model: model)
                     return res
                 }
             case .anthropic:
                 if let res = try? await streamAnthropicMessages(
                     provider: provider, model: model, systemPrompt: systemPrompt,
                     messages: messages, temperature: temperature,
-                    reasoningEffort: reasoningEffort, onEvent: onEvent
+                    reasoningEffort: reasoningEffort, maxTokens: maxTokens, onEvent: onEvent
                 ) {
+                    rememberProtocol("anthropic", provider: provider, model: model)
                     return res
                 }
             case .gemini:
                 if let res = try? await streamGeminiNative(
                     provider: provider, model: model, systemPrompt: systemPrompt,
                     messages: messages, temperature: temperature,
-                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch,
+                    maxTokens: maxTokens, onEvent: onEvent
                 ) {
+                    rememberProtocol("gemini", provider: provider, model: model)
                     return res
                 }
             case .auto, .chat:
@@ -647,9 +737,9 @@ final class ProviderRouter {
             }
         }
 
-        // Default primary path: OpenAI Chat Completions (handles 95% of models + vision + streaming)
+        // 2. Default primary path: OpenAI Chat Completions (handles 95% of models + vision + streaming)
         do {
-            return try await streamSingleProvider(
+            let res = try await streamSingleProvider(
                 provider: provider,
                 model: model,
                 systemPrompt: systemPrompt,
@@ -657,8 +747,11 @@ final class ProviderRouter {
                 temperature: temperature,
                 reasoningEffort: reasoningEffort,
                 enableWebSearch: effectiveSearch,
+                maxTokens: maxTokens,
                 onEvent: onEvent
             )
+            rememberProtocol("chat", provider: provider, model: model)
+            return res
         } catch let err as RouterError {
             // Smart 404 / endpoint-mismatch recovery for the EXACT selected model (never switches models!)
             guard case .httpStatus(let code, let detail) = err,
@@ -684,8 +777,10 @@ final class ProviderRouter {
                     if let res = try? await streamSingleProvider(
                         provider: provider, model: stripped, systemPrompt: systemPrompt,
                         messages: messages, temperature: temperature,
-                        reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                        reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch,
+                        maxTokens: maxTokens, onEvent: onEvent
                     ) {
+                        rememberProtocol("stripped", provider: provider, model: model)
                         return res
                     }
                 }
@@ -697,8 +792,9 @@ final class ProviderRouter {
             if let res = try? await streamOpenAIResponses(
                 provider: provider, model: model, systemPrompt: systemPrompt,
                 messages: messages, reasoningEffort: reasoningEffort,
-                enableWebSearch: effectiveSearch, onEvent: onEvent
+                enableWebSearch: effectiveSearch, maxTokens: maxTokens, onEvent: onEvent
             ) {
+                rememberProtocol("responses", provider: provider, model: model)
                 return res
             }
 
@@ -707,26 +803,161 @@ final class ProviderRouter {
                 if let res = try? await streamAnthropicMessages(
                     provider: provider, model: model, systemPrompt: systemPrompt,
                     messages: messages, temperature: temperature,
-                    reasoningEffort: reasoningEffort, onEvent: onEvent
+                    reasoningEffort: reasoningEffort, maxTokens: maxTokens, onEvent: onEvent
                 ) {
+                    rememberProtocol("anthropic", provider: provider, model: model)
                     return res
                 }
             }
 
-            // 4. If Google/Gemini/Argon/Neon/Nano Banana -> try Gemini Native API (/v1beta/models/{model}:generateContent)
+            // 4. If Google/Gemini/Argon/Neon/Nano Banana -> try Gemini Native API (/v1beta & /api/v1beta)
             if lowModel.contains("gemini") || lowModel.contains("argon") || lowModel.contains("neon") ||
                 lowModel.contains("carbon") || lowModel.contains("helium") || lowModel.contains("nano-banana") ||
                 lowModel.contains("nanobanana") || lowModel.contains("google/") || provider == .gemini {
                 if let res = try? await streamGeminiNative(
                     provider: provider, model: model, systemPrompt: systemPrompt,
                     messages: messages, temperature: temperature,
-                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch, onEvent: onEvent
+                    reasoningEffort: reasoningEffort, enableWebSearch: effectiveSearch,
+                    maxTokens: maxTokens, onEvent: onEvent
                 ) {
+                    rememberProtocol("gemini", provider: provider, model: model)
                     return res
                 }
             }
 
             throw err
+        }
+    }
+
+    // MARK: - Ultra-Cheap Model Health Micro-Ping (~1-3 tokens, 0 RUB for image models)
+
+    func probeModelMicroPing(provider: AetherProvider, model: String) async -> ModelProbeResult {
+        // Never spend money generating an image during a health check — verify via catalog (0 RUB)!
+        if AetherModelInfo.isImageGenerationModel(id: model) {
+            return ModelProbeResult(
+                provider: provider.rawValue,
+                modelId: model,
+                ok: true,
+                isUnavailable: false,
+                latencyMs: nil,
+                httpStatus: 200,
+                workingProtocol: "catalog",
+                detail: "🎨 Каталог (0 ₽)",
+                checkedAt: Date()
+            )
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let probeMsgs = [WireChatMessage(role: "user", content: "1", images: nil)]
+
+        do {
+            _ = try await dispatchProvider(
+                provider: provider,
+                model: model,
+                systemPrompt: nil,
+                messages: probeMsgs,
+                temperature: nil,
+                reasoningEffort: nil,
+                enableWebSearch: false,
+                maxTokens: 1
+            ) { _ in }
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            let proto = cachedProtocol(provider: provider, model: model) ?? "chat"
+            return ModelProbeResult(
+                provider: provider.rawValue,
+                modelId: model,
+                ok: true,
+                isUnavailable: false,
+                latencyMs: ms,
+                httpStatus: 200,
+                workingProtocol: proto,
+                detail: "OK",
+                checkedAt: Date()
+            )
+        } catch let err as RouterError {
+            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            if case .httpStatus(let code, let detail) = err {
+                let low = detail.lowercased()
+                // If provider specifically complains max_tokens=1 is too small, the model IS alive!
+                if code == 400 && (low.contains("max_tokens") || low.contains("max_completion_tokens") || low.contains("min") || low.contains("greater than")) {
+                    return ModelProbeResult(
+                        provider: provider.rawValue,
+                        modelId: model,
+                        ok: true,
+                        isUnavailable: false,
+                        latencyMs: ms,
+                        httpStatus: 200,
+                        workingProtocol: cachedProtocol(provider: provider, model: model) ?? "chat",
+                        detail: "OK",
+                        checkedAt: Date()
+                    )
+                }
+                if code == 429 {
+                    return ModelProbeResult(
+                        provider: provider.rawValue,
+                        modelId: model,
+                        ok: false,
+                        isUnavailable: false,
+                        latencyMs: ms,
+                        httpStatus: 429,
+                        workingProtocol: nil,
+                        detail: "429 Лимит",
+                        checkedAt: Date()
+                    )
+                }
+                if code == 402 {
+                    return ModelProbeResult(
+                        provider: provider.rawValue,
+                        modelId: model,
+                        ok: false,
+                        isUnavailable: false,
+                        latencyMs: ms,
+                        httpStatus: 402,
+                        workingProtocol: nil,
+                        detail: "402 Баланс",
+                        checkedAt: Date()
+                    )
+                }
+                let dead = [403, 404, 405, 410, 501, 503].contains(code)
+                    || low.contains("not found")
+                    || low.contains("does not exist")
+                    || low.contains("unavailable")
+                    || low.contains("deprecated")
+                return ModelProbeResult(
+                    provider: provider.rawValue,
+                    modelId: model,
+                    ok: false,
+                    isUnavailable: dead,
+                    latencyMs: ms,
+                    httpStatus: code,
+                    workingProtocol: nil,
+                    detail: "HTTP \(code)",
+                    checkedAt: Date()
+                )
+            }
+            return ModelProbeResult(
+                provider: provider.rawValue,
+                modelId: model,
+                ok: false,
+                isUnavailable: false,
+                latencyMs: ms,
+                httpStatus: nil,
+                workingProtocol: nil,
+                detail: "Ошибка",
+                checkedAt: Date()
+            )
+        } catch {
+            return ModelProbeResult(
+                provider: provider.rawValue,
+                modelId: model,
+                ok: false,
+                isUnavailable: false,
+                latencyMs: nil,
+                httpStatus: nil,
+                workingProtocol: nil,
+                detail: "Нет связи",
+                checkedAt: Date()
+            )
         }
     }
 
@@ -761,6 +992,7 @@ final class ProviderRouter {
         includeUsage: Bool = true,
         includeModalities: Bool = true,
         enableWebSearch: Bool = false,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
@@ -775,7 +1007,8 @@ final class ProviderRouter {
         }
 
         let isImageGen = AetherModelInfo.isImageGenerationModel(id: model)
-        let shouldStream = !isImageGen
+        let isMicroProbe = (maxTokens == 1)
+        let shouldStream = !isImageGen && !isMicroProbe
 
         let payloadData = try buildChatBody(
             provider: provider,
@@ -783,10 +1016,11 @@ final class ProviderRouter {
             systemPrompt: systemPrompt,
             messages: messages,
             stream: shouldStream,
-            temperature: isImageGen ? nil : temperature,
-            reasoningEffort: isImageGen ? nil : reasoningEffort,
+            temperature: (isImageGen || isMicroProbe) ? nil : temperature,
+            reasoningEffort: (isImageGen || isMicroProbe) ? nil : reasoningEffort,
             includeUsage: includeUsage && shouldStream,
-            includeModalities: isImageGen && includeModalities
+            includeModalities: isImageGen && includeModalities,
+            maxTokens: maxTokens
         )
         let candidates: [String?] = keys.isEmpty ? [nil] : keys.map { Optional($0) }
         var lastError: Error = RouterError.emptyRequest
@@ -867,6 +1101,23 @@ final class ProviderRouter {
                     }
                 }
 
+                // Auto-fallback if provider rejects temperature (common on o1/o3/o4/gpt-5 models)
+                if http.statusCode == 400 && temperature != nil && lowErr.contains("temperature") {
+                    return try await streamSingleProvider(
+                        provider: provider,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: messages,
+                        temperature: nil,
+                        reasoningEffort: reasoningEffort,
+                        includeUsage: includeUsage,
+                        includeModalities: includeModalities,
+                        enableWebSearch: enableWebSearch,
+                        maxTokens: maxTokens,
+                        onEvent: onEvent
+                    )
+                }
+
                 // Auto-fallback if provider rejects reasoning_effort or stream_options on a model
                 if http.statusCode == 400 && (reasoningEffort != nil && reasoningEffort != "auto") &&
                     (lowErr.contains("reasoning") || lowErr.contains("effort") || lowErr.contains("unsupported") || lowErr.contains("unknown parameter")) {
@@ -879,6 +1130,8 @@ final class ProviderRouter {
                         reasoningEffort: nil,
                         includeUsage: includeUsage,
                         includeModalities: includeModalities,
+                        enableWebSearch: enableWebSearch,
+                        maxTokens: maxTokens,
                         onEvent: onEvent
                     )
                 }
@@ -892,6 +1145,8 @@ final class ProviderRouter {
                         reasoningEffort: reasoningEffort,
                         includeUsage: false,
                         includeModalities: includeModalities,
+                        enableWebSearch: enableWebSearch,
+                        maxTokens: maxTokens,
                         onEvent: onEvent
                     )
                 }
@@ -1067,6 +1322,7 @@ final class ProviderRouter {
         messages: [WireChatMessage],
         reasoningEffort: String?,
         enableWebSearch: Bool,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let base = normalizedBaseURL(for: provider)
@@ -1099,8 +1355,11 @@ final class ProviderRouter {
         var body: [String: Any] = [
             "model": model,
             "input": inputArr,
-            "stream": true
+            "stream": maxTokens != 1
         ]
+        if let maxTok = maxTokens, maxTok > 0 {
+            body["max_output_tokens"] = max(16, maxTok)
+        }
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
             body["instructions"] = sys
         }
@@ -1126,7 +1385,15 @@ final class ProviderRouter {
             if !(200...299).contains(http.statusCode) {
                 var errData = Data()
                 for try await b in bytes { errData.append(b); if errData.count >= 4096 { break } }
-                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: errData))
+                let errMsg = extractErrorMessage(from: errData)
+                if http.statusCode == 400 && reasoningEffort != nil && errMsg.lowercased().contains("thinking") {
+                    return try await streamAnthropicMessages(
+                        provider: provider, model: model, systemPrompt: systemPrompt,
+                        messages: messages, temperature: temperature, reasoningEffort: nil,
+                        maxTokens: maxTokens, onEvent: onEvent
+                    )
+                }
+                lastErr = RouterError.httpStatus(http.statusCode, errMsg)
                 if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
                 throw lastErr
             }
@@ -1220,6 +1487,7 @@ final class ProviderRouter {
         messages: [WireChatMessage],
         temperature: Double?,
         reasoningEffort: String?,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let origin = originURL(for: provider)
@@ -1257,9 +1525,9 @@ final class ProviderRouter {
 
         var body: [String: Any] = [
             "model": model,
-            "max_tokens": 8192,
+            "max_tokens": maxTokens ?? 8192,
             "messages": anthMsgs,
-            "stream": true
+            "stream": maxTokens != 1
         ]
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
             body["system"] = sys
@@ -1299,7 +1567,15 @@ final class ProviderRouter {
             if !(200...299).contains(http.statusCode) {
                 var errData = Data()
                 for try await b in bytes { errData.append(b); if errData.count >= 4096 { break } }
-                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: errData))
+                let errMsg = extractErrorMessage(from: errData)
+                if http.statusCode == 400 && reasoningEffort != nil && errMsg.lowercased().contains("thinking") {
+                    return try await streamAnthropicMessages(
+                        provider: provider, model: model, systemPrompt: systemPrompt,
+                        messages: messages, temperature: temperature, reasoningEffort: nil,
+                        maxTokens: maxTokens, onEvent: onEvent
+                    )
+                }
+                lastErr = RouterError.httpStatus(http.statusCode, errMsg)
                 if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
                 throw lastErr
             }
@@ -1359,6 +1635,7 @@ final class ProviderRouter {
         temperature: Double?,
         reasoningEffort: String?,
         enableWebSearch: Bool,
+        maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let origin = provider == .gemini ? "https://generativelanguage.googleapis.com" : originURL(for: provider)
@@ -1400,8 +1677,9 @@ final class ProviderRouter {
         var genCfg: [String: Any] = [:]
         if isImageGen {
             genCfg["responseModalities"] = ["TEXT", "IMAGE"]
-        } else if let temp = temperature {
-            genCfg["temperature"] = temp
+        } else {
+            if let temp = temperature { genCfg["temperature"] = temp }
+            if let maxTok = maxTokens, maxTok > 0 { genCfg["maxOutputTokens"] = maxTok }
         }
         if let eff = reasoningEffort?.lowercased(), eff != "auto", !eff.isEmpty, !isImageGen {
             let budget: Int
@@ -1424,28 +1702,41 @@ final class ProviderRouter {
 
         var lastErr: Error = RouterError.emptyRequest
         for (idx, key) in candidates.enumerated() {
-            var urlStr = "\(origin)/v1beta/models/\(encodedModel):generateContent"
-            if provider == .gemini, let k = key, !k.isEmpty {
-                let encK = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
-                urlStr += "?key=\(encK)"
-            }
-            guard let url = URL(string: urlStr) else { throw RouterError.invalidEndpoint(provider) }
+            let pathPrefixes = provider == .gemini ? ["/v1beta/models/"] : ["/v1beta/models/", "/api/v1beta/models/"]
+            var successData: Data? = nil
+            var lastStatus = 0
+            var lastDetail = ""
 
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            applyCommonHeaders(to: &req, provider: provider, key: key)
-            if let k = key, !k.isEmpty {
-                req.setValue(k, forHTTPHeaderField: "x-goog-api-key")
-            }
-            req.httpBody = payload
+            for prefix in pathPrefixes {
+                var urlStr = "\(origin)\(prefix)\(encodedModel):generateContent"
+                if provider == .gemini, let k = key, !k.isEmpty {
+                    let encK = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
+                    urlStr += "?key=\(encK)"
+                }
+                guard let url = URL(string: urlStr) else { continue }
 
-            let (data, resp) = try await streamSession.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
-                throw RouterError.httpStatus(0, "Некорректный HTTP-ответ (Gemini Native)")
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                applyCommonHeaders(to: &req, provider: provider, key: key)
+                if let k = key, !k.isEmpty {
+                    req.setValue(k, forHTTPHeaderField: "x-goog-api-key")
+                }
+                req.httpBody = payload
+
+                let (data, resp) = try await streamSession.data(for: req)
+                guard let http = resp as? HTTPURLResponse else { continue }
+                if (200...299).contains(http.statusCode) {
+                    successData = data
+                    break
+                }
+                lastStatus = http.statusCode
+                lastDetail = extractErrorMessage(from: data)
+                if http.statusCode != 404 { break }
             }
-            if !(200...299).contains(http.statusCode) {
-                lastErr = RouterError.httpStatus(http.statusCode, extractErrorMessage(from: data))
-                if [401, 402, 403, 429].contains(http.statusCode) && (idx + 1) < candidates.count { continue }
+
+            guard let data = successData else {
+                lastErr = RouterError.httpStatus(lastStatus, lastDetail.isEmpty ? "Gemini Native HTTP \(lastStatus)" : lastDetail)
+                if [401, 402, 403, 429].contains(lastStatus) && (idx + 1) < candidates.count { continue }
                 throw lastErr
             }
 
@@ -1655,7 +1946,8 @@ final class ProviderRouter {
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
         includeUsage: Bool = true,
-        includeModalities: Bool = false
+        includeModalities: Bool = false,
+        maxTokens: Int? = nil
     ) throws -> Data {
         var jsonMessages: [[String: Any]] = []
         if let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty {
@@ -1682,6 +1974,11 @@ final class ProviderRouter {
         }
 
         guard !jsonMessages.isEmpty else { throw RouterError.emptyRequest }
+        let lowModel = model.lowercased()
+        let isOpenAIReasoningNoTemp = lowModel.hasPrefix("o1") || lowModel.hasPrefix("o3") || lowModel.hasPrefix("o4")
+            || lowModel.contains("/o1") || lowModel.contains("/o3") || lowModel.contains("/o4")
+            || lowModel.contains("gpt-5")
+
         var body: [String: Any] = [
             "model": model,
             "messages": jsonMessages,
@@ -1690,8 +1987,15 @@ final class ProviderRouter {
         if includeModalities {
             body["modalities"] = ["image", "text"]
         }
-        if let temp = temperature {
+        if let temp = temperature, !isOpenAIReasoningNoTemp {
             body["temperature"] = temp
+        }
+        if let maxTok = maxTokens, maxTok > 0 {
+            if isOpenAIReasoningNoTemp {
+                body["max_completion_tokens"] = maxTok
+            } else {
+                body["max_tokens"] = maxTok
+            }
         }
         if stream && includeUsage && provider != .mistral && provider != .gemini {
             body["stream_options"] = ["include_usage": true]

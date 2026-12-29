@@ -10,7 +10,7 @@ enum MobileMathFormatter {
         // Strip outer math delimiters if present
         if s.hasPrefix("\\[") && s.hasSuffix("\\]") {
             s = String(s.dropFirst(2).dropLast(2))
-        } else if s.hasPrefix("$$") && s.hasSuffix("$$") {
+        } else if s.hasPrefix("$$") && s.hasSuffix("$$") && s.count >= 4 {
             s = String(s.dropFirst(2).dropLast(2))
         } else if s.hasPrefix("\\(") && s.hasSuffix("\\)") {
             s = String(s.dropFirst(2).dropLast(2))
@@ -18,8 +18,22 @@ enum MobileMathFormatter {
             s = String(s.dropFirst().dropLast())
         }
 
-        // Convert \frac{a}{b} and \dfrac{a}{b} and \tfrac{a}{b} (handles nested braces cleanly)
-        s = replaceTwoArgCommand(s, commands: ["\\dfrac", "\\tfrac", "\\frac"]) { num, den in
+        // Convert LaTeX environments: cases, aligned, align, gather, pmatrix, bmatrix, vmatrix
+        s = formatEnvironments(s)
+
+        // Convert \boxed{...} / \fbox{...} inside math into prominent framed notation
+        s = replaceOneArgCommand(s, commands: ["\\boxed", "\\fbox"]) { inner in
+            let clean = format(inner)
+            return "⟦ \(clean) ⟧"
+        }
+
+        // Convert \binom{n}{k} / \choose
+        s = replaceTwoArgCommand(s, commands: ["\\binom", "\\dbinom", "\\tbinom"]) { n, k in
+            "C(\(format(n)), \(format(k)))"
+        }
+
+        // Convert \frac{a}{b}, \dfrac{a}{b}, \tfrac{a}{b}, \cfrac{a}{b}
+        s = replaceTwoArgCommand(s, commands: ["\\dfrac", "\\tfrac", "\\cfrac", "\\frac"]) { num, den in
             let n = format(num)
             let d = format(den)
             let nWrap = needsParens(n) ? "(\(n))" : n
@@ -27,38 +41,82 @@ enum MobileMathFormatter {
             return "\(nWrap) / \(dWrap)"
         }
 
+        // Convert nth-root \sqrt[n]{x} before standard \sqrt{x}
+        s = replaceNthRoot(s)
+
         // Convert \sqrt{x}
         s = replaceOneArgCommand(s, commands: ["\\sqrt"]) { inner in
             let clean = format(inner)
             return clean.count <= 2 ? "√\(clean)" : "√(\(clean))"
         }
 
-        // Convert \text{...}, \mathrm{...}, \mathbf{...}, \operatorname{...}
-        s = replaceOneArgCommand(s, commands: ["\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\operatorname"]) { inner in
+        // Convert \mathbb{R}, \mathbb{N}, \mathbb{Z}, \mathbb{Q}, \mathbb{C}
+        s = replaceOneArgCommand(s, commands: ["\\mathbb"]) { inner in
+            switch inner.trimmingCharacters(in: .whitespaces) {
+            case "R": return "ℝ"
+            case "N": return "ℕ"
+            case "Z": return "ℤ"
+            case "Q": return "ℚ"
+            case "C": return "ℂ"
+            default: return inner
+            }
+        }
+
+        // Convert \text{...}, \mathrm{...}, \mathbf{...}, \mathit{...}, \mathcal{...}, \operatorname{...}, \underline{...}
+        s = replaceOneArgCommand(s, commands: [
+            "\\textbf", "\\textit", "\\text", "\\mathrm", "\\mathbf", "\\mathit",
+            "\\mathcal", "\\mathsf", "\\mathtt", "\\operatorname", "\\underline", "\\cancel"
+        ]) { inner in
             inner
         }
 
-        // Convert \bar{x}, \overline{x}, \vec{x}, \hat{x}
+        // Convert \bar{x}, \overline{x}, \vec{x}, \hat{x}, \tilde{x}
         s = replaceOneArgCommand(s, commands: ["\\bar", "\\overline"]) { inner in
-            inner.count == 1 ? "\(inner)\u{0304}" : "mean(\(inner))"
+            inner.count == 1 ? "\(inner)\u{0304}" : "(\(format(inner)))̄"
         }
-        s = replaceOneArgCommand(s, commands: ["\\vec"]) { inner in
-            inner.count == 1 ? "\(inner)\u{20D7}" : "vec(\(inner))"
+        s = replaceOneArgCommand(s, commands: ["\\vec", "\\overrightarrow"]) { inner in
+            inner.count == 1 ? "\(inner)\u{20D7}" : "vec(\(format(inner)))"
         }
-        s = replaceOneArgCommand(s, commands: ["\\hat"]) { inner in
-            inner.count == 1 ? "\(inner)\u{0302}" : "\(inner)^"
+        s = replaceOneArgCommand(s, commands: ["\\hat", "\\widehat"]) { inner in
+            inner.count == 1 ? "\(inner)\u{0302}" : "\(format(inner))^"
+        }
+        s = replaceOneArgCommand(s, commands: ["\\tilde", "\\widetilde"]) { inner in
+            inner.count == 1 ? "\(inner)\u{0303}" : "~\(format(inner))"
         }
 
-        // Strip sizing directives
-        let stripTokens = ["\\bigl", "\\bigr", "\\Bigl", "\\Bigr", "\\biggl", "\\biggr", "\\left", "\\right", "\\displaystyle", "\\limits"]
+        // Strip sizing / formatting directives
+        let stripTokens = [
+            "\\bigl", "\\bigr", "\\Bigl", "\\Bigr", "\\biggl", "\\biggr", "\\Biggl", "\\Biggr",
+            "\\left", "\\right", "\\displaystyle", "\\textstyle", "\\limits", "\\nolimits",
+            "\\phantom", "\\quad", "\\qquad"
+        ]
         for tok in stripTokens {
-            s = s.replacingOccurrences(of: tok, with: "")
+            if tok == "\\quad" || tok == "\\qquad" {
+                s = s.replacingOccurrences(of: tok, with: "  ")
+            } else {
+                s = s.replacingOccurrences(of: tok, with: "")
+            }
+        }
+
+        // Standard math functions (strip leading backslash)
+        let funcNames = [
+            "arcsin", "arccos", "arctan", "arccot", "sinh", "cosh", "tanh",
+            "sin", "cos", "tan", "cot", "sec", "csc", "tg", "ctg",
+            "log", "ln", "lg", "exp", "lim", "max", "min", "sup", "inf", "det", "gcd", "mod", "deg", "arg"
+        ]
+        for fn in funcNames {
+            s = s.replacingOccurrences(of: "\\\(fn)", with: fn)
         }
 
         // Symbol replacements (longer keys first to avoid partial matches)
         let symbols: [(String, String)] = [
+            ("\\Longleftrightarrow", "⇔"),
+            ("\\Longrightarrow", "⇒"),
+            ("\\Longleftarrow", "⇐"),
             ("\\leftrightarrow", "↔"),
             ("\\Leftrightarrow", "⇔"),
+            ("\\longrightarrow", "→"),
+            ("\\longleftarrow", "←"),
             ("\\rightarrow", "→"),
             ("\\Rightarrow", "⇒"),
             ("\\leftarrow", "←"),
@@ -67,6 +125,15 @@ enum MobileMathFormatter {
             ("\\vartheta", "θ"),
             ("\\varphi", "φ"),
             ("\\varrho", "ρ"),
+            ("\\therefore", "∴"),
+            ("\\because", "∵"),
+            ("\\subseteq", "⊆"),
+            ("\\supseteq", "⊇"),
+            ("\\emptyset", "∅"),
+            ("\\varnothing", "∅"),
+            ("\\parallel", "∥"),
+            ("\\triangle", "△"),
+            ("\\implies", "⇒"),
             ("\\partial", "∂"),
             ("\\approx", "≈"),
             ("\\propto", "∝"),
@@ -76,6 +143,7 @@ enum MobileMathFormatter {
             ("\\supset", "⊃"),
             ("\\lambda", "λ"),
             ("\\Lambda", "Λ"),
+            ("\\degree", "°"),
             ("\\infty", "∞"),
             ("\\nabla", "∇"),
             ("\\times", "×"),
@@ -94,8 +162,12 @@ enum MobileMathFormatter {
             ("\\omega", "ω"),
             ("\\Omega", "Ω"),
             ("\\upsilon", "υ"),
-            ("\\quad", "  "),
-            ("\\qquad", "    "),
+            ("\\ldots", "…"),
+            ("\\cdots", "⋯"),
+            ("\\vdots", "⋮"),
+            ("\\ddots", "⋱"),
+            ("\\angle", "∠"),
+            ("\\prime", "′"),
             ("\\cdot", "·"),
             ("\\beta", "β"),
             ("\\zeta", "ζ"),
@@ -104,8 +176,9 @@ enum MobileMathFormatter {
             ("\\oint", "∮"),
             ("\\sqrt", "√"),
             ("\\perp", "⊥"),
-            ("\\angle", "∠"),
             ("\\circ", "°"),
+            ("\\cong", "≅"),
+            ("\\dots", "…"),
             ("\\neq", "≠"),
             ("\\leq", "≤"),
             ("\\geq", "≥"),
@@ -122,6 +195,11 @@ enum MobileMathFormatter {
             ("\\cup", "∪"),
             ("\\cap", "∩"),
             ("\\div", "÷"),
+            ("\\sim", "~"),
+            ("\\iff", "⇔"),
+            ("\\neg", "¬"),
+            ("\\land", "∧"),
+            ("\\lor", "∨"),
             ("\\pm", "±"),
             ("\\mp", "∓"),
             ("\\le", "≤"),
@@ -140,6 +218,9 @@ enum MobileMathFormatter {
             ("\\:", " "),
             ("\\!", ""),
             ("\\ ", " "),
+            ("\\%", "%"),
+            ("\\&", "&"),
+            ("\\$", "$"),
             ("\\\\", "\n")
         ]
 
@@ -155,30 +236,137 @@ enum MobileMathFormatter {
         s = s.replacingOccurrences(of: "{", with: "")
             .replacingOccurrences(of: "}", with: "")
 
-        // Collapse excessive spaces
+        // Clean alignment tabs `&`
+        s = s.replacingOccurrences(of: " & ", with: " ")
+            .replacingOccurrences(of: "&", with: " ")
+
+        // Collapse excessive spaces (preserve newlines)
         while s.contains("   ") {
             s = s.replacingOccurrences(of: "   ", with: "  ")
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Detects if a whole block/line is a `\boxed{...}` final answer and extracts its formatted inner content.
+    static func extractStandaloneBoxed(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("\\[") && s.hasSuffix("\\]") {
+            s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if s.hasPrefix("$$") && s.hasSuffix("$$") && s.count >= 4 {
+            s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if s.hasPrefix("\\(") && s.hasSuffix("\\)") {
+            s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if s.hasPrefix("$") && s.hasSuffix("$") && s.count >= 2 {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        guard s.hasPrefix("\\boxed") || s.hasPrefix("\\fbox") else { return nil }
+        let prefixLen = s.hasPrefix("\\boxed") ? 6 : 5
+        var cursor = s.index(s.startIndex, offsetBy: prefixLen)
+        while cursor < s.endIndex && s[cursor] == " " {
+            cursor = s.index(after: cursor)
+        }
+        guard cursor < s.endIndex, s[cursor] == "{",
+              let close = findMatchingBrace(in: s, openBrace: cursor) else {
+            return nil
+        }
+        let trailing = String(s[s.index(after: close)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trailing.isEmpty || trailing == "." else { return nil }
+        let inner = String(s[s.index(after: cursor)..<close])
+        return format(inner)
+    }
+
     static func formatInlineMathInText(_ text: String) -> String {
         var result = text
 
-        // 1. Replace \( ... \)
+        // 0. Replace inline $$ ... $$ on a single line
+        result = replaceDelimited(result, open: "$$", close: "$$") { inner in
+            format(inner)
+        }
+
+        // 1. Replace \( ... \) and \[ ... \] inline
         result = replaceDelimited(result, open: "\\(", close: "\\)") { inner in
+            format(inner)
+        }
+        result = replaceDelimited(result, open: "\\[", close: "\\]") { inner in
             format(inner)
         }
 
         // 2. Replace $ ... $ (single-line inline math, avoiding currency like $10)
         result = replaceInlineDollars(result)
 
-        // 3. Replace parenthesized raw LaTeX like (m = \rho V) or (n_m = \dfrac{N_A}{M})
+        // 3. Replace raw \boxed{...} / \fbox{...} even when the model forgot $...$ delimiters!
+        if result.contains("\\boxed") || result.contains("\\fbox") {
+            result = replaceOneArgCommand(result, commands: ["\\boxed", "\\fbox"]) { inner in
+                "**⟦ \(format(inner)) ⟧**"
+            }
+        }
+
+        // 4. Replace parenthesized raw LaTeX like (m = \rho V) or (n_m = \dfrac{N_A}{M})
         if result.contains("\\") {
             result = replaceParenthesizedLatex(result)
         }
 
         return result
+    }
+
+    private static func formatEnvironments(_ input: String) -> String {
+        var s = input
+        let envs = ["cases", "aligned", "align*", "align", "gather*", "gather", "pmatrix", "bmatrix", "vmatrix", "matrix", "array"]
+        for env in envs {
+            let beginTag = "\\begin{\(env)}"
+            let endTag = "\\end{\(env)}"
+            var search = s.startIndex
+            while let bRange = s.range(of: beginTag, range: search..<s.endIndex),
+                  let eRange = s.range(of: endTag, range: bRange.upperBound..<s.endIndex) {
+                let inner = String(s[bRange.upperBound..<eRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rows = inner.components(separatedBy: "\\\\")
+                    .map { $0.replacingOccurrences(of: "&", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let rep: String
+                if env == "cases" {
+                    rep = rows.map { "⎧ \($0)" }.joined(separator: "\n")
+                } else if env == "pmatrix" {
+                    rep = "( " + rows.joined(separator: " ; ") + " )"
+                } else if env == "bmatrix" {
+                    rep = "[ " + rows.joined(separator: " ; ") + " ]"
+                } else if env == "vmatrix" {
+                    rep = "| " + rows.joined(separator: " ; ") + " |"
+                } else {
+                    rep = rows.joined(separator: "\n")
+                }
+                s.replaceSubrange(bRange.lowerBound..<eRange.upperBound, with: rep)
+                search = s.index(bRange.lowerBound, offsetBy: rep.count, limitedBy: s.endIndex) ?? s.endIndex
+            }
+        }
+        return s
+    }
+
+    private static func replaceNthRoot(_ input: String) -> String {
+        var out = input
+        var search = out.startIndex
+        while let range = out.range(of: "\\sqrt[", range: search..<out.endIndex) {
+            guard let closeBracket = out[range.upperBound...].firstIndex(of: "]") else {
+                search = range.upperBound
+                continue
+            }
+            let degree = String(out[range.upperBound..<closeBracket])
+            var cursor = out.index(after: closeBracket)
+            while cursor < out.endIndex && out[cursor] == " " {
+                cursor = out.index(after: cursor)
+            }
+            guard cursor < out.endIndex, out[cursor] == "{",
+                  let closeBrace = findMatchingBrace(in: out, openBrace: cursor) else {
+                search = range.upperBound
+                continue
+            }
+            let radicand = format(String(out[out.index(after: cursor)..<closeBrace]))
+            let supDeg = convertMapped(degree, map: superMap) ?? degree
+            let rep = "\(supDeg)√(\(radicand))"
+            out.replaceSubrange(range.lowerBound..<out.index(after: closeBrace), with: rep)
+            search = out.index(range.lowerBound, offsetBy: rep.count, limitedBy: out.endIndex) ?? out.endIndex
+        }
+        return out
     }
 
     private static func needsParens(_ s: String) -> Bool {
@@ -360,8 +548,11 @@ enum MobileMathFormatter {
             if chars[i] == "$" && (i + 1 < chars.count && chars[i + 1] != "$" && chars[i + 1] != " ") {
                 if let end = ((i + 1)..<chars.count).first(where: { chars[$0] == "$" && chars[$0 - 1] != "\\" }) {
                     let inner = String(chars[(i + 1)..<end])
-                    let looksMath = inner.contains("\\") || inner.contains("_") || inner.contains("^") || inner.contains("=")
-                    if !inner.isEmpty && !inner.contains("\n") && looksMath {
+                    let looksMath = inner.contains("\\") || inner.contains("_") || inner.contains("^")
+                        || inner.contains("=") || inner.contains("+") || inner.contains("-")
+                        || inner.contains("*") || inner.contains("/") || inner.contains("<") || inner.contains(">")
+                    let looksLikeCurrencyOnly = inner.allSatisfy { $0.isNumber || $0 == "." || $0 == "," }
+                    if !inner.isEmpty && !inner.contains("\n") && looksMath && !looksLikeCurrencyOnly {
                         out += format(inner)
                         i = end + 1
                         continue
@@ -411,7 +602,7 @@ enum MobileMathFormatter {
     }
 }
 
-// MARK: - Rich Block Markdown + Math + Table Parser
+// MARK: - Rich Block Markdown + Math + Boxed Answer + Table Parser
 
 enum MobileRichBlock: Identifiable {
     case heading(id: Int, level: Int, text: String)
@@ -420,6 +611,7 @@ enum MobileRichBlock: Identifiable {
     case bullet(id: Int, marker: String, text: String)
     case code(id: Int, language: String, code: String)
     case math(id: Int, formula: String)
+    case boxed(id: Int, answer: String)
     case table(id: Int, headers: [String], rows: [[String]])
 
     var id: Int {
@@ -430,6 +622,7 @@ enum MobileRichBlock: Identifiable {
         case .bullet(let id, _, _): return id
         case .code(let id, _, _): return id
         case .math(let id, _): return id
+        case .boxed(let id, _): return id
         case .table(let id, _, _): return id
         }
     }
@@ -494,11 +687,24 @@ enum MobileRichParser {
                 let combined = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                 if closed && !combined.isEmpty {
                     flushParagraph()
-                    blocks.append(.math(id: nextId, formula: combined))
+                    if let boxedAns = MobileMathFormatter.extractStandaloneBoxed(combined) {
+                        blocks.append(.boxed(id: nextId, answer: boxedAns))
+                    } else {
+                        blocks.append(.math(id: nextId, formula: combined))
+                    }
                     nextId += 1
                     i = j
                     continue
                 }
+            }
+
+            // Single-line standalone \boxed{...} (with or without $$ / \[...\] / $...$)
+            if let boxedAns = MobileMathFormatter.extractStandaloneBoxed(trimmed) {
+                flushParagraph()
+                blocks.append(.boxed(id: nextId, answer: boxedAns))
+                nextId += 1
+                i += 1
+                continue
             }
 
             // Single-line display math \[...\] or $$...$$
@@ -681,6 +887,42 @@ struct MobileRichMarkdownView: View {
                             .foregroundColor(.white.opacity(0.95))
                             .textSelection(.enabled)
                     }
+
+                case .boxed(_, let answer):
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.caption2)
+                                .foregroundColor(.green)
+                            Text("Ответ")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(.green)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(answer)
+                                .font(.system(size: fontSizeKey == "lg" ? 20 : 18, weight: .bold, design: .serif))
+                                .foregroundColor(.white)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        LinearGradient(
+                            colors: [
+                                Color.green.opacity(0.14),
+                                Color(red: 0.22, green: 0.44, blue: 0.98).opacity(0.12)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.green.opacity(0.55), lineWidth: 1.5)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 case .math(_, let formula):
                     let pretty = MobileMathFormatter.format(formula)
