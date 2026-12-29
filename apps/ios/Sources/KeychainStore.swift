@@ -353,7 +353,7 @@ final class KeychainStore {
         if status == errSecItemNotFound {
             var newItem = query
             newItem[kSecValueData as String] = encoded
-            newItem[kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+            newItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             SecItemAdd(newItem as CFDictionary, nil)
         }
     }
