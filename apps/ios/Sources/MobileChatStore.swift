@@ -175,6 +175,7 @@ struct MobileChatMessage: Codable, Identifiable {
     var imageBase64: String?
     var imageMimeType: String?
     var generatedImages: [String]? = nil
+    var toolCalls: [AgentToolRecord]? = nil
     var attachmentName: String? = nil
     var promptTokens: Int? = nil
     var completionTokens: Int? = nil
@@ -259,11 +260,20 @@ final class MobileChatStore: ObservableObject {
     @Published var activeTurnLiveRub: Double = 0.0
     @Published var statusPhaseText: String = ""
     @Published var isCompressingChat: Bool = false
+    @Published var pendingApprovalRecord: AgentToolRecord? = nil
 
     var onAssistantCompleted: ((String, String) -> Void)?
 
     private var streamTask: Task<Void, Never>?
     private var activeBgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var approvalContinuation: CheckedContinuation<Bool, Never>?
+
+    func resolvePendingApproval(approved: Bool) {
+        let cont = approvalContinuation
+        approvalContinuation = nil
+        pendingApprovalRecord = nil
+        cont?.resume(returning: approved)
+    }
 
     init() {
         loadPreferences()
@@ -674,6 +684,7 @@ final class MobileChatStore: ObservableObject {
         attachmentBase64: String? = nil,
         attachmentMimeType: String? = nil,
         webSearchEnabled: Bool = false,
+        sshStore: SSHProfileStore? = nil,
         router: ProviderRouter
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -702,6 +713,18 @@ final class MobileChatStore: ObservableObject {
         let prevSummary = conversations[convIdx].compressedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         if !prevSummary.isEmpty {
             sysParts.append("Краткий конспект предыдущей части диалога:\n\(prevSummary)")
+        }
+        let stagedUploadBase64 = attachmentBase64 ?? imageBase64
+        let stagedUploadName = attachmentName ?? (imageBase64 != nil ? "photo.jpg" : nil)
+        if let sshStore = sshStore, sshStore.isAgentToolsEnabled, !AetherModelInfo.isImageGenerationModel(id: model) {
+            let toolsPrompt = AgentToolEngine.buildToolsSystemPrompt(
+                sshStore: sshStore,
+                hasUserAttachment: stagedUploadBase64 != nil,
+                attachmentFileName: stagedUploadName
+            )
+            if !toolsPrompt.isEmpty {
+                sysParts.append(toolsPrompt)
+            }
         }
         let systemPrompt = sysParts.joined(separator: "\n")
 
@@ -869,79 +892,203 @@ final class MobileChatStore: ObservableObject {
                     return effort
                 }()
 
-                _ = try await router.streamCompletion(
-                    providerRaw: providerRaw,
-                    model: model,
-                    systemPrompt: systemPrompt,
-                    messages: finalWire,
-                    temperature: temp,
-                    reasoningEffort: effectiveEffort,
-                    enableWebSearch: webSearchEnabled,
-                    maxTokens: strictSaver ? 1024 : nil
-                ) { event in
-                    DispatchQueue.main.async {
-                        guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
-                              let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
-                        switch event.kind {
-                        case .meta(let p, let m):
-                            self.conversations[cIdx].messages[mIdx].provider = p
-                            self.conversations[cIdx].messages[mIdx].model = m
-                            resolvedModelId = m
-                            if let matched = AetherProvider.allCases.first(where: { $0.displayName == p }) {
-                                resolvedProviderRaw = matched.rawValue
-                            }
-                        case .reasoning(let delta):
-                            liveReasoningChars += delta.count
-                            self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
-                            let calc = computeCurrentRub()
-                            self.activeTurnLiveRub = calc.rub
-                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
-                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
-                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
-                        case .token(let delta):
-                            liveContentChars += delta.count
-                            self.conversations[cIdx].messages[mIdx].content += delta
-                            let calc = computeCurrentRub()
-                            self.activeTurnLiveRub = calc.rub
-                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
-                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
-                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
-                        case .image(let b64, _):
-                            var storedB64 = b64
-                            if b64.count > 2_800_000,
-                               let rawData = Data(base64Encoded: b64),
-                               let uiImg = UIImage(data: rawData),
-                               let compressed = uiImg.jpegData(compressionQuality: 0.88) {
-                                storedB64 = compressed.base64EncodedString()
-                            }
-                            var imgs = self.conversations[cIdx].messages[mIdx].generatedImages ?? []
-                            if !imgs.contains(storedB64) {
-                                imgs.append(storedB64)
-                                self.conversations[cIdx].messages[mIdx].generatedImages = imgs
-                                generatedImgCount = imgs.count
-                            }
-                            // Strip raw inline data:image markdown if SSE streamed it before extraction
-                            if self.conversations[cIdx].messages[mIdx].content.contains("data:image/") {
-                                var cleaned = self.conversations[cIdx].messages[mIdx].content
-                                if let rx = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\(data:image/[^)]+\\)|data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]+", options: []) {
-                                    cleaned = rx.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "")
+                let maxAgentSteps = (sshStore?.isAgentToolsEnabled == true && !AetherModelInfo.isImageGenerationModel(id: model)) ? 6 : 1
+                var stepCount = 0
+                var runningWire = finalWire
+
+                while stepCount < maxAgentSteps && !Task.isCancelled {
+                    stepCount += 1
+                    var stepRawOutput = ""
+
+                    _ = try await router.streamCompletion(
+                        providerRaw: providerRaw,
+                        model: model,
+                        systemPrompt: systemPrompt,
+                        messages: runningWire,
+                        temperature: temp,
+                        reasoningEffort: effectiveEffort,
+                        enableWebSearch: webSearchEnabled && stepCount == 1,
+                        maxTokens: strictSaver ? 1024 : nil
+                    ) { event in
+                        DispatchQueue.main.async {
+                            guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                                  let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) else { return }
+                            switch event.kind {
+                            case .meta(let p, let m):
+                                self.conversations[cIdx].messages[mIdx].provider = p
+                                self.conversations[cIdx].messages[mIdx].model = m
+                                resolvedModelId = m
+                                if let matched = AetherProvider.allCases.first(where: { $0.displayName == p }) {
+                                    resolvedProviderRaw = matched.rawValue
                                 }
-                                self.conversations[cIdx].messages[mIdx].content = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                            case .reasoning(let delta):
+                                liveReasoningChars += delta.count
+                                self.conversations[cIdx].messages[mIdx].reasoning = (self.conversations[cIdx].messages[mIdx].reasoning ?? "") + delta
+                                let calc = computeCurrentRub()
+                                self.activeTurnLiveRub = calc.rub
+                                self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                                self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                                self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+                            case .token(let delta):
+                                stepRawOutput += delta
+                                liveContentChars += delta.count
+                                // Hide raw <aether_tool> JSON while streaming when possible
+                                if !stepRawOutput.contains("<aether_tool>") {
+                                    self.conversations[cIdx].messages[mIdx].content += delta
+                                }
+                                let calc = computeCurrentRub()
+                                self.activeTurnLiveRub = calc.rub
+                                self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                                self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                                self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+                            case .image(let b64, _):
+                                var storedB64 = b64
+                                if b64.count > 2_800_000,
+                                   let rawData = Data(base64Encoded: b64),
+                                   let uiImg = UIImage(data: rawData),
+                                   let compressed = uiImg.jpegData(compressionQuality: 0.88) {
+                                    storedB64 = compressed.base64EncodedString()
+                                }
+                                var imgs = self.conversations[cIdx].messages[mIdx].generatedImages ?? []
+                                if !imgs.contains(storedB64) {
+                                    imgs.append(storedB64)
+                                    self.conversations[cIdx].messages[mIdx].generatedImages = imgs
+                                    generatedImgCount = imgs.count
+                                }
+                                if self.conversations[cIdx].messages[mIdx].content.contains("data:image/") {
+                                    var cleaned = self.conversations[cIdx].messages[mIdx].content
+                                    if let rx = try? NSRegularExpression(pattern: "!\\[[^\\]]*\\]\\(data:image/[^)]+\\)|data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]+", options: []) {
+                                        cleaned = rx.stringByReplacingMatches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned), withTemplate: "")
+                                    }
+                                    self.conversations[cIdx].messages[mIdx].content = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                                let calc = computeCurrentRub()
+                                self.activeTurnLiveRub = calc.rub
+                                self.conversations[cIdx].messages[mIdx].costRub = calc.rub
+                            case .usage(let pTok, let cTok, let usd):
+                                if pTok > 0 { exactPromptToks = (exactPromptToks ?? 0) + pTok }
+                                if cTok > 0 { exactCompToks = (exactCompToks ?? 0) + cTok }
+                                if let usd = usd { exactUsdCost = (exactUsdCost ?? 0) + usd }
+                                let calc = computeCurrentRub()
+                                self.activeTurnLiveRub = calc.rub
+                                self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
+                                self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
+                                self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                             }
-                            let calc = computeCurrentRub()
-                            self.activeTurnLiveRub = calc.rub
-                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
-                        case .usage(let pTok, let cTok, let usd):
-                            if pTok > 0 { exactPromptToks = pTok }
-                            if cTok > 0 { exactCompToks = cTok }
-                            if let usd = usd { exactUsdCost = usd }
-                            let calc = computeCurrentRub()
-                            self.activeTurnLiveRub = calc.rub
-                            self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
-                            self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
-                            self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                         }
                     }
+
+                    // Check if the model invoked an agent tool (<aether_tool>{...}</aether_tool>)
+                    guard let sshStore = sshStore,
+                          sshStore.isAgentToolsEnabled,
+                          let extracted = AgentToolEngine.extractToolCall(from: stepRawOutput) else {
+                        break
+                    }
+
+                    let call = extracted.call
+                    let targetLabel: String = {
+                        if call.tool == "run_python" && ((call.target == "local") || sshStore.activeSSHProfile == nil) {
+                            return "iPhone · Pyodide"
+                        }
+                        return sshStore.activeSSHProfile?.subtitle ?? "SSH"
+                    }()
+
+                    let needsAsk = AgentToolEngine.requiresApproval(
+                        call: call,
+                        mode: sshStore.approvalMode,
+                        hasSSH: sshStore.activeSSHProfile != nil
+                    )
+
+                    let recId = UUID().uuidString
+                    let initialRecord = AgentToolRecord(
+                        id: recId,
+                        toolName: call.tool,
+                        targetLabel: targetLabel,
+                        summary: call.shortTitle,
+                        commandOrCode: call.displayCommand,
+                        output: "",
+                        status: needsAsk ? .pendingApproval : .running
+                    )
+
+                    await MainActor.run {
+                        if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                           let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
+                            // Keep clean prose before the tool block
+                            var calls = self.conversations[cIdx].messages[mIdx].toolCalls ?? []
+                            calls.append(initialRecord)
+                            self.conversations[cIdx].messages[mIdx].toolCalls = calls
+                            if needsAsk {
+                                self.pendingApprovalRecord = initialRecord
+                                self.statusPhaseText = "Ожидает подтверждения…"
+                            } else {
+                                self.statusPhaseText = "Выполняю \(call.shortTitle)…"
+                            }
+                        }
+                    }
+
+                    var allowed = true
+                    if needsAsk {
+                        allowed = await withCheckedContinuation { cont in
+                            DispatchQueue.main.async {
+                                self.approvalContinuation = cont
+                            }
+                        }
+                    }
+
+                    if !allowed {
+                        await MainActor.run {
+                            if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                               let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),
+                               let tIdx = self.conversations[cIdx].messages[mIdx].toolCalls?.firstIndex(where: { $0.id == recId }) {
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].status = .denied
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].output = "Отклонено пользователем."
+                            }
+                            self.statusPhaseText = "Думаю…"
+                        }
+                        runningWire.append(WireChatMessage(role: "assistant", content: stepRawOutput, images: nil))
+                        runningWire.append(WireChatMessage(role: "user", content: "[Инструмент \(call.tool) отклонён пользователем. Продолжи без его выполнения или предложи безопасный вариант.]", images: nil))
+                        continue
+                    }
+
+                    await MainActor.run {
+                        if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                           let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),
+                           let tIdx = self.conversations[cIdx].messages[mIdx].toolCalls?.firstIndex(where: { $0.id == recId }) {
+                            self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].status = .running
+                        }
+                        self.statusPhaseText = "Выполняю \(call.shortTitle)…"
+                    }
+
+                    let execResult = await AgentToolEngine.execute(
+                        call: call,
+                        sshStore: sshStore,
+                        stagedAttachmentBase64: stagedUploadBase64
+                    )
+
+                    await MainActor.run {
+                        if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                           let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
+                            if let tIdx = self.conversations[cIdx].messages[mIdx].toolCalls?.firstIndex(where: { $0.id == recId }) {
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].status = execResult.exitCode == 0 ? .completed : .failed
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].output = execResult.output
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].exitCode = execResult.exitCode
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].durationMs = execResult.durationMs
+                            }
+                            if !execResult.generatedImages.isEmpty {
+                                var imgs = self.conversations[cIdx].messages[mIdx].generatedImages ?? []
+                                for b64 in execResult.generatedImages where !imgs.contains(b64) {
+                                    imgs.append(b64)
+                                }
+                                self.conversations[cIdx].messages[mIdx].generatedImages = imgs
+                            }
+                        }
+                        self.statusPhaseText = "Анализирую вывод…"
+                    }
+
+                    let resultText = execResult.output.isEmpty ? "(пустой вывод)" : execResult.output
+                    let imgNote = execResult.generatedImages.isEmpty ? "" : "\n[Прикреплено изображений/графиков в чат: \(execResult.generatedImages.count)]"
+                    runningWire.append(WireChatMessage(role: "assistant", content: stepRawOutput, images: nil))
+                    runningWire.append(WireChatMessage(role: "user", content: "[Результат инструмента \(call.tool) (exit=\(execResult.exitCode), \(execResult.durationMs) мс)]:\n\(resultText)\(imgNote)\n\nПродолжи анализ или дай понятный итоговый ответ пользователю.", images: nil))
                 }
             } catch is CancellationError {
                 DispatchQueue.main.async {
@@ -965,11 +1112,12 @@ final class MobileChatStore: ObservableObject {
                    let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
                     finalText = self.conversations[cIdx].messages[mIdx].content
                     let hasImages = !(self.conversations[cIdx].messages[mIdx].generatedImages?.isEmpty ?? true)
-                    if finalText.isEmpty && !hasImages {
+                    let hasTools = !(self.conversations[cIdx].messages[mIdx].toolCalls?.isEmpty ?? true)
+                    if finalText.isEmpty && !hasImages && !hasTools {
                         self.conversations[cIdx].messages[mIdx].content = "Модель завершила ответ без текста и изображения. Попробуйте уточнить запрос или сменить провайдера."
                         finalText = self.conversations[cIdx].messages[mIdx].content
                     }
-                    if (!finalText.isEmpty || hasImages) && !finalText.hasPrefix("Ошибка:") && finalText != "Генерация остановлена." {
+                    if (!finalText.isEmpty || hasImages || hasTools) && !finalText.hasPrefix("Ошибка:") && finalText != "Генерация остановлена." {
                         let calc = computeCurrentRub()
                         self.conversations[cIdx].messages[mIdx].promptTokens = calc.pTok
                         self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
@@ -1017,7 +1165,7 @@ final class MobileChatStore: ObservableObject {
         }
     }
 
-    func regenerateLast(router: ProviderRouter) {
+    func regenerateLast(router: ProviderRouter, sshStore: SSHProfileStore? = nil) {
         guard !isStreaming, let idx = activeIndex() else { return }
         let msgs = conversations[idx].messages
         guard msgs.count >= 2, msgs.last?.role == "assistant" else { return }
@@ -1030,11 +1178,12 @@ final class MobileChatStore: ObservableObject {
             prompt: lastUser.content,
             imageBase64: lastUser.imageBase64,
             imageMimeType: lastUser.imageMimeType,
+            sshStore: sshStore,
             router: router
         )
     }
 
-    func editAndResend(messageId: String, newPrompt: String, router: ProviderRouter) {
+    func editAndResend(messageId: String, newPrompt: String, router: ProviderRouter, sshStore: SSHProfileStore? = nil) {
         let clean = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !isStreaming, let idx = activeIndex() else { return }
         guard let msgIdx = conversations[idx].messages.firstIndex(where: { $0.id == messageId }) else { return }
@@ -1045,6 +1194,7 @@ final class MobileChatStore: ObservableObject {
             prompt: clean,
             imageBase64: orig.imageBase64,
             imageMimeType: orig.imageMimeType,
+            sshStore: sshStore,
             router: router
         )
     }
@@ -1078,6 +1228,7 @@ final class MobileChatStore: ObservableObject {
     }
 
     func stopStreaming() {
+        resolvePendingApproval(approved: false)
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false

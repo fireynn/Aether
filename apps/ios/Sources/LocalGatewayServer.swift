@@ -93,6 +93,7 @@ final class LocalGatewayServer: ObservableObject {
 
     let keyStore = KeychainStore()
     let router: ProviderRouter
+    let sshStore: SSHProfileStore
     let backgroundKeeper = BackgroundKeeper()
     weak var chatStore: MobileChatStore?
     private let proxyServer = ForwardProxyServer(port: 8081)
@@ -114,6 +115,7 @@ final class LocalGatewayServer: ObservableObject {
 
     init() {
         self.router = ProviderRouter(keyStore: keyStore)
+        self.sshStore = SSHProfileStore(keyStore: keyStore)
         let addrs = Self.discoverNetworkAddresses()
         self.localAddresses = addrs
         self.localIPs = addrs.map(\.ip)

@@ -192,6 +192,7 @@ struct AetherRootView: View {
                 gateway: gateway,
                 chatStore: chatStore,
                 netHealth: netHealth,
+                sshStore: gateway.sshStore,
                 pocketMode: $pocketMode,
                 externalLiveVoiceTrigger: $triggerLiveVoiceFromURL
             )
@@ -316,6 +317,7 @@ struct GeminiChatMainView: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var chatStore: MobileChatStore
     @ObservedObject var netHealth: NetworkHealthMonitor
+    @ObservedObject var sshStore: SSHProfileStore
     @Binding var pocketMode: Bool
     @Binding var externalLiveVoiceTrigger: Bool
 
@@ -327,6 +329,7 @@ struct GeminiChatMainView: View {
     @State private var showPlusSheet = false
     @State private var showSettingsSheet = false
     @State private var showKeysSheet = false
+    @State private var showSSHSheet = false
     @State private var showLiveVoiceModal = false
     @State private var showCameraPicker = false
     @State private var showFileImporter = false
@@ -491,11 +494,21 @@ struct GeminiChatMainView: View {
                                                     voice.toggleSpeak(messageId: msg.id, text: msg.content)
                                                 },
                                                 onRegenerate: {
-                                                    chatStore.regenerateLast(router: gateway.router)
+                                                    chatStore.regenerateLast(router: gateway.router, sshStore: sshStore)
                                                 },
                                                 onEditUserMessage: {
                                                     editDraftText = msg.content
                                                     editingMessage = msg
+                                                },
+                                                onApproveTool: {
+                                                    chatStore.resolvePendingApproval(approved: true)
+                                                },
+                                                onApproveToolTurbo: {
+                                                    sshStore.setApprovalMode(.turbo)
+                                                    chatStore.resolvePendingApproval(approved: true)
+                                                },
+                                                onDenyTool: {
+                                                    chatStore.resolvePendingApproval(approved: false)
                                                 }
                                             )
                                             .id(msg.id)
@@ -682,6 +695,12 @@ struct GeminiChatMainView: View {
                     chatStore.savePreferences()
                     showPlusSheet = false
                 },
+                onOpenSSH: {
+                    showPlusSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        showSSHSheet = true
+                    }
+                },
                 onPickImageGenMode: {
                     showPlusSheet = false
                     if let (p, m) = findFirstImageGenModel(ready: ready) {
@@ -732,14 +751,24 @@ struct GeminiChatMainView: View {
                 keeper: gateway.backgroundKeeper,
                 chatStore: chatStore,
                 netHealth: netHealth,
+                sshStore: sshStore,
                 pocketMode: $pocketMode,
                 onOpenKeys: {
                     showSettingsSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                         showKeysSheet = true
                     }
+                },
+                onOpenSSH: {
+                    showSettingsSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        showSSHSheet = true
+                    }
                 }
             )
+        }
+        .sheet(isPresented: $showSSHSheet) {
+            SSHServersSheet(sshStore: sshStore)
         }
         .sheet(isPresented: $showKeysSheet) {
             KeychainKeysSheet(gateway: gateway, netHealth: netHealth)
@@ -752,7 +781,7 @@ struct GeminiChatMainView: View {
             Button("Отмена", role: .cancel) { editingMessage = nil }
             Button("Переотправить") {
                 if let m = editingMessage {
-                    chatStore.editAndResend(messageId: m.id, newPrompt: editDraftText, router: gateway.router)
+                    chatStore.editAndResend(messageId: m.id, newPrompt: editDraftText, router: gateway.router, sshStore: sshStore)
                 }
                 editingMessage = nil
             }
@@ -1158,10 +1187,67 @@ struct GeminiChatMainView: View {
                 dismissibleBanner(text: fileErr) { fileImportError = nil }
             }
 
-            // Active mode chips + token saver + web search + photo/file previews above the capsule
-            if activePersona.id != "universal" || webSearchEnabled || chatStore.preferences.strictTokenSaver || pendingImageData != nil || pendingDocument != nil {
+            // Active mode chips + SSH/Python target + token saver + web search + photo/file previews above the capsule
+            if activePersona.id != "universal" || webSearchEnabled || chatStore.preferences.strictTokenSaver || sshStore.isAgentToolsEnabled || pendingImageData != nil || pendingDocument != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        if sshStore.isAgentToolsEnabled {
+                            Menu {
+                                Section("Среда выполнения") {
+                                    Button {
+                                        sshStore.setActiveTarget(SSHProfileStore.targetLocalPython)
+                                    } label: {
+                                        Label("Python (iPhone · Pyodide)", systemImage: sshStore.isLocalPythonSelected ? "checkmark" : "cpu")
+                                    }
+                                    ForEach(sshStore.profiles) { prof in
+                                        Button {
+                                            sshStore.setActiveTarget(prof.id)
+                                        } label: {
+                                            Label("SSH · \(prof.name)", systemImage: sshStore.activeTargetId == prof.id ? "checkmark" : "terminal.fill")
+                                        }
+                                    }
+                                    Button {
+                                        sshStore.setActiveTarget(SSHProfileStore.targetOff)
+                                    } label: {
+                                        Label("Выключить инструменты", systemImage: "nosign")
+                                    }
+                                }
+                                Section("Подтверждение команд") {
+                                    ForEach(AgentApprovalMode.allCases) { mode in
+                                        Button {
+                                            sshStore.setApprovalMode(mode)
+                                        } label: {
+                                            Label(mode.shortLabel, systemImage: sshStore.approvalMode == mode ? "checkmark" : "shield")
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button {
+                                    showSSHSheet = true
+                                } label: {
+                                    Label("Настроить SSH-серверы…", systemImage: "server.rack")
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: sshStore.activeSSHProfile != nil ? "terminal.fill" : "cpu")
+                                        .font(.caption2)
+                                        .foregroundColor(sshStore.activeSSHProfile != nil ? .cyan : Color(red: 0.56, green: 0.76, blue: 1.0))
+                                    Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundColor(theme.muted)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Color.cyan.opacity(0.12))
+                                .overlay(Capsule().stroke(Color.cyan.opacity(0.38), lineWidth: 1))
+                                .clipShape(Capsule())
+                            }
+                        }
+
                         if chatStore.preferences.strictTokenSaver {
                             HStack(spacing: 5) {
                                 Image(systemName: "bolt.fill")
@@ -1410,6 +1496,7 @@ struct GeminiChatMainView: View {
             attachmentBase64: doc?.base64,
             attachmentMimeType: doc?.mimeType,
             webSearchEnabled: webSearchEnabled,
+            sshStore: sshStore,
             router: gateway.router
         )
     }
@@ -1478,6 +1565,7 @@ private struct GeminiPlusSheet: View {
     let onPickDocument: () -> Void
     let onToggleWebSearch: () -> Void
     let onToggleTokenSaver: () -> Void
+    let onOpenSSH: () -> Void
     let onPickImageGenMode: () -> Void
     let onSelectPersona: (String) -> Void
     let onOpenKeys: () -> Void
@@ -1521,6 +1609,17 @@ private struct GeminiPlusSheet: View {
                                 subtitle: "Актуальные факты и ссылки для любой модели",
                                 badge: webSearchEnabled ? "Вкл" : nil,
                                 accent: webSearchEnabled
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onOpenSSH) {
+                            sheetListRow(
+                                icon: "terminal.fill",
+                                title: "SSH-серверы и Python-агент",
+                                subtitle: "VPS, ПК, CloudCompute SSH + локальный Python на iPhone",
+                                badge: nil,
+                                accent: false
                             )
                         }
                         .buttonStyle(.plain)
@@ -1669,6 +1768,9 @@ private struct GeminiMessageRow: View {
     let onToggleSpeak: () -> Void
     let onRegenerate: () -> Void
     let onEditUserMessage: () -> Void
+    let onApproveTool: () -> Void
+    let onApproveToolTurbo: () -> Void
+    let onDenyTool: () -> Void
 
     @State private var thinkingExpanded = false
     @State private var copied = false
@@ -1768,9 +1870,24 @@ private struct GeminiMessageRow: View {
 
                 let genImgs = message.generatedImages ?? []
                 let hasGenImgs = !genImgs.isEmpty
+                let toolCalls = message.toolCalls ?? []
+                let hasTools = !toolCalls.isEmpty
                 let isImageModel = AetherModelInfo.isImageGenerationModel(id: message.model ?? "")
 
-                if isStreaming && message.content.isEmpty && !hasGenImgs {
+                if hasTools {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(toolCalls) { rec in
+                            AgentToolCardView(
+                                record: rec,
+                                onApprove: onApproveTool,
+                                onApproveTurbo: onApproveToolTurbo,
+                                onDeny: onDenyTool
+                            )
+                        }
+                    }
+                }
+
+                if isStreaming && message.content.isEmpty && !hasGenImgs && !hasTools {
                     HStack(spacing: 8) {
                         GeminiSparkleIcon(size: 16)
                         let phaseLabel = statusPhaseText.isEmpty
@@ -3586,8 +3703,10 @@ struct MobileSettingsAndGatewaySheet: View {
     @ObservedObject var keeper: BackgroundKeeper
     @ObservedObject var chatStore: MobileChatStore
     @ObservedObject var netHealth: NetworkHealthMonitor
+    @ObservedObject var sshStore: SSHProfileStore
     @Binding var pocketMode: Bool
     let onOpenKeys: () -> Void
+    let onOpenSSH: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var copied: String?
@@ -3603,6 +3722,24 @@ struct MobileSettingsAndGatewaySheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section(
+                    header: Text("SSH-серверы и Python-агент"),
+                    footer: Text("Позволяет нейронке подключаться по SSH к VPS/ПК, запускать Python-скрипты, читать/править файлы и присылать графики прямо в чат.")
+                ) {
+                    HStack {
+                        Text("Активная среда")
+                        Spacer()
+                        Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.cyan)
+                    }
+                    Button {
+                        onOpenSSH()
+                    } label: {
+                        Label("Управление SSH-серверами (\(sshStore.profiles.count))", systemImage: "terminal.fill")
+                    }
+                }
+
                 Section(
                     header: Text("Баланс и лимиты API"),
                     footer: Text("Баланс CloudCompute (/api/v1/usage), квоты sub2api (/v1/usage) и кредиты OpenRouter обновляются напрямую по вашим ключам.")
