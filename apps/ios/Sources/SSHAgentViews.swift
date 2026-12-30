@@ -199,7 +199,7 @@ struct SSHServersSheet: View {
     @State private var editingProfile: SSHProfile? = nil
     @State private var showAddNew = false
     @State private var testingId: String? = nil
-    @State private var testResults: [String: (ok: Bool, detail: String, ms: Int)] = [:]
+    @State private var testResults: [String: (ok: Bool, detail: String, latencyMs: Int)] = [:]
 
     var body: some View {
         NavigationStack {
@@ -341,7 +341,7 @@ struct SSHServersSheet: View {
             }
 
             if let tr = testResults[profile.id] {
-                Text(tr.ok ? "✓ \(tr.ms) мс · \(tr.detail)" : "✗ \(tr.detail)")
+                Text(tr.ok ? "✓ \(tr.latencyMs) мс · \(tr.detail)" : "✗ \(tr.detail)")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundColor(tr.ok ? .green : .red)
                     .lineLimit(3)
