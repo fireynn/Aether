@@ -204,121 +204,9 @@ struct SSHServersSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(
-                    header: Text("Среда выполнения агента"),
-                    footer: Text("Выберите SSH-сервер (VPS / ПК / CloudCompute GPU) или встроенный Python на iPhone (Pyodide WASM), чтобы нейронка могла сама запускать код и команды.")
-                ) {
-                    targetRow(
-                        id: SSHProfileStore.targetLocalPython,
-                        title: "Локальный Python (iPhone · Pyodide)",
-                        subtitle: "Без сервера · расчёты, numpy, sympy, графики",
-                        icon: "cpu"
-                    )
-
-                    ForEach(sshStore.profiles) { p in
-                        targetRow(
-                            id: p.id,
-                            title: p.name,
-                            subtitle: "\(p.subtitle) · \(p.authKind == .privateKey ? "SSH-ключ" : "Пароль")",
-                            icon: "terminal.fill"
-                        )
-                    }
-
-                    targetRow(
-                        id: SSHProfileStore.targetOff,
-                        title: "Инструменты выключены",
-                        subtitle: "Обычный чат без запуска кода и SSH",
-                        icon: "nosign"
-                    )
-                }
-
-                Section(
-                    header: Text("Режим подтверждения команд"),
-                    footer: Text(sshStore.approvalMode.descriptionText)
-                ) {
-                    Picker("Режим", selection: Binding(
-                        get: { sshStore.approvalMode },
-                        set: { sshStore.setApprovalMode($0) }
-                    )) {
-                        ForEach(AgentApprovalMode.allCases) { mode in
-                            Text(mode.shortLabel).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section(header: Text("Сохранённые SSH-серверы (Keychain)")) {
-                    if sshStore.profiles.isEmpty {
-                        Text("Пока нет SSH-серверов. Добавьте VPS, CloudCompute GPU или домашний ПК с OpenSSH.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(sshStore.profiles) { profile in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(profile.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text("\(profile.subtitle) · \(profile.defaultWorkdir)")
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-
-                                    Button {
-                                        testingId = profile.id
-                                        Task {
-                                            let res = await SSHClientEngine.testConnection(profile: profile, store: sshStore)
-                                            DispatchQueue.main.async {
-                                                testResults[profile.id] = res
-                                                if testingId == profile.id { testingId = nil }
-                                            }
-                                        }
-                                    } label: {
-                                        if testingId == profile.id {
-                                            ProgressView().scaleEffect(0.65)
-                                        } else {
-                                            Text("Тест")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundColor(Color(red: 0.45, green: 0.68, blue: 1.0))
-                                        }
-                                    }
-                                    .buttonStyle(.borderless)
-
-                                    Button {
-                                        editingProfile = profile
-                                    } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-
-                                    Button(role: .destructive) {
-                                        sshStore.deleteProfile(profile.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-
-                                if let tr = testResults[profile.id] {
-                                    Text(tr.ok ? "✓ \(tr.ms) мс · \(tr.detail)" : "✗ \(tr.detail)")
-                                        .font(.system(.caption2, design: .monospaced))
-                                        .foregroundColor(tr.ok ? .green : .red)
-                                        .lineLimit(3)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-
-                    Button {
-                        showAddNew = true
-                    } label: {
-                        Label("Добавить SSH-сервер", systemImage: "plus.circle.fill")
-                    }
-                }
+                targetSection
+                approvalSection
+                savedServersSection
             }
             .navigationTitle("SSH и Python-агент")
             .navigationBarTitleDisplayMode(.inline)
@@ -336,6 +224,141 @@ struct SSHServersSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var targetSection: some View {
+        Section(
+            header: Text("Среда выполнения агента"),
+            footer: Text("Выберите SSH-сервер (VPS / ПК / CloudCompute GPU) или встроенный Python на iPhone (Pyodide WASM), чтобы нейронка могла сама запускать код и команды.")
+        ) {
+            targetRow(
+                id: SSHProfileStore.targetLocalPython,
+                title: "Локальный Python (iPhone · Pyodide)",
+                subtitle: "Без сервера · расчёты, numpy, sympy, графики",
+                icon: "cpu"
+            )
+
+            ForEach(sshStore.profiles) { p in
+                targetRow(
+                    id: p.id,
+                    title: p.name,
+                    subtitle: "\(p.subtitle) · \(p.authKind == .privateKey ? "SSH-ключ" : "Пароль")",
+                    icon: "terminal.fill"
+                )
+            }
+
+            targetRow(
+                id: SSHProfileStore.targetOff,
+                title: "Инструменты выключены",
+                subtitle: "Обычный чат без запуска кода и SSH",
+                icon: "nosign"
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var approvalSection: some View {
+        let modeBinding = Binding<AgentApprovalMode>(
+            get: { sshStore.approvalMode },
+            set: { sshStore.setApprovalMode($0) }
+        )
+        Section(
+            header: Text("Режим подтверждения команд"),
+            footer: Text(sshStore.approvalMode.descriptionText)
+        ) {
+            Picker("Режим", selection: modeBinding) {
+                ForEach(AgentApprovalMode.allCases) { mode in
+                    Text(mode.shortLabel).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    @ViewBuilder
+    private var savedServersSection: some View {
+        Section(header: Text("Сохранённые SSH-серверы (Keychain)")) {
+            if sshStore.profiles.isEmpty {
+                Text("Пока нет SSH-серверов. Добавьте VPS, CloudCompute GPU или домашний ПК с OpenSSH.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(sshStore.profiles) { profile in
+                    serverRow(profile)
+                }
+            }
+
+            Button {
+                showAddNew = true
+            } label: {
+                Label("Добавить SSH-сервер", systemImage: "plus.circle.fill")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func serverRow(_ profile: SSHProfile) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.name)
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(profile.subtitle) · \(profile.defaultWorkdir)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+
+                Button {
+                    runTest(for: profile)
+                } label: {
+                    if testingId == profile.id {
+                        ProgressView().scaleEffect(0.65)
+                    } else {
+                        Text("Тест")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(Color(red: 0.45, green: 0.68, blue: 1.0))
+                    }
+                }
+                .buttonStyle(.borderless)
+
+                Button {
+                    editingProfile = profile
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+
+                Button(role: .destructive) {
+                    sshStore.deleteProfile(profile.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if let tr = testResults[profile.id] {
+                Text(tr.ok ? "✓ \(tr.ms) мс · \(tr.detail)" : "✗ \(tr.detail)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(tr.ok ? .green : .red)
+                    .lineLimit(3)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func runTest(for profile: SSHProfile) {
+        testingId = profile.id
+        Task {
+            let res = await SSHClientEngine.testConnection(profile: profile, store: sshStore)
+            await MainActor.run {
+                testResults[profile.id] = res
+                if testingId == profile.id { testingId = nil }
+            }
+        }
     }
 
     private func targetRow(id: String, title: String, subtitle: String, icon: String) -> some View {
@@ -391,61 +414,8 @@ struct SSHProfileEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Сервер") {
-                    TextField("Название (напр. Мой VPS)", text: $name)
-                    TextField("Хост или IP (напр. 185.x.x.x)", text: $host)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .font(.system(.subheadline, design: .monospaced))
-                    HStack {
-                        Text("Порт")
-                        Spacer()
-                        TextField("22", text: $portText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .frame(width: 80)
-                    }
-                    TextField("Пользователь (напр. root / ubuntu)", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .font(.system(.subheadline, design: .monospaced))
-                    TextField("Рабочая папка (напр. ~ или /root/app)", text: $workdir)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .font(.system(.caption, design: .monospaced))
-                }
-
-                Section(
-                    header: Text("Аутентификация (хранится в Keychain)"),
-                    footer: Text("Для SSH-ключей поддерживаются OpenSSH Ed25519 и RSA (-----BEGIN OPENSSH PRIVATE KEY-----).")
-                ) {
-                    Picker("Способ входа", selection: $authKind) {
-                        ForEach(SSHAuthKind.allCases) { k in
-                            Text(k.label).tag(k)
-                        }
-                    }
-
-                    if authKind == .password {
-                        SecureField("Пароль SSH", text: $password)
-                    } else {
-                        Button {
-                            showKeyImporter = true
-                        } label: {
-                            Label("Импортировать файл ключа (id_ed25519 / id_rsa)", systemImage: "doc.badge.plus")
-                                .font(.caption.weight(.semibold))
-                        }
-                        if let err = importError {
-                            Text(err).font(.caption2).foregroundColor(.red)
-                        }
-                        TextField("Вставьте приватный ключ (-----BEGIN OPENSSH PRIVATE KEY-----)...", text: $privateKey, axis: .vertical)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .font(.system(.caption2, design: .monospaced))
-                            .lineLimit(4...10)
-                        SecureField("Passphrase ключа (если зашифрован)", text: $passphrase)
-                    }
-                }
+                serverSection
+                authSection
             }
             .navigationTitle(existing == nil ? "Новый SSH-сервер" : "Изменить SSH")
             .navigationBarTitleDisplayMode(.inline)
@@ -454,66 +424,140 @@ struct SSHProfileEditorSheet: View {
                     Button("Отмена") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить") {
-                        let portNum = Int(portText.trimmingCharacters(in: .whitespaces)) ?? 22
-                        let profile = SSHProfile(
-                            id: existing?.id ?? UUID().uuidString,
-                            name: name.isEmpty ? host : name,
-                            host: host,
-                            port: portNum,
-                            username: username,
-                            authKind: authKind,
-                            defaultWorkdir: workdir
-                        )
-                        sshStore.saveProfile(
-                            profile,
-                            password: authKind == .password ? password : nil,
-                            privateKey: authKind == .privateKey ? privateKey : nil,
-                            passphrase: authKind == .privateKey ? passphrase : nil
-                        )
-                        if existing == nil {
-                            sshStore.setActiveTarget(profile.id)
-                        }
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Сохранить") { saveAndDismiss() }
+                        .fontWeight(.semibold)
+                        .disabled(isSaveDisabled)
                 }
             }
-            .onAppear {
-                if let p = existing {
-                    name = p.name
-                    host = p.host
-                    portText = "\(p.port)"
-                    username = p.username
-                    workdir = p.defaultWorkdir
-                    authKind = p.authKind
-                    password = sshStore.password(for: p.id)
-                    privateKey = sshStore.privateKey(for: p.id)
-                    passphrase = sshStore.passphrase(for: p.id)
-                }
-            }
+            .onAppear { loadExisting() }
             .fileImporter(
                 isPresented: $showKeyImporter,
                 allowedContentTypes: [.data, .plainText],
                 allowsMultipleSelection: false
             ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if let text = try? String(contentsOf: url, encoding: .utf8) {
-                        privateKey = text
-                        importError = nil
-                    } else {
-                        importError = "Не удалось прочитать файл ключа."
-                    }
-                case .failure(let err):
-                    importError = err.localizedDescription
-                }
+                handleKeyImport(result)
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var isSaveDisabled: Bool {
+        host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder
+    private var serverSection: some View {
+        Section("Сервер") {
+            TextField("Название (напр. Мой VPS)", text: $name)
+            TextField("Хост или IP (напр. 185.x.x.x)", text: $host)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .font(.system(.subheadline, design: .monospaced))
+            HStack {
+                Text("Порт")
+                Spacer()
+                TextField("22", text: $portText)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(.subheadline, design: .monospaced))
+                    .frame(width: 80)
+            }
+            TextField("Пользователь (напр. root / ubuntu)", text: $username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .font(.system(.subheadline, design: .monospaced))
+            TextField("Рабочая папка (напр. ~ или /root/app)", text: $workdir)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .font(.system(.caption, design: .monospaced))
+        }
+    }
+
+    @ViewBuilder
+    private var authSection: some View {
+        Section(
+            header: Text("Аутентификация (хранится в Keychain)"),
+            footer: Text("Для SSH-ключей поддерживаются OpenSSH Ed25519 и RSA (-----BEGIN OPENSSH PRIVATE KEY-----).")
+        ) {
+            Picker("Способ входа", selection: $authKind) {
+                ForEach(SSHAuthKind.allCases) { k in
+                    Text(k.label).tag(k)
+                }
+            }
+
+            if authKind == .password {
+                SecureField("Пароль SSH", text: $password)
+            } else {
+                Button {
+                    showKeyImporter = true
+                } label: {
+                    Label("Импортировать файл ключа (id_ed25519 / id_rsa)", systemImage: "doc.badge.plus")
+                        .font(.caption.weight(.semibold))
+                }
+                if let err = importError {
+                    Text(err).font(.caption2).foregroundColor(.red)
+                }
+                TextField("Вставьте приватный ключ (-----BEGIN OPENSSH PRIVATE KEY-----)...", text: $privateKey, axis: .vertical)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption2, design: .monospaced))
+                    .lineLimit(4...10)
+                SecureField("Passphrase ключа (если зашифрован)", text: $passphrase)
+            }
+        }
+    }
+
+    private func loadExisting() {
+        guard let p = existing else { return }
+        name = p.name
+        host = p.host
+        portText = "\(p.port)"
+        username = p.username
+        workdir = p.defaultWorkdir
+        authKind = p.authKind
+        password = sshStore.password(for: p.id)
+        privateKey = sshStore.privateKey(for: p.id)
+        passphrase = sshStore.passphrase(for: p.id)
+    }
+
+    private func saveAndDismiss() {
+        let portNum = Int(portText.trimmingCharacters(in: .whitespaces)) ?? 22
+        let profile = SSHProfile(
+            id: existing?.id ?? UUID().uuidString,
+            name: name.isEmpty ? host : name,
+            host: host,
+            port: portNum,
+            username: username,
+            authKind: authKind,
+            defaultWorkdir: workdir
+        )
+        sshStore.saveProfile(
+            profile,
+            password: authKind == .password ? password : nil,
+            privateKey: authKind == .privateKey ? privateKey : nil,
+            passphrase: authKind == .privateKey ? passphrase : nil
+        )
+        if existing == nil {
+            sshStore.setActiveTarget(profile.id)
+        }
+        dismiss()
+    }
+
+    private func handleKeyImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                privateKey = text
+                importError = nil
+            } else {
+                importError = "Не удалось прочитать файл ключа."
+            }
+        case .failure(let err):
+            importError = err.localizedDescription
+        }
     }
 }

@@ -112,35 +112,35 @@ final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
           try { await py.loadPackagesFromImports(userCode); } catch (e) {}
           py.globals.set("__aether_user_code__", userCode);
           const runner = `
-import io, sys, base64, traceback
-_buf = io.StringIO()
-_imgs = []
-_old_out, _old_err = sys.stdout, sys.stderr
-sys.stdout = _buf
-sys.stderr = _buf
-try:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as _plt
-    def _aether_show(*args, **kwargs):
-        _b = io.BytesIO()
-        _plt.savefig(_b, format="png", dpi=150, bbox_inches="tight")
-        _imgs.append(base64.b64encode(_b.getvalue()).decode("ascii"))
-        _plt.close("all")
-    _plt.show = _aether_show
-except Exception:
-    pass
-_rc = 0
-try:
-    exec(compile(__aether_user_code__, "<aether>", "exec"), {"__name__": "__main__"})
-except Exception:
-    _rc = 1
-    traceback.print_exc()
-finally:
-    sys.stdout = _old_out
-    sys.stderr = _old_err
-(_buf.getvalue(), _rc, _imgs)
-`;
+    import io, sys, base64, traceback
+    _buf = io.StringIO()
+    _imgs = []
+    _old_out, _old_err = sys.stdout, sys.stderr
+    sys.stdout = _buf
+    sys.stderr = _buf
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as _plt
+        def _aether_show(*args, **kwargs):
+            _b = io.BytesIO()
+            _plt.savefig(_b, format="png", dpi=150, bbox_inches="tight")
+            _imgs.append(base64.b64encode(_b.getvalue()).decode("ascii"))
+            _plt.close("all")
+        _plt.show = _aether_show
+    except Exception:
+        pass
+    _rc = 0
+    try:
+        exec(compile(__aether_user_code__, "<aether>", "exec"), {"__name__": "__main__"})
+    except Exception:
+        _rc = 1
+        traceback.print_exc()
+    finally:
+        sys.stdout = _old_out
+        sys.stderr = _old_err
+    (_buf.getvalue(), _rc, _imgs)
+    `;
           const resProxy = await py.runPythonAsync(runner);
           const arr = resProxy.toJs();
           resProxy.destroy();
