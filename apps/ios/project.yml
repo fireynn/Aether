@@ -19,6 +19,10 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Aether
+        CFBundleURLTypes:
+          - CFBundleURLName: com.local.aether
+            CFBundleURLSchemes:
+              - aether
         NSLocalNetworkUsageDescription: "Aether использует локальную сеть для работы встроенного AI-шлюза (:8080), прокси (:8081) и синхронизации с вашим ПК."
         NSCameraUsageDescription: "Aether использует камеру, чтобы фотографировать задачи и документы прямо в AI-чат."
         NSPhotoLibraryAddUsageDescription: "Aether сохраняет сгенерированные нейросетью изображения в вашу галерею Фото."
@@ -51,6 +55,6 @@ targets:
         PRODUCT_NAME: Aether
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "6.1.0"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "6.2.0"
+        CURRENT_PROJECT_VERSION: "17"
         TARGETED_DEVICE_FAMILY: "1,2"

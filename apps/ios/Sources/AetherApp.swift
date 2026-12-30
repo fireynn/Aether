@@ -184,6 +184,7 @@ struct AetherRootView: View {
     @StateObject private var netHealth = NetworkHealthMonitor()
     @Environment(\.scenePhase) private var scenePhase
     @State private var pocketMode = false
+    @State private var triggerLiveVoiceFromURL = false
 
     var body: some View {
         ZStack {
@@ -191,11 +192,28 @@ struct AetherRootView: View {
                 gateway: gateway,
                 chatStore: chatStore,
                 netHealth: netHealth,
-                pocketMode: $pocketMode
+                pocketMode: $pocketMode,
+                externalLiveVoiceTrigger: $triggerLiveVoiceFromURL
             )
 
             if pocketMode {
                 OLEDPocketOverlay(gateway: gateway, isPresented: $pocketMode)
+            }
+        }
+        .onOpenURL { url in
+            guard url.scheme?.lowercased() == "aether" else { return }
+            let host = (url.host ?? "").lowercased()
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" || $0.name == "prompt" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if host == "live" {
+                triggerLiveVoiceFromURL = true
+            } else if host == "new" {
+                chatStore.createNewChat(router: gateway.router)
+            } else if host == "ask" && !q.isEmpty {
+                chatStore.createNewChat(router: gateway.router)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    chatStore.send(prompt: q, router: gateway.router)
+                }
             }
         }
         .onAppear {
@@ -209,11 +227,24 @@ struct AetherRootView: View {
             chatStore.syncDefaultSelection(router: gateway.router)
             netHealth.checkInternetReachability()
             netHealth.pingAllReadyProviders(router: gateway.router)
-            let missingCache = chatStore.readyProviders(using: gateway.router).filter {
+            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
+            let ready = chatStore.readyProviders(using: gateway.router)
+            let missingCache = ready.filter {
                 chatStore.liveModelsByProvider[$0] == nil
             }
             for p in missingCache {
                 chatStore.refreshModels(for: p, router: gateway.router)
+            }
+            // Auto-ping all models across all providers on app launch when enabled!
+            if chatStore.preferences.autoPingOnLaunch && !ready.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                    let currentReady = chatStore.readyProviders(using: gateway.router)
+                    netHealth.autoPingAllProviders(
+                        providers: currentReady,
+                        modelsByProvider: chatStore.liveModelsByProvider,
+                        router: gateway.router
+                    )
+                }
             }
         }
         .onDisappear {
@@ -223,6 +254,7 @@ struct AetherRootView: View {
             chatStore.syncDefaultSelection(router: gateway.router)
             chatStore.refreshAllModels(router: gateway.router)
             netHealth.pingAllReadyProviders(router: gateway.router)
+            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
@@ -230,6 +262,7 @@ struct AetherRootView: View {
                 gateway.chatStore = chatStore
                 gateway.refreshIPs()
                 netHealth.checkInternetReachability()
+                netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
                 if !gateway.isRunning {
                     gateway.requestLocalNetworkAccess()
                     gateway.start()
@@ -284,6 +317,7 @@ struct GeminiChatMainView: View {
     @ObservedObject var chatStore: MobileChatStore
     @ObservedObject var netHealth: NetworkHealthMonitor
     @Binding var pocketMode: Bool
+    @Binding var externalLiveVoiceTrigger: Bool
 
     @StateObject private var voice = MobileVoiceManager()
     @FocusState private var isComposerFocused: Bool
@@ -293,6 +327,7 @@ struct GeminiChatMainView: View {
     @State private var showPlusSheet = false
     @State private var showSettingsSheet = false
     @State private var showKeysSheet = false
+    @State private var showLiveVoiceModal = false
     @State private var showCameraPicker = false
     @State private var showFileImporter = false
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -301,6 +336,7 @@ struct GeminiChatMainView: View {
     @State private var webSearchEnabled = false
     @State private var editingMessage: MobileChatMessage? = nil
     @State private var editDraftText = ""
+    @State private var summaryExpanded = false
     @State private var fileImportError: String?
     @State private var copiedToast: String?
 
@@ -356,6 +392,47 @@ struct GeminiChatMainView: View {
                         )
                     }
 
+                    if chatStore.shouldRecommendCompression {
+                        HStack(spacing: 8) {
+                            Spacer()
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(theme.accentBlue)
+                                Text("Рекомендуется сжатие")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                Button {
+                                    chatStore.compressActiveChat(router: gateway.router)
+                                } label: {
+                                    Text("Сжать")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(theme.accentBlue)
+                                        .clipShape(Capsule())
+                                }
+                                Button {
+                                    chatStore.dismissCompressionRecommendation()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(theme.muted)
+                                        .padding(4)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(theme.card)
+                            .overlay(Capsule().stroke(theme.accentBlue.opacity(0.45), lineWidth: 1))
+                            .clipShape(Capsule())
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                        .transition(.opacity)
+                    }
+
                     if isEmptyChat {
                         geminiEmptyHero(hasProviders: !ready.isEmpty)
                             .contentShape(Rectangle())
@@ -367,6 +444,38 @@ struct GeminiChatMainView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 22) {
+                                    if let sum = conv?.compressedSummary, !sum.isEmpty {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Button {
+                                                withAnimation(.easeInOut(duration: 0.18)) { summaryExpanded.toggle() }
+                                            } label: {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "text.badge.checkmark")
+                                                        .font(.caption2)
+                                                        .foregroundColor(theme.accentBlue)
+                                                    Text("Сжатый конспект истории")
+                                                        .font(.caption.weight(.semibold))
+                                                        .foregroundColor(.white.opacity(0.85))
+                                                    Spacer()
+                                                    Image(systemName: summaryExpanded ? "chevron.up" : "chevron.down")
+                                                        .font(.caption2)
+                                                        .foregroundColor(theme.muted)
+                                                }
+                                            }
+                                            if summaryExpanded {
+                                                Text(sum)
+                                                    .font(.caption)
+                                                    .foregroundColor(theme.muted)
+                                                    .textSelection(.enabled)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(theme.card)
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    }
+
                                     if let messages = conv?.messages {
                                         ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
                                             let isLastAssistant = msg.role == "assistant" && idx == messages.count - 1 && !chatStore.isStreaming
@@ -518,9 +627,29 @@ struct GeminiChatMainView: View {
                 voice.speak(messageId: msgId, text: text)
             }
         }
+        .onChange(of: externalLiveVoiceTrigger) { triggered in
+            if triggered {
+                externalLiveVoiceTrigger = false
+                isComposerFocused = false
+                dismissMobileKeyboard()
+                showLiveVoiceModal = true
+            }
+        }
         .onChange(of: voice.isListening) { listening in
             if !listening && chatStore.preferences.keepAliveInBackground {
                 gateway.backgroundKeeper.ensureRunning()
+            }
+        }
+        .fullScreenCover(isPresented: $showLiveVoiceModal) {
+            GeminiLiveVoiceOverlay(
+                chatStore: chatStore,
+                gateway: gateway,
+                voice: voice
+            ) {
+                showLiveVoiceModal = false
+                if chatStore.preferences.keepAliveInBackground {
+                    gateway.backgroundKeeper.ensureRunning()
+                }
             }
         }
         .onDisappear {
@@ -827,8 +956,19 @@ struct GeminiChatMainView: View {
 
             Spacer(minLength: 4)
 
-            // Real-time RUB API spend pill (ticks live during streaming!)
+            // Real-time RUB API spend / sub2api Subscription / CloudCompute Balance pill
             if !ready.isEmpty {
+                let isSub2Active = (conv?.provider.lowercased() == "sub2api" && gateway.keyStore.sub2apiIsSubscription)
+                let pillText: String = {
+                    if isSub2Active {
+                        if let bal = netHealth.providerBalances[.sub2api], bal.ok {
+                            return "Подп."
+                        }
+                        return "0 ₽"
+                    }
+                    return AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub)
+                }()
+
                 Button {
                     isComposerFocused = false
                     dismissMobileKeyboard()
@@ -840,17 +980,17 @@ struct GeminiChatMainView: View {
                                 .fill(Color.green)
                                 .frame(width: 6, height: 6)
                         }
-                        Text(AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub))
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(chatStore.isStreaming ? .green : .white.opacity(0.84))
+                        Text(pillText)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(isSub2Active ? .cyan : (chatStore.isStreaming ? .green : .white.opacity(0.84)))
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .background(chatStore.isStreaming ? Color.green.opacity(0.14) : theme.pill)
+                    .background(isSub2Active ? Color.cyan.opacity(0.14) : (chatStore.isStreaming ? Color.green.opacity(0.14) : theme.pill))
                     .overlay(
                         Capsule().stroke(
-                            chatStore.isStreaming ? Color.green.opacity(0.45) : theme.border,
+                            isSub2Active ? Color.cyan.opacity(0.42) : (chatStore.isStreaming ? Color.green.opacity(0.45) : theme.border),
                             lineWidth: 1
                         )
                     )
@@ -878,8 +1018,28 @@ struct GeminiChatMainView: View {
                         .clipShape(Circle())
                 }
             } else {
-                // Gemini-style combined pill: New Chat + More menu
+                // Gemini-style combined pill: subtle Compress icon + New Chat + More menu
                 HStack(spacing: 0) {
+                    if (conv?.messages.count ?? 0) >= 4 {
+                        Button {
+                            isComposerFocused = false
+                            dismissMobileKeyboard()
+                            chatStore.compressActiveChat(router: gateway.router)
+                        } label: {
+                            if chatStore.isCompressingChat {
+                                ProgressView()
+                                    .scaleEffect(0.65)
+                                    .frame(width: 34, height: 38)
+                            } else {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundColor(chatStore.shouldRecommendCompression ? theme.accentBlue : .white.opacity(0.72))
+                                    .frame(width: 34, height: 38)
+                            }
+                        }
+                        .disabled(chatStore.isStreaming || chatStore.isCompressingChat)
+                    }
+
                     Button {
                         isComposerFocused = false
                         dismissMobileKeyboard()
@@ -1195,21 +1355,17 @@ struct GeminiChatMainView: View {
                             .clipShape(Circle())
                     }
                 } else {
-                    // Signature Gemini cobalt-blue waveform circle when empty
+                    // Signature Gemini cobalt-blue waveform circle launches Hands-Free Live Voice mode!
                     Button {
-                        voice.toggleListening { transcript in
-                            inputText = transcript
-                        }
+                        isComposerFocused = false
+                        dismissMobileKeyboard()
+                        showLiveVoiceModal = true
                     } label: {
-                        Image(systemName: voice.isListening ? "stop.fill" : "waveform")
+                        Image(systemName: "waveform")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .background(
-                                voice.isListening
-                                    ? Color.red.opacity(0.88)
-                                    : theme.accentBlue
-                            )
+                            .background(theme.accentBlue)
                             .clipShape(Circle())
                     }
                 }
@@ -1861,6 +2017,226 @@ private struct GeneratedImageFullscreenView: View {
     }
 }
 
+// MARK: - Hands-Free Live Voice Mode (Gemini / ChatGPT Live Style)
+
+private struct GeminiLiveVoiceOverlay: View {
+    @ObservedObject var chatStore: MobileChatStore
+    @ObservedObject var gateway: LocalGatewayServer
+    @ObservedObject var voice: MobileVoiceManager
+    let onClose: () -> Void
+
+    @State private var isMuted = false
+    @State private var liveStateText = "Слушаю…"
+    @State private var transcript = ""
+    @State private var pulse = false
+    @State private var awaitingAssistantReply = false
+
+    private func startListeningCycle() {
+        guard !isMuted else {
+            liveStateText = "Микрофон на паузе"
+            return
+        }
+        transcript = ""
+        liveStateText = "Слушаю…"
+        voice.startLiveListening(
+            onTranscript: { text in
+                transcript = text
+            },
+            onSilenceAutoSend: { finalPrompt in
+                guard !finalPrompt.isEmpty else { return }
+                liveStateText = "Думаю…"
+                awaitingAssistantReply = true
+                chatStore.send(prompt: finalPrompt, router: gateway.router)
+            }
+        )
+    }
+
+    var body: some View {
+        let lastAssistantText = chatStore.activeConversation?.messages.last(where: { $0.role == "assistant" })?.content ?? ""
+
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            RadialGradient(
+                colors: [
+                    (voice.isSpeaking ? Color.cyan : (chatStore.isStreaming ? Color.purple : Color(red: 0.22, green: 0.44, blue: 0.98))).opacity(0.32),
+                    Color.clear
+                ],
+                center: .center,
+                startRadius: 20,
+                endRadius: 240
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 24) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(voice.isListening ? Color.green : (voice.isSpeaking ? Color.cyan : Color.purple))
+                            .frame(width: 8, height: 8)
+                        Text("Aether Live")
+                            .font(.headline.weight(.semibold))
+                            .foregroundColor(.white)
+                    }
+                    Spacer()
+                    Button {
+                        voice.stopListening()
+                        voice.stopSpeaking()
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Circle())
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+
+                Spacer()
+
+                // Animated luminous Live Orb
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: voice.isSpeaking
+                                    ? [Color.cyan, Color(red: 0.22, green: 0.44, blue: 0.98)]
+                                    : (chatStore.isStreaming
+                                        ? [Color.purple, Color(red: 0.32, green: 0.58, blue: 1.0)]
+                                        : [Color(red: 0.22, green: 0.44, blue: 0.98), Color(red: 0.42, green: 0.34, blue: 0.96)]),
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: pulse ? 154 : 132, height: pulse ? 154 : 132)
+                        .blur(radius: 26)
+                        .opacity(0.65)
+
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 118, height: 118)
+                        .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1.5))
+
+                    GeminiSparkleIcon(size: 46)
+                }
+                .onTapGesture {
+                    if voice.isSpeaking {
+                        voice.stopSpeaking()
+                        startListeningCycle()
+                    } else if chatStore.isStreaming {
+                        chatStore.stopStreaming()
+                        awaitingAssistantReply = false
+                        startListeningCycle()
+                    } else if !voice.isListening {
+                        isMuted = false
+                        startListeningCycle()
+                    }
+                }
+
+                Text(liveStateText)
+                    .font(.title3.weight(.medium))
+                    .foregroundColor(.white)
+
+                if !transcript.isEmpty {
+                    Text(transcript)
+                        .font(.body)
+                        .foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .padding(.horizontal, 28)
+                } else if voice.isSpeaking && !lastAssistantText.isEmpty {
+                    Text(lastAssistantText)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(5)
+                        .padding(.horizontal, 28)
+                }
+
+                if let err = voice.errorMessage {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+
+                Spacer()
+
+                // Bottom Hands-Free Controls
+                HStack(spacing: 28) {
+                    Button {
+                        isMuted.toggle()
+                        if isMuted {
+                            voice.stopListening()
+                            liveStateText = "Микрофон на паузе"
+                        } else {
+                            startListeningCycle()
+                        }
+                    } label: {
+                        Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 22))
+                            .foregroundColor(isMuted ? .red : .white)
+                            .frame(width: 60, height: 60)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Circle())
+                    }
+
+                    Button {
+                        voice.stopListening()
+                        voice.stopSpeaking()
+                        if chatStore.isStreaming { chatStore.stopStreaming() }
+                        onClose()
+                    } label: {
+                        Image(systemName: "phone.down.fill")
+                            .font(.system(size: 22))
+                            .foregroundColor(.white)
+                            .frame(width: 66, height: 66)
+                            .background(Color.red.opacity(0.9))
+                            .clipShape(Circle())
+                    }
+                }
+                .padding(.bottom, 36)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+            voice.onSpeechFinished = {
+                if !isMuted {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        startListeningCycle()
+                    }
+                }
+            }
+            startListeningCycle()
+        }
+        .onDisappear {
+            voice.onSpeechFinished = nil
+            voice.stopListening()
+            voice.stopSpeaking()
+        }
+        .onChange(of: chatStore.isStreaming) { streaming in
+            if !streaming && awaitingAssistantReply {
+                awaitingAssistantReply = false
+                if let last = chatStore.activeConversation?.messages.last,
+                   last.role == "assistant",
+                   !last.content.isEmpty {
+                    liveStateText = "Говорю…"
+                    voice.speak(messageId: last.id, text: last.content)
+                } else {
+                    startListeningCycle()
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Gemini Left Slide-Over Chat Drawer
 
 private struct GeminiLeftChatDrawer: View {
@@ -1873,17 +2249,21 @@ private struct GeminiLeftChatDrawer: View {
     let onOpenSettings: () -> Void
 
     @State private var searchText = ""
+    @State private var selectedFolderId: String = ""
     @State private var renamingConv: MobileConversation?
     @State private var renameDraft = ""
 
     private var filtered: [MobileConversation] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let list = chatStore.sortedConversations
-        guard !q.isEmpty else { return list }
-        return list.filter {
-            $0.title.lowercased().contains(q) ||
-            $0.messages.contains(where: { $0.content.lowercased().contains(q) })
+        let list = chatStore.sortedConversations.filter { conv in
+            if !selectedFolderId.isEmpty && conv.folderTag != selectedFolderId {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            return conv.title.lowercased().contains(q)
+                || conv.messages.contains(where: { $0.content.lowercased().contains(q) })
         }
+        return list
     }
 
     var body: some View {
@@ -1955,6 +2335,18 @@ private struct GeminiLeftChatDrawer: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
+
+            // Folder / Tag Filter Pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    drawerFolderPill(id: "", name: "Все", icon: "tray.full")
+                    ForEach(MobileChatFolder.all) { folder in
+                        drawerFolderPill(id: folder.id, name: folder.name, icon: folder.icon)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
 
             Divider().background(theme.border)
 
@@ -2063,6 +2455,26 @@ private struct GeminiLeftChatDrawer: View {
         }
     }
 
+    private func drawerFolderPill(id: String, name: String, icon: String) -> some View {
+        let active = selectedFolderId == id
+        return Button {
+            selectedFolderId = id
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(name)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundColor(active ? .black : .white.opacity(0.84))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(active ? Color.white : Color.white.opacity(0.08))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func drawerChatRow(_ conv: MobileConversation) -> some View {
         let isActive = chatStore.activeConversationId == conv.id
         return Button {
@@ -2076,10 +2488,21 @@ private struct GeminiLeftChatDrawer: View {
                         .foregroundColor(theme.accentBlue)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(conv.title)
-                        .font(.subheadline.weight(isActive ? .semibold : .regular))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(conv.title)
+                            .font(.subheadline.weight(isActive ? .semibold : .regular))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        if let folder = MobileChatFolder.find(conv.folderTag) {
+                            Text(folder.name)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(theme.accentBlue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(theme.accentBlue.opacity(0.18))
+                                .clipShape(Capsule())
+                        }
+                    }
                     let subtitleModel = conv.model.isEmpty ? conv.provider : (conv.model.split(separator: "/").last.map(String.init) ?? conv.model)
                     Text("\(subtitleModel) · \(conv.messages.count)")
                         .font(.system(.caption2, design: .monospaced))
@@ -2094,6 +2517,22 @@ private struct GeminiLeftChatDrawer: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
         .contextMenu {
+            Menu {
+                Button {
+                    chatStore.updateFolderTag(conv.id, tag: "")
+                } label: {
+                    Label("Без папки", systemImage: conv.folderTag.isEmpty ? "checkmark" : "folder")
+                }
+                ForEach(MobileChatFolder.all) { folder in
+                    Button {
+                        chatStore.updateFolderTag(conv.id, tag: folder.id)
+                    } label: {
+                        Label(folder.name, systemImage: conv.folderTag == folder.id ? "checkmark" : folder.icon)
+                    }
+                }
+            } label: {
+                Label("Папка / Тег", systemImage: "folder")
+            }
             Button {
                 chatStore.togglePin(conv.id)
             } label: {
@@ -2788,7 +3227,8 @@ struct MobileModelPickerSheet: View {
             providerRaw: card.provider.rawValue,
             modelId: targetModel.id,
             info: targetModel,
-            rubPerUsd: rubRate
+            rubPerUsd: rubRate,
+            sub2apiSubscription: gateway.keyStore.sub2apiIsSubscription
         )
         let hasSlider = card.isVariantMerged || card.isReasoningCapable
 
@@ -3164,6 +3604,52 @@ struct MobileSettingsAndGatewaySheet: View {
         NavigationStack {
             Form {
                 Section(
+                    header: Text("Баланс и лимиты API"),
+                    footer: Text("Баланс CloudCompute (/api/v1/usage), квоты sub2api (/v1/usage) и кредиты OpenRouter обновляются напрямую по вашим ключам.")
+                ) {
+                    let balanceTargets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { gateway.router.isReady($0) }
+                    if balanceTargets.isEmpty {
+                        Text("Подключите CloudCompute, sub2api или OpenRouter, чтобы видеть баланс и лимиты.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(balanceTargets, id: \.rawValue) { p in
+                            let bal = netHealth.providerBalances[p]
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(p.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text(bal?.headline ?? "Загрузка…")
+                                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                        .foregroundColor(bal?.isSubscription == true ? .cyan : (bal?.ok == true ? .green : .secondary))
+                                }
+                                if let detail = bal?.detail, !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        Button {
+                            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if netHealth.isLoadingBalances {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text("Обновить баланс и лимиты")
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                    }
+                }
+
+                Section(
                     header: Text("Интернет и Пинг API"),
                     footer: Text("Проверяет реальный доступ в интернет (включая VPN) и измеряет задержку до каждого подключённого API.")
                 ) {
@@ -3210,10 +3696,16 @@ struct MobileSettingsAndGatewaySheet: View {
                         }
                     }
 
+                    Toggle("Автопинг всех моделей при запуске", isOn: $chatStore.preferences.autoPingOnLaunch)
+                        .onChange(of: chatStore.preferences.autoPingOnLaunch) { _ in
+                            chatStore.savePreferences()
+                        }
+
                     HStack(spacing: 12) {
                         Button {
                             netHealth.checkInternetReachability()
                             netHealth.pingAllReadyProviders(router: gateway.router)
+                            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
                         } label: {
                             HStack(spacing: 6) {
                                 if netHealth.isPingingAPIs || netHealth.isCheckingInternet {
@@ -3279,6 +3771,28 @@ struct MobileSettingsAndGatewaySheet: View {
                         .onChange(of: chatStore.preferences.strictTokenSaver) { _ in
                             chatStore.savePreferences()
                         }
+
+                    let modelStats = chatStore.sortedModelSpendStats
+                    if !modelStats.isEmpty {
+                        DisclosureGroup("Статистика по моделям (\(modelStats.count))") {
+                            ForEach(modelStats.prefix(20)) { stat in
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(stat.model.split(separator: "/").last.map(String.init) ?? stat.model)
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                        Text("\(stat.provider) · \(stat.requests) запр. · \(formatCompactTokens(stat.tokens)) ток.")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(stat.isSubscription ? "Подписка" : AetherModelInfo.formatRubPrice(stat.costRub))
+                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                        .foregroundColor(stat.isSubscription ? .cyan : .green)
+                                }
+                            }
+                        }
+                    }
 
                     Button(role: .destructive) {
                         chatStore.resetSpendStats()
@@ -3535,6 +4049,15 @@ struct MobileSettingsAndGatewaySheet: View {
                         }
                 }
 
+                Section(
+                    header: Text("Быстрый запуск (Action Button / Siri)"),
+                    footer: Text("Добавьте действие «Открыть URL» в приложении «Команды» на iPhone и назначьте его на кнопку Action Button.")
+                ) {
+                    endpointCopyRow(label: "Голосовой Live", value: "aether://live", accentGreen: true)
+                    endpointCopyRow(label: "Новый чат", value: "aether://new", accentGreen: false)
+                    endpointCopyRow(label: "Быстрый вопрос", value: "aether://ask?q=Привет", accentGreen: false)
+                }
+
                 Section("Данные") {
                     Button(role: .destructive) {
                         chatStore.clearAllChats()
@@ -3615,6 +4138,7 @@ struct KeychainKeysSheet: View {
     @State private var sub2apiGroup = ""
     @State private var sub2apiCompatHeaders = true
     @State private var sub2apiNativeSearch = false
+    @State private var sub2apiIsSubscription = true
     @State private var customURL = ""
     @State private var customModel = ""
     @State private var pin = ""
@@ -3634,7 +4158,8 @@ struct KeychainKeysSheet: View {
             protocolMode: sub2apiProtocol,
             group: sub2apiGroup,
             compatHeaders: sub2apiCompatHeaders,
-            nativeSearch: sub2apiNativeSearch
+            nativeSearch: sub2apiNativeSearch,
+            isSubscription: sub2apiIsSubscription
         )
         gateway.keyStore.setCustomEndpoint(baseURL: customURL, defaultModel: customModel)
         gateway.keyStore.setGatewayPin(pin)
@@ -3744,6 +4269,9 @@ struct KeychainKeysSheet: View {
                                         .autocorrectionDisabled(true)
                                         .font(.system(.caption, design: .monospaced))
 
+                                    Toggle("Подписочный режим (0 ₽, не считать деньги)", isOn: $sub2apiIsSubscription)
+                                        .font(.caption)
+
                                     Toggle("Совместимые заголовки (Claude + Gemini)", isOn: $sub2apiCompatHeaders)
                                         .font(.caption)
 
@@ -3811,6 +4339,7 @@ struct KeychainKeysSheet: View {
                 sub2apiGroup = gateway.keyStore.sub2apiGroup
                 sub2apiCompatHeaders = gateway.keyStore.sub2apiCompatHeaders
                 sub2apiNativeSearch = gateway.keyStore.sub2apiNativeSearch
+                sub2apiIsSubscription = gateway.keyStore.sub2apiIsSubscription
                 customURL = gateway.keyStore.customBaseURL
                 customModel = gateway.keyStore.customDefaultModel
                 pin = gateway.keyStore.gatewayPin

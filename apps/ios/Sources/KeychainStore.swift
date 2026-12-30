@@ -159,6 +159,7 @@ final class KeychainStore {
     private let sub2apiGroupAccount = "sub2api.group"
     private let sub2apiCompatHeadersAccount = "sub2api.compatHeaders"
     private let sub2apiWebSearchAccount = "sub2api.webSearch"
+    private let sub2apiSubscriptionAccount = "sub2api.isSubscription"
     private let pinAccount = "gateway.pin"
 
     func readString(account: String) -> String {
@@ -227,13 +228,19 @@ final class KeychainStore {
         return v == "1" || v.lowercased() == "true"
     }
 
+    var sub2apiIsSubscription: Bool {
+        let v = readString(account: sub2apiSubscriptionAccount)
+        return v.isEmpty ? true : (v == "1" || v.lowercased() == "true")
+    }
+
     func setSub2APIConfig(
         baseURL: String,
         defaultModel: String,
         protocolMode: Sub2APIProtocolMode,
         group: String,
         compatHeaders: Bool,
-        nativeSearch: Bool
+        nativeSearch: Bool,
+        isSubscription: Bool = true
     ) {
         writeString(baseURL, account: sub2apiBaseURLAccount)
         writeString(defaultModel, account: sub2apiModelAccount)
@@ -241,6 +248,7 @@ final class KeychainStore {
         writeString(group, account: sub2apiGroupAccount)
         writeString(compatHeaders ? "1" : "0", account: sub2apiCompatHeadersAccount)
         writeString(nativeSearch ? "1" : "0", account: sub2apiWebSearchAccount)
+        writeString(isSubscription ? "1" : "0", account: sub2apiSubscriptionAccount)
     }
 
     func runtimeRawKeys(for provider: AetherProvider) -> String {

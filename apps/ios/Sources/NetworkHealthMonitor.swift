@@ -23,6 +23,17 @@ struct ProviderPingResult: Identifiable {
     }
 }
 
+struct ProviderBalanceInfo: Identifiable {
+    let provider: AetherProvider
+    let headline: String
+    let detail: String
+    let isSubscription: Bool
+    let ok: Bool
+    let checkedAt: Date
+
+    var id: String { provider.rawValue }
+}
+
 final class NetworkHealthMonitor: ObservableObject {
     @Published var isOnline: Bool = true
     @Published var connectionType: String = "Проверка..."
@@ -30,7 +41,9 @@ final class NetworkHealthMonitor: ObservableObject {
     @Published var internetLatencyMs: Int? = nil
     @Published var isCheckingInternet: Bool = false
     @Published var isPingingAPIs: Bool = false
+    @Published var isLoadingBalances: Bool = false
     @Published var providerPings: [AetherProvider: ProviderPingResult] = [:]
+    @Published var providerBalances: [AetherProvider: ProviderBalanceInfo] = [:]
     @Published var modelProbes: [String: ModelProbeResult] = [:]
     @Published var isProbingModels: Bool = false
     @Published var probeProgressText: String = ""
@@ -327,6 +340,248 @@ final class NetworkHealthMonitor: ObservableObject {
                 self.probeProgressText = ""
             }
         }
+    }
+
+    func autoPingAllProviders(
+        providers: [AetherProvider],
+        modelsByProvider: [AetherProvider: [AetherModelInfo]],
+        router: ProviderRouter
+    ) {
+        guard !providers.isEmpty else { return }
+        probeTask?.cancel()
+
+        var pairs: [(AetherProvider, String)] = []
+        var seen = Set<String>()
+        for p in providers {
+            let list = (modelsByProvider[p]?.isEmpty == false ? modelsByProvider[p]! : router.fallbackModels(for: p))
+            for m in list {
+                let k = "\(p.rawValue)::\(m.id)"
+                if !seen.contains(k) {
+                    seen.insert(k)
+                    pairs.append((p, m.id))
+                }
+            }
+        }
+        guard !pairs.isEmpty else { return }
+
+        DispatchQueue.main.async {
+            self.isProbingModels = true
+            self.probeProgressText = "0 / \(pairs.count)"
+        }
+
+        probeTask = Task { [weak self] in
+            guard let self = self else { return }
+            let total = pairs.count
+            var done = 0
+            var idx = 0
+            var rateLimitByProvider: [AetherProvider: Int] = [:]
+
+            while idx < total && !Task.isCancelled {
+                let end = min(idx + 3, total)
+                let slice = Array(pairs[idx..<end]).filter { (rateLimitByProvider[$0.0] ?? 0) < 3 }
+                if !slice.isEmpty {
+                    var chunkResults: [ModelProbeResult] = []
+                    await withTaskGroup(of: ModelProbeResult.self) { group in
+                        for (prov, mId) in slice {
+                            group.addTask {
+                                await router.probeModelMicroPing(provider: prov, model: mId)
+                            }
+                        }
+                        for await r in group {
+                            chunkResults.append(r)
+                        }
+                    }
+
+                    for r in chunkResults {
+                        if let p = AetherProvider(rawValue: r.provider) {
+                            if r.httpStatus == 429 {
+                                rateLimitByProvider[p] = (rateLimitByProvider[p] ?? 0) + 1
+                            } else {
+                                rateLimitByProvider[p] = 0
+                            }
+                        }
+                    }
+
+                    done += slice.count
+                    DispatchQueue.main.async {
+                        for r in chunkResults {
+                            self.modelProbes[r.id] = r
+                        }
+                        self.probeProgressText = "\(done) / \(total)"
+                        self.saveModelProbes()
+                    }
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                } else {
+                    done += (end - idx)
+                }
+                idx = end
+            }
+
+            DispatchQueue.main.async {
+                self.isProbingModels = false
+                self.probeProgressText = ""
+            }
+        }
+    }
+
+    // MARK: - Live Balance & Quota Fetcher (CloudCompute / sub2api / OpenRouter)
+
+    func refreshAllBalances(router: ProviderRouter, rubPerUsd: Double) {
+        let targets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { router.isReady($0) }
+        guard !targets.isEmpty else { return }
+        DispatchQueue.main.async { self.isLoadingBalances = true }
+        Task { [weak self] in
+            guard let self = self else { return }
+            await withTaskGroup(of: ProviderBalanceInfo?.self) { group in
+                for p in targets {
+                    group.addTask {
+                        await self.fetchBalance(for: p, router: router, rubPerUsd: rubPerUsd)
+                    }
+                }
+                for await info in group {
+                    if let info = info {
+                        DispatchQueue.main.async {
+                            self.providerBalances[info.provider] = info
+                        }
+                    }
+                }
+            }
+            DispatchQueue.main.async { self.isLoadingBalances = false }
+        }
+    }
+
+    func fetchBalance(for provider: AetherProvider, router: ProviderRouter, rubPerUsd: Double) async -> ProviderBalanceInfo? {
+        let keys = router.keyStore.effectiveKeys(for: provider)
+        guard let key = keys.first, !key.isEmpty else { return nil }
+
+        switch provider {
+        case .cloudcompute:
+            let endpoints = [
+                "https://app.cloudcompute.ru/api/v1/usage",
+                "https://app.cloudcompute.ru/api/v1/balance"
+            ]
+            for rawUrl in endpoints {
+                guard let url = URL(string: rawUrl) else { continue }
+                var req = URLRequest(url: url)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                guard let (data, resp) = try? await pingSession.data(for: req),
+                      let http = resp as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+                let bal = Self.findDouble(in: obj, keys: ["balance_rub", "balance", "remaining_rub", "remaining", "credit", "credits"])
+                let spent = Self.findDouble(in: obj, keys: ["spent_rub", "spent", "total_cost", "cost_rub", "month_spent", "usage_rub", "total_spent"])
+                if let b = bal {
+                    let head = AetherModelInfo.formatRubPrice(b)
+                    let det = spent.map { "За период: \(AetherModelInfo.formatRubPrice($0))" } ?? "Баланс CloudCompute"
+                    return ProviderBalanceInfo(provider: .cloudcompute, headline: head, detail: det, isSubscription: false, ok: true, checkedAt: Date())
+                }
+                if let sp = spent {
+                    return ProviderBalanceInfo(provider: .cloudcompute, headline: "Потрачено \(AetherModelInfo.formatRubPrice(sp))", detail: "По данным /api/v1/usage", isSubscription: false, ok: true, checkedAt: Date())
+                }
+            }
+            return ProviderBalanceInfo(provider: .cloudcompute, headline: "Ключ активен", detail: "Нет данных баланса в /usage", isSubscription: false, ok: false, checkedAt: Date())
+
+        case .sub2api:
+            let base = router.normalizedBaseURL(for: .sub2api)
+            let isSub = router.keyStore.sub2apiIsSubscription
+            guard !base.isEmpty else { return nil }
+            let endpoints = [
+                "\(base)/usage",
+                "\(base)/dashboard/billing/subscription"
+            ]
+            for rawUrl in endpoints {
+                guard let url = URL(string: rawUrl) else { continue }
+                var req = URLRequest(url: url)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                let grp = router.keyStore.sub2apiGroup
+                if !grp.isEmpty { req.setValue(grp, forHTTPHeaderField: "X-Group") }
+                guard let (data, resp) = try? await pingSession.data(for: req),
+                      let http = resp as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+                let remaining = Self.findDouble(in: obj, keys: ["remaining", "balance", "remaining_quota", "hard_limit_usd", "quota_remaining"])
+                let used = Self.findDouble(in: obj, keys: ["used", "usage", "total_usage", "daily_used", "window_used"])
+                let limit = Self.findDouble(in: obj, keys: ["limit", "daily_limit", "window_limit", "quota_limit", "total"])
+                let unit = (obj["unit"] as? String) ?? ((obj["quota"] as? [String: Any])?["unit"] as? String) ?? ""
+
+                var parts: [String] = []
+                if let u = used, let l = limit, l > 0 {
+                    let pct = min(100, Int(((u / l) * 100.0).rounded()))
+                    parts.append("Лимит: \(pct)% (\(Self.fmtCompact(u))/\(Self.fmtCompact(l))\(unit.isEmpty ? "" : " \(unit)"))")
+                } else if let r = remaining {
+                    parts.append("Остаток: \(Self.fmtCompact(r))\(unit.isEmpty ? "" : " \(unit)")")
+                } else if let u = used {
+                    parts.append("Использовано: \(Self.fmtCompact(u))\(unit.isEmpty ? "" : " \(unit)")")
+                }
+                let head = isSub ? "Подписка (0 ₽)" : (parts.first ?? "sub2api OK")
+                let det = parts.isEmpty ? "Подписка активна" : parts.joined(separator: " · ")
+                return ProviderBalanceInfo(provider: .sub2api, headline: head, detail: det, isSubscription: isSub, ok: true, checkedAt: Date())
+            }
+            return ProviderBalanceInfo(
+                provider: .sub2api,
+                headline: isSub ? "Подписка (0 ₽)" : "sub2api",
+                detail: isSub ? "Без списания ₽ · лимиты не отданы /usage" : "Эндпоинт /usage недоступен",
+                isSubscription: isSub,
+                ok: isSub,
+                checkedAt: Date()
+            )
+
+        case .openrouter:
+            guard let url = URL(string: "https://openrouter.ai/api/v1/credits") else { return nil }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await pingSession.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let d = obj["data"] as? [String: Any] {
+                let total = Self.findDouble(in: d, keys: ["total_credits"]) ?? 0
+                let used = Self.findDouble(in: d, keys: ["total_usage"]) ?? 0
+                let remUsd = max(0, total - used)
+                let remRub = remUsd * rubPerUsd
+                return ProviderBalanceInfo(
+                    provider: .openrouter,
+                    headline: "\(AetherModelInfo.formatRubPrice(remRub)) ($\(String(format: "%.2f", remUsd)))",
+                    detail: "Потрачено: $\(String(format: "%.2f", used)) / $\(String(format: "%.2f", total))",
+                    isSubscription: false,
+                    ok: true,
+                    checkedAt: Date()
+                )
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    private static func fmtCompact(_ v: Double) -> String {
+        if v >= 1000 { return String(format: "%.0f", v) }
+        if v >= 10 { return String(format: "%.1f", v) }
+        return String(format: "%.2f", v)
+    }
+
+    private static func findDouble(in dict: [String: Any], keys: [String]) -> Double? {
+        for k in keys {
+            if let v = dict[k] {
+                if let d = v as? Double { return d }
+                if let n = v as? NSNumber { return n.doubleValue }
+                if let s = v as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return d }
+            }
+        }
+        for (_, val) in dict {
+            if let nested = val as? [String: Any], let found = findDouble(in: nested, keys: keys) {
+                return found
+            }
+        }
+        return nil
     }
 
     func cancelModelProbing() {

@@ -58,6 +58,34 @@ struct MobilePersona: Identifiable {
     }
 }
 
+struct MobileChatFolder: Identifiable {
+    let id: String
+    let name: String
+    let icon: String
+
+    static let all: [MobileChatFolder] = [
+        MobileChatFolder(id: "study", name: "Учёба", icon: "book.closed"),
+        MobileChatFolder(id: "code", name: "Код", icon: "chevron.left.forwardslash.chevron.right"),
+        MobileChatFolder(id: "images", name: "Картинки", icon: "photo"),
+        MobileChatFolder(id: "personal", name: "Личное", icon: "person")
+    ]
+
+    static func find(_ id: String) -> MobileChatFolder? {
+        all.first(where: { $0.id == id })
+    }
+}
+
+struct ModelSpendStat: Codable, Identifiable {
+    let provider: String
+    let model: String
+    var requests: Int
+    var tokens: Int
+    var costRub: Double
+    var isSubscription: Bool
+
+    var id: String { "\(provider)::\(model)" }
+}
+
 struct MobileChatPreferences: Codable {
     var temperature: Double = 0.4
     var defaultPersonaId: String = "universal"
@@ -79,6 +107,8 @@ struct MobileChatPreferences: Codable {
     var memoryEnabled: Bool = true
     var userMemoryFacts: [String] = []
     var strictTokenSaver: Bool = false
+    var autoPingOnLaunch: Bool = true
+    var modelSpendStats: [String: ModelSpendStat] = [:]
 
     init() {}
 
@@ -103,6 +133,8 @@ struct MobileChatPreferences: Codable {
         case memoryEnabled
         case userMemoryFacts
         case strictTokenSaver
+        case autoPingOnLaunch
+        case modelSpendStats
     }
 
     init(from decoder: Decoder) throws {
@@ -127,6 +159,8 @@ struct MobileChatPreferences: Codable {
         memoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? true
         userMemoryFacts = try c.decodeIfPresent([String].self, forKey: .userMemoryFacts) ?? []
         strictTokenSaver = try c.decodeIfPresent(Bool.self, forKey: .strictTokenSaver) ?? false
+        autoPingOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoPingOnLaunch) ?? true
+        modelSpendStats = try c.decodeIfPresent([String: ModelSpendStat].self, forKey: .modelSpendStats) ?? [:]
     }
 }
 
@@ -156,6 +190,9 @@ struct MobileConversation: Codable, Identifiable {
     var model: String
     var personaId: String
     var reasoningEffort: String
+    var folderTag: String
+    var compressedSummary: String
+    var summaryDismissedAtCount: Int
     var messages: [MobileChatMessage]
     let createdAt: Int64
     var updatedAt: Int64
@@ -168,6 +205,9 @@ struct MobileConversation: Codable, Identifiable {
         model: String,
         personaId: String,
         reasoningEffort: String = "auto",
+        folderTag: String = "",
+        compressedSummary: String = "",
+        summaryDismissedAtCount: Int = 0,
         messages: [MobileChatMessage],
         createdAt: Int64,
         updatedAt: Int64
@@ -179,13 +219,16 @@ struct MobileConversation: Codable, Identifiable {
         self.model = model
         self.personaId = personaId
         self.reasoningEffort = reasoningEffort
+        self.folderTag = folderTag
+        self.compressedSummary = compressedSummary
+        self.summaryDismissedAtCount = summaryDismissedAtCount
         self.messages = messages
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, pinned, provider, model, personaId, reasoningEffort, messages, createdAt, updatedAt
+        case id, title, pinned, provider, model, personaId, reasoningEffort, folderTag, compressedSummary, summaryDismissedAtCount, messages, createdAt, updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -197,6 +240,9 @@ struct MobileConversation: Codable, Identifiable {
         model = try c.decode(String.self, forKey: .model)
         personaId = try c.decode(String.self, forKey: .personaId)
         reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort) ?? "auto"
+        folderTag = try c.decodeIfPresent(String.self, forKey: .folderTag) ?? ""
+        compressedSummary = try c.decodeIfPresent(String.self, forKey: .compressedSummary) ?? ""
+        summaryDismissedAtCount = try c.decodeIfPresent(Int.self, forKey: .summaryDismissedAtCount) ?? 0
         messages = try c.decode([MobileChatMessage].self, forKey: .messages)
         createdAt = try c.decode(Int64.self, forKey: .createdAt)
         updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
@@ -212,6 +258,7 @@ final class MobileChatStore: ObservableObject {
     @Published var isLoadingModels: Bool = false
     @Published var activeTurnLiveRub: Double = 0.0
     @Published var statusPhaseText: String = ""
+    @Published var isCompressingChat: Bool = false
 
     var onAssistantCompleted: ((String, String) -> Void)?
 
@@ -443,9 +490,103 @@ final class MobileChatStore: ObservableObject {
         preferences.todayDateKey = Self.todayKey()
         preferences.totalTokensSpent = 0
         preferences.totalRequestsCount = 0
+        preferences.modelSpendStats.removeAll()
         activeTurnLiveRub = 0.0
         savePreferences()
         haptic(.light)
+    }
+
+    var sortedModelSpendStats: [ModelSpendStat] {
+        preferences.modelSpendStats.values.sorted { lhs, rhs in
+            if lhs.costRub != rhs.costRub { return lhs.costRub > rhs.costRub }
+            return lhs.tokens > rhs.tokens
+        }
+    }
+
+    func updateFolderTag(_ convId: String, tag: String) {
+        guard let idx = conversations.firstIndex(where: { $0.id == convId }) else { return }
+        conversations[idx].folderTag = tag
+        saveConversations()
+        haptic(.light)
+    }
+
+    /// Recommends compression after 10 messages, and then every +5 messages if skipped!
+    var shouldRecommendCompression: Bool {
+        guard !isStreaming, !isCompressingChat, let conv = activeConversation else { return false }
+        let count = conv.messages.count
+        if count < 10 { return false }
+        if conv.summaryDismissedAtCount == 0 {
+            return true
+        }
+        return count >= (conv.summaryDismissedAtCount + 5)
+    }
+
+    func dismissCompressionRecommendation() {
+        guard let idx = activeIndex() else { return }
+        conversations[idx].summaryDismissedAtCount = conversations[idx].messages.count
+        saveConversations()
+    }
+
+    func compressActiveChat(router: ProviderRouter) {
+        guard !isStreaming, !isCompressingChat, let idx = activeIndex() else { return }
+        let conv = conversations[idx]
+        guard conv.messages.count >= 4 else { return }
+
+        let convId = conv.id
+        let keepTail = min(2, conv.messages.count)
+        let olderMessages = Array(conv.messages.dropLast(keepTail))
+        let existingSummary = conv.compressedSummary
+        let providerRaw = conv.provider.hasPrefix("account:") ? "auto" : conv.provider
+        let model = conv.provider.hasPrefix("account:") ? "" : conv.model
+
+        var transcriptLines: [String] = []
+        if !existingSummary.isEmpty {
+            transcriptLines.append("Прошлый конспект:\n\(existingSummary)")
+        }
+        for m in olderMessages {
+            let who = m.role == "user" ? "Пользователь" : "Ассистент"
+            let body = String(m.content.prefix(1200))
+            if !body.isEmpty { transcriptLines.append("\(who): \(body)") }
+        }
+        let compressPrompt = "Сожми историю диалога ниже в очень краткий, точный конспект (5–8 пунктов: ключевые факты, решения, код, формулы и контекст задачи) на языке диалога, без вводных фраз:\n\n" + transcriptLines.joined(separator: "\n")
+
+        isCompressingChat = true
+        haptic(.light)
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let res = try await router.streamCompletion(
+                    providerRaw: providerRaw,
+                    model: model,
+                    systemPrompt: "Ты сжимаешь историю диалога для экономии токенов. Сохраняй только важные факты и контекст.",
+                    messages: [WireChatMessage(role: "user", content: compressPrompt, images: nil)],
+                    temperature: 0.2,
+                    reasoningEffort: nil,
+                    enableWebSearch: false,
+                    maxTokens: 700
+                ) { _ in }
+
+                let summaryText = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async {
+                    if !summaryText.isEmpty,
+                       let cIdx = self.conversations.firstIndex(where: { $0.id == convId }) {
+                        let tail = Array(self.conversations[cIdx].messages.suffix(keepTail))
+                        self.conversations[cIdx].compressedSummary = summaryText
+                        self.conversations[cIdx].summaryDismissedAtCount = 0
+                        self.conversations[cIdx].messages = tail
+                        self.conversations[cIdx].updatedAt = self.nowMs()
+                        self.saveConversations()
+                        self.haptic(.soft)
+                    }
+                    self.isCompressingChat = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.isCompressingChat = false
+                }
+            }
+        }
     }
 
     func addMemoryFact(_ raw: String) {
@@ -558,6 +699,10 @@ final class MobileChatStore: ObservableObject {
             let memList = preferences.userMemoryFacts.prefix(strictSaver ? 5 : 20).joined(separator: "; ")
             sysParts.append("Память о пользователе: \(memList)")
         }
+        let prevSummary = conversations[convIdx].compressedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prevSummary.isEmpty {
+            sysParts.append("Краткий конспект предыдущей части диалога:\n\(prevSummary)")
+        }
         let systemPrompt = sysParts.joined(separator: "\n")
 
         if conversations[convIdx].messages.isEmpty {
@@ -651,6 +796,7 @@ final class MobileChatStore: ObservableObject {
         let imageTokenPenalty = wireMessages.reduce(0) { $0 + (($1.images?.count ?? 0) * 650) }
         let estPromptTokens = max(1, Int(ceil(Double(estPromptChars) / 3.5))) + imageTokenPenalty
         let rubRate = preferences.rubPerUsd > 0 ? preferences.rubPerUsd : 92.0
+        let sub2apiIsSub = router.keyStore.sub2apiIsSubscription
         let initialModelInfo = modelInfo(providerRaw: providerRaw, modelId: model, router: router)
 
         let temp = preferences.temperature
@@ -674,6 +820,10 @@ final class MobileChatStore: ObservableObject {
                 let pTok = exactPromptToks ?? estPromptTokens
                 let estComp = max(0, Int(ceil(Double(liveContentChars + liveReasoningChars) / 3.5)))
                 let cTok = exactCompToks ?? estComp
+                // Never bill RUB when using sub2api in Subscription mode!
+                if resolvedProviderRaw.lowercased() == "sub2api" && sub2apiIsSub {
+                    return (0.0, pTok, cTok)
+                }
                 if let usd = exactUsdCost, usd >= 0 {
                     return (usd * rubRate, pTok, cTok)
                 }
@@ -681,14 +831,16 @@ final class MobileChatStore: ObservableObject {
                 let rates = AetherModelInfo.effectiveRatesPerMillion(
                     providerRaw: resolvedProviderRaw,
                     modelId: resolvedModelId,
-                    info: info
+                    info: info,
+                    sub2apiSubscription: sub2apiIsSub
                 )
                 let tokenUsd = (Double(pTok) / 1_000_000.0) * rates.input + (Double(cTok) / 1_000_000.0) * rates.output
                 if generatedImgCount > 0 {
                     let perImgUsd = AetherModelInfo.effectiveImagePriceUsd(
                         providerRaw: resolvedProviderRaw,
                         modelId: resolvedModelId,
-                        info: info
+                        info: info,
+                        sub2apiSubscription: sub2apiIsSub
                     )
                     let minImgUsd = (Double(pTok) / 1_000_000.0) * rates.input + Double(generatedImgCount) * perImgUsd
                     return (max(tokenUsd, minImgUsd) * rubRate, pTok, cTok)
@@ -832,6 +984,23 @@ final class MobileChatStore: ObservableObject {
                         self.preferences.totalSpendRub += calc.rub
                         self.preferences.totalTokensSpent += (calc.pTok + calc.cTok)
                         self.preferences.totalRequestsCount += 1
+
+                        let statModel = resolvedModelId.isEmpty ? "default" : resolvedModelId
+                        let statKey = "\(resolvedProviderRaw)::\(statModel)"
+                        let isSubTurn = (resolvedProviderRaw.lowercased() == "sub2api" && sub2apiIsSub)
+                        var existing = self.preferences.modelSpendStats[statKey] ?? ModelSpendStat(
+                            provider: resolvedProviderRaw,
+                            model: statModel,
+                            requests: 0,
+                            tokens: 0,
+                            costRub: 0,
+                            isSubscription: isSubTurn
+                        )
+                        existing.requests += 1
+                        existing.tokens += (calc.pTok + calc.cTok)
+                        existing.costRub += calc.rub
+                        existing.isSubscription = isSubTurn
+                        self.preferences.modelSpendStats[statKey] = existing
                         self.savePreferences()
                     }
                 }

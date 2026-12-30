@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 // MARK: - LaTeX -> Clean Readable Unicode Math Converter
 
@@ -1013,14 +1014,38 @@ private struct MobileRichCodeCard: View {
     let border: Color
 
     @State private var copied = false
+    @State private var showHTMLPreview = false
+
+    private var supportsInteractivePreview: Bool {
+        let lang = language.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lang == "html" || lang == "htm" || lang == "svg" { return true }
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html") || trimmed.hasPrefix("<svg")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
                 Text(language.isEmpty ? "code" : language)
                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
                     .foregroundColor(.secondary)
                 Spacer()
+                if supportsInteractivePreview {
+                    Button {
+                        showHTMLPreview = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye.fill")
+                            Text("Превью")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(Color(red: 0.45, green: 0.72, blue: 1.0))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(red: 0.22, green: 0.44, blue: 0.98).opacity(0.20))
+                        .clipShape(Capsule())
+                    }
+                }
                 Button {
                     UIPasteboard.general.string = code
                     copied = true
@@ -1052,5 +1077,69 @@ private struct MobileRichCodeCard: View {
         .background(panelBg)
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(border, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 9))
+        .sheet(isPresented: $showHTMLPreview) {
+            MobileHTMLPreviewSheet(title: language.uppercased().isEmpty ? "HTML Preview" : language.uppercased(), rawCode: code)
+        }
+    }
+}
+
+private struct MobileHTMLWebView: UIViewRepresentable {
+    let html: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = false
+        web.backgroundColor = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1.0)
+        web.scrollView.backgroundColor = web.backgroundColor
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        uiView.loadHTMLString(html, baseURL: nil)
+    }
+}
+
+private struct MobileHTMLPreviewSheet: View {
+    let title: String
+    let rawCode: String
+    @Environment(\.dismiss) private var dismiss
+
+    private var wrappedHTML: String {
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.lowercased()
+        if low.hasPrefix("<!doctype") || low.hasPrefix("<html") {
+            return trimmed
+        }
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0" />
+        <style>
+          body { margin: 0; padding: 16px; background: #0d0e12; color: #f5f7fa; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; justify-content: center; align-items: flex-start; min-height: 100vh; box-sizing: border-box; }
+          svg { max-width: 100%; height: auto; }
+        </style>
+        </head>
+        <body>\(trimmed)</body>
+        </html>
+        """
+    }
+
+    var body: some View {
+        NavigationStack {
+            MobileHTMLWebView(html: wrappedHTML)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("Превью · \(title)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Готово") { dismiss() }
+                            .fontWeight(.semibold)
+                    }
+                }
+        }
+        .preferredColorScheme(.dark)
     }
 }

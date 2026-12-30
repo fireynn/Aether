@@ -7,12 +7,17 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
     @Published var isSpeaking: Bool = false
     @Published var speakingMessageId: String?
     @Published var errorMessage: String?
+    @Published var liveTranscript: String = ""
+
+    var onSpeechFinished: (() -> Void)?
 
     private let audioEngine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
+    private var silenceTimer: Timer?
+    private var onSilenceSend: ((String) -> Void)?
 
     override init() {
         super.init()
@@ -58,7 +63,34 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         }
     }
 
-    private func beginRecognition(onText: @escaping (String) -> Void) {
+    func startLiveListening(onTranscript: @escaping (String) -> Void, onSilenceAutoSend: @escaping (String) -> Void) {
+        errorMessage = nil
+        stopSpeaking()
+        onSilenceSend = onSilenceAutoSend
+        liveTranscript = ""
+
+        SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard authStatus == .authorized else {
+                    self.errorMessage = "Разрешите доступ к распознаванию речи в Настройках iOS."
+                    return
+                }
+                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        guard granted else {
+                            self.errorMessage = "Разрешите доступ к микрофону в Настройках iOS."
+                            return
+                        }
+                        self.beginRecognition(onText: onTranscript, autoSendOnSilence: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func beginRecognition(onText: @escaping (String) -> Void, autoSendOnSilence: Bool = false) {
         stopListening()
 
         let recognizer = speechRecognizer ?? SFSpeechRecognizer()
@@ -101,16 +133,39 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if let result = result {
-                    onText(result.bestTranscription.formattedString)
+                    let text = result.bestTranscription.formattedString
+                    self.liveTranscript = text
+                    onText(text)
+                    if autoSendOnSilence && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.silenceTimer?.invalidate()
+                        self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.7, repeats: false) { [weak self] _ in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.isListening else { return }
+                                let finalPrompt = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let cb = self.onSilenceSend
+                                self.stopListening()
+                                if !finalPrompt.isEmpty {
+                                    cb?(finalPrompt)
+                                }
+                            }
+                        }
+                    }
                 }
                 if err != nil || (result?.isFinal ?? false) {
+                    let finalPrompt = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cb = autoSendOnSilence ? self.onSilenceSend : nil
                     self.stopListening()
+                    if autoSendOnSilence && !finalPrompt.isEmpty && (result?.isFinal ?? false) {
+                        cb?(finalPrompt)
+                    }
                 }
             }
         }
     }
 
     func stopListening() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
@@ -181,6 +236,7 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         DispatchQueue.main.async {
             self.isSpeaking = false
             self.speakingMessageId = nil
+            self.onSpeechFinished?()
         }
     }
 

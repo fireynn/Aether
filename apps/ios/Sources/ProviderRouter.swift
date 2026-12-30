@@ -141,12 +141,16 @@ struct AetherModelInfo: Codable {
     static func effectiveRatesPerMillion(
         providerRaw: String,
         modelId: String,
-        info: AetherModelInfo?
+        info: AetherModelInfo?,
+        sub2apiSubscription: Bool = true
     ) -> (input: Double, output: Double) {
+        let p = providerRaw.lowercased()
+        if p == "sub2api" && sub2apiSubscription {
+            return (0, 0)
+        }
         if let inp = info?.promptPricePerMillion, let out = info?.completionPricePerMillion, inp >= 0, out >= 0 {
             return (inp, out)
         }
-        let p = providerRaw.lowercased()
         let m = modelId.lowercased()
         let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
         if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
@@ -187,12 +191,16 @@ struct AetherModelInfo: Codable {
     static func effectiveImagePriceUsd(
         providerRaw: String,
         modelId: String,
-        info: AetherModelInfo?
+        info: AetherModelInfo?,
+        sub2apiSubscription: Bool = true
     ) -> Double {
+        let p = providerRaw.lowercased()
+        if p == "sub2api" && sub2apiSubscription {
+            return 0
+        }
         if let explicit = info?.imagePriceUsd, explicit > 0 {
             return explicit
         }
-        let p = providerRaw.lowercased()
         let m = modelId.lowercased()
         let freeProviders: Set<String> = ["groq", "github", "cerebras", "sambanova", "huggingface", "nvidia"]
         if m.contains(":free") || m == "openrouter/free" || freeProviders.contains(p) {
@@ -213,15 +221,24 @@ struct AetherModelInfo: Codable {
         return String(format: "%.0f ₽", rub)
     }
 
-    static func formatRatesBadgeRub(providerRaw: String, modelId: String, info: AetherModelInfo?, rubPerUsd: Double) -> (badge: String, isFree: Bool) {
+    static func formatRatesBadgeRub(
+        providerRaw: String,
+        modelId: String,
+        info: AetherModelInfo?,
+        rubPerUsd: Double,
+        sub2apiSubscription: Bool = true
+    ) -> (badge: String, isFree: Bool) {
+        if providerRaw.lowercased() == "sub2api" && sub2apiSubscription {
+            return ("Подписка", true)
+        }
         if isImageGenerationModel(id: modelId, name: info?.name ?? "") {
-            let imgUsd = effectiveImagePriceUsd(providerRaw: providerRaw, modelId: modelId, info: info)
+            let imgUsd = effectiveImagePriceUsd(providerRaw: providerRaw, modelId: modelId, info: info, sub2apiSubscription: sub2apiSubscription)
             if imgUsd <= 0 {
                 return ("Бесплатно", true)
             }
             return ("~\(formatRubPrice(imgUsd * rubPerUsd))/карт.", false)
         }
-        let rates = effectiveRatesPerMillion(providerRaw: providerRaw, modelId: modelId, info: info)
+        let rates = effectiveRatesPerMillion(providerRaw: providerRaw, modelId: modelId, info: info, sub2apiSubscription: sub2apiSubscription)
         if rates.input == 0 && rates.output == 0 {
             return ("Бесплатно", true)
         }
@@ -918,11 +935,13 @@ final class ProviderRouter {
                         checkedAt: Date()
                     )
                 }
-                let dead = [403, 404, 405, 410, 501, 503].contains(code)
+                let dead = [403, 404, 405, 410, 500, 501, 502, 503, 504].contains(code)
                     || low.contains("not found")
                     || low.contains("does not exist")
                     || low.contains("unavailable")
                     || low.contains("deprecated")
+                    || low.contains("no available")
+                    || low.contains("unsupported")
                 return ModelProbeResult(
                     provider: provider.rawValue,
                     modelId: model,
@@ -939,11 +958,24 @@ final class ProviderRouter {
                 provider: provider.rawValue,
                 modelId: model,
                 ok: false,
-                isUnavailable: false,
+                isUnavailable: true,
                 latencyMs: ms,
                 httpStatus: nil,
                 workingProtocol: nil,
-                detail: "Ошибка",
+                detail: "Не отвечает",
+                checkedAt: Date()
+            )
+        } catch let urlErr as URLError {
+            let timedOutOrUnreachable = (urlErr.code == .timedOut || urlErr.code == .cannotConnectToHost || urlErr.code == .badServerResponse)
+            return ModelProbeResult(
+                provider: provider.rawValue,
+                modelId: model,
+                ok: false,
+                isUnavailable: timedOutOrUnreachable,
+                latencyMs: nil,
+                httpStatus: nil,
+                workingProtocol: nil,
+                detail: urlErr.code == .timedOut ? "Таймаут" : "Нет ответа",
                 checkedAt: Date()
             )
         } catch {
@@ -951,11 +983,11 @@ final class ProviderRouter {
                 provider: provider.rawValue,
                 modelId: model,
                 ok: false,
-                isUnavailable: false,
+                isUnavailable: true,
                 latencyMs: nil,
                 httpStatus: nil,
                 workingProtocol: nil,
-                detail: "Нет связи",
+                detail: "Не отвечает",
                 checkedAt: Date()
             )
         }
