@@ -10,14 +10,16 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
     @Published var liveTranscript: String = ""
 
     var onSpeechFinished: (() -> Void)?
+    var onMicrophoneActiveChanged: ((Bool) -> Void)?
 
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
     private var silenceTimer: Timer?
     private var onSilenceSend: ((String) -> Void)?
+    private var recognitionSessionId: Int = 0
 
     override init() {
         super.init()
@@ -92,30 +94,41 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
 
     private func beginRecognition(onText: @escaping (String) -> Void, autoSendOnSilence: Bool = false) {
         stopListening()
+        onMicrophoneActiveChanged?(true)
 
         let recognizer = speechRecognizer ?? SFSpeechRecognizer()
         guard let recognizer = recognizer, recognizer.isAvailable else {
+            onMicrophoneActiveChanged?(false)
             errorMessage = "Распознавание речи сейчас недоступно."
             return
         }
 
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
+            try session.setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
+            )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
+            onMicrophoneActiveChanged?(false)
             errorMessage = "Ошибка аудио-сессии: \(error.localizedDescription)"
             return
         }
+
+        // Recreate a clean AVAudioEngine so cached hardware formats after route changes never throw NSException
+        audioEngine = AVAudioEngine()
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
+        let hwFormat = inputNode.outputFormat(forBus: 0)
+        let tapFormat: AVAudioFormat? = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0) ? hwFormat : nil
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak request] buffer, _ in
             request?.append(buffer)
         }
 
@@ -128,10 +141,12 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
             return
         }
 
+        recognitionSessionId += 1
+        let currentSessionId = recognitionSessionId
         isListening = true
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, err in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.recognitionSessionId == currentSessionId else { return }
                 if let result = result {
                     let text = result.bestTranscription.formattedString
                     self.liveTranscript = text
@@ -140,7 +155,7 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
                         self.silenceTimer?.invalidate()
                         self.silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.7, repeats: false) { [weak self] _ in
                             DispatchQueue.main.async {
-                                guard let self = self, self.isListening else { return }
+                                guard let self = self, self.isListening, self.recognitionSessionId == currentSessionId else { return }
                                 let finalPrompt = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let cb = self.onSilenceSend
                                 self.stopListening()
@@ -154,8 +169,9 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
                 if err != nil || (result?.isFinal ?? false) {
                     let finalPrompt = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                     let cb = autoSendOnSilence ? self.onSilenceSend : nil
+                    let wasFinal = result?.isFinal ?? false
                     self.stopListening()
-                    if autoSendOnSilence && !finalPrompt.isEmpty && (result?.isFinal ?? false) {
+                    if autoSendOnSilence && !finalPrompt.isEmpty && wasFinal {
                         cb?(finalPrompt)
                     }
                 }
@@ -164,6 +180,7 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
     }
 
     func stopListening() {
+        recognitionSessionId += 1
         silenceTimer?.invalidate()
         silenceTimer = nil
         if audioEngine.isRunning {
@@ -177,6 +194,7 @@ final class MobileVoiceManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         if isListening {
             isListening = false
         }
+        onMicrophoneActiveChanged?(false)
     }
 
     func toggleSpeak(messageId: String, text: String) {

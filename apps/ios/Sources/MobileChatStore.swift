@@ -18,43 +18,32 @@ struct MobilePersona: Identifiable {
     static let all: [MobilePersona] = [
         MobilePersona(
             id: "universal",
-            name: "Универсал",
-            subtitle: "Обычный умный помощник",
+            name: "Универсальный",
+            subtitle: "Сам выбирает: текст, график, поиск, расчёт или код",
             icon: "sparkles",
-            systemPrompt: "Ты — Aether, умный ассистент. Отвечай ясно, структурированно и без воды на языке пользователя."
+            systemPrompt: "Ты — Aether, умный универсальный ассистент. Всегда выбирай самый быстрый и точный способ решения задачи. Отвечай ясно, структурированно и без воды на языке пользователя."
         ),
         MobilePersona(
-            id: "hardcore",
-            name: "Код / Canvas",
-            subtitle: "Код, архитектура и рефакторинг",
+            id: "chat",
+            name: "Чат",
+            subtitle: "Быстрый чистый диалог без запуска инструментов",
+            icon: "bubble.left.and.bubble.right",
+            systemPrompt: "Ты — Aether. Отвечай быстро, понятно, по делу и на языке пользователя."
+        ),
+        MobilePersona(
+            id: "code",
+            name: "Код",
+            subtitle: "Разработка, Python, SSH и работа с файлами",
             icon: "chevron.left.forwardslash.chevron.right",
-            systemPrompt: "Ты — Aether Engineering Agent. Пиши чистый продакшн-код, предлагай точные шаги, проверяй граничные случаи и давай конкретные решения."
-        ),
-        MobilePersona(
-            id: "analyst",
-            name: "Глубокий анализ",
-            subtitle: "Подробный разбор и таблицы",
-            icon: "magnifyingglass.circle",
-            systemPrompt: "Ты — глубокий аналитик. Разбирай задачи по пунктам, сравнивай варианты в таблицах и делай чёткие выводы."
-        ),
-        MobilePersona(
-            id: "tutor",
-            name: "Репетитор / Учёба",
-            subtitle: "Пошаговые решения и формулы",
-            icon: "book.closed",
-            systemPrompt: "Ты — понятный и терпеливый репетитор. Объясняй простым языком, решай задачи пошагово, аккуратно оформляй формулы и в конце давай чёткий итог."
-        ),
-        MobilePersona(
-            id: "concise",
-            name: "Краткий ответ",
-            subtitle: "Только суть без лишней воды",
-            icon: "bolt.fill",
-            systemPrompt: "Отвечай максимально кратко, чётко и по существу — только главный ответ."
+            systemPrompt: "Ты — Aether Engineering Agent. Пиши чистый продакшн-код, проверяй решения запуском и используй инструменты разработки, Python и SSH."
         )
     ]
 
     static func find(_ id: String) -> MobilePersona {
-        all.first(where: { $0.id == id }) ?? all[0]
+        if let exact = all.first(where: { $0.id == id }) { return exact }
+        if id == "hardcore" { return all[2] }
+        if id == "concise" { return all[1] }
+        return all[0]
     }
 }
 
@@ -706,6 +695,7 @@ final class MobileChatStore: ObservableObject {
             sysParts.append(persona.systemPrompt)
             if !customSys.isEmpty { sysParts.append(customSys) }
         }
+        sysParts.append("Текущее время устройства: \(NativeAgentTools.compactContextDateStamp()).")
         if preferences.memoryEnabled && !preferences.userMemoryFacts.isEmpty {
             let memList = preferences.userMemoryFacts.prefix(strictSaver ? 5 : 20).joined(separator: "; ")
             sysParts.append("Память о пользователе: \(memList)")
@@ -716,8 +706,10 @@ final class MobileChatStore: ObservableObject {
         }
         let stagedUploadBase64 = attachmentBase64 ?? imageBase64
         let stagedUploadName = attachmentName ?? (imageBase64 != nil ? "photo.jpg" : nil)
-        if let sshStore = sshStore, sshStore.isAgentToolsEnabled, !AetherModelInfo.isImageGenerationModel(id: model) {
+        let agentToolsActive = (persona.id != "chat" && !AetherModelInfo.isImageGenerationModel(id: model))
+        if agentToolsActive {
             let toolsPrompt = AgentToolEngine.buildToolsSystemPrompt(
+                modeId: persona.id,
                 sshStore: sshStore,
                 hasUserAttachment: stagedUploadBase64 != nil,
                 attachmentFileName: stagedUploadName
@@ -892,7 +884,7 @@ final class MobileChatStore: ObservableObject {
                     return effort
                 }()
 
-                let maxAgentSteps = (sshStore?.isAgentToolsEnabled == true && !AetherModelInfo.isImageGenerationModel(id: model)) ? 6 : 1
+                let maxAgentSteps = agentToolsActive ? 6 : 1
                 var stepCount = 0
                 var runningWire = finalWire
                 var committedProse = ""
@@ -989,8 +981,7 @@ final class MobileChatStore: ObservableObject {
                     let stepRawOutput = stepSummary.content
 
                     // Check if the model invoked an agent tool (<aether_tool>, DeepSeek DSML, or <tool_call>)
-                    guard let sshStore = sshStore,
-                          sshStore.isAgentToolsEnabled,
+                    guard agentToolsActive,
                           let extracted = AgentToolEngine.extractToolCall(from: stepRawOutput) else {
                         let finalCleanStep = AgentToolEngine.stripToolMarkup(from: stepRawOutput)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1016,16 +1007,26 @@ final class MobileChatStore: ObservableObject {
 
                     let call = extracted.call
                     let targetLabel: String = {
-                        if call.tool == "run_python" && ((call.target == "local") || sshStore.activeSSHProfile == nil) {
-                            return "iPhone · Pyodide"
+                        switch call.tool {
+                        case "web_search", "fetch_url", "http_request":
+                            return "iPhone · Сеть"
+                        case "get_time", "calc", "plot_chart", "clipboard_read", "clipboard_write", "save_memory", "open_url":
+                            return "iPhone · Мгновенно"
+                        case "run_python":
+                            if (call.target == "local") || sshStore?.activeSSHProfile == nil {
+                                return "iPhone · Pyodide"
+                            }
+                            return sshStore?.activeSSHProfile?.subtitle ?? "SSH"
+                        default:
+                            return sshStore?.activeSSHProfile?.subtitle ?? "SSH"
                         }
-                        return sshStore.activeSSHProfile?.subtitle ?? "SSH"
                     }()
 
+                    let approvalMode = sshStore?.approvalMode ?? .smart
                     let needsAsk = AgentToolEngine.requiresApproval(
                         call: call,
-                        mode: sshStore.approvalMode,
-                        hasSSH: sshStore.activeSSHProfile != nil
+                        mode: approvalMode,
+                        hasSSH: sshStore?.activeSSHProfile != nil
                     )
 
                     let recId = UUID().uuidString
@@ -1093,7 +1094,10 @@ final class MobileChatStore: ObservableObject {
                     let execResult = await AgentToolEngine.execute(
                         call: call,
                         sshStore: sshStore,
-                        stagedAttachmentBase64: stagedUploadBase64
+                        stagedAttachmentBase64: stagedUploadBase64,
+                        onSaveMemory: { [weak self] fact in
+                            self?.addMemoryFact(fact)
+                        }
                     ) { liveStatus in
                         DispatchQueue.main.async {
                             self.statusPhaseText = liveStatus

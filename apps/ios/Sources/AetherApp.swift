@@ -275,6 +275,12 @@ struct AetherRootView: View {
                     )
                 }
             }
+            // Quietly prewarm local Pyodide WASM + numpy/matplotlib so Python scripts run in <0.4s
+            if gateway.sshStore.isLocalPythonSelected {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    LocalPyodideEngine.shared.prewarmInBackground()
+                }
+            }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -356,6 +362,7 @@ struct GeminiChatMainView: View {
     @State private var showModelSheet = false
     @State private var showPlusSheet = false
     @State private var showSettingsSheet = false
+    @State private var settingsInitialTab: AetherSettingsTab = .general
     @State private var showKeysSheet = false
     @State private var showSSHSheet = false
     @State private var showLiveVoiceModal = false
@@ -667,6 +674,13 @@ struct GeminiChatMainView: View {
             chatStore.onAssistantCompleted = { msgId, text in
                 voice.speak(messageId: msgId, text: text)
             }
+            voice.onMicrophoneActiveChanged = { active in
+                if active {
+                    gateway.backgroundKeeper.suspendForMicrophone()
+                } else if !showLiveVoiceModal && chatStore.preferences.keepAliveInBackground {
+                    gateway.backgroundKeeper.resumeAfterMicrophone()
+                }
+            }
         }
         .onChange(of: externalLiveVoiceTrigger) { triggered in
             if triggered {
@@ -676,20 +690,16 @@ struct GeminiChatMainView: View {
                 showLiveVoiceModal = true
             }
         }
-        .onChange(of: voice.isListening) { listening in
-            if !listening && chatStore.preferences.keepAliveInBackground {
-                gateway.backgroundKeeper.ensureRunning()
-            }
-        }
         .fullScreenCover(isPresented: $showLiveVoiceModal) {
             GeminiLiveVoiceOverlay(
                 chatStore: chatStore,
                 gateway: gateway,
+                sshStore: sshStore,
                 voice: voice
             ) {
                 showLiveVoiceModal = false
                 if chatStore.preferences.keepAliveInBackground {
-                    gateway.backgroundKeeper.ensureRunning()
+                    gateway.backgroundKeeper.resumeAfterMicrophone()
                 }
             }
         }
@@ -781,6 +791,7 @@ struct GeminiChatMainView: View {
                 netHealth: netHealth,
                 sshStore: sshStore,
                 pocketMode: $pocketMode,
+                initialTab: settingsInitialTab,
                 onOpenKeys: {
                     showSettingsSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
@@ -872,11 +883,26 @@ struct GeminiChatMainView: View {
         }
     }
 
-    // MARK: - Top Bar (Exact Gemini Layout)
+    // MARK: - Top Bar (Ultra-Clean: only Menu, Model Name, and New Chat / More)
+
+    private func activeSmartCard(for conv: MobileConversation?) -> SmartModelCard? {
+        guard let c = conv,
+              let p = AetherProvider(rawValue: c.provider.lowercased()),
+              !c.model.isEmpty else {
+            return nil
+        }
+        return ModelCatalogParser.resolveActiveCard(
+            providerRaw: c.provider,
+            modelId: c.model,
+            models: chatStore.models(for: p, router: gateway.router),
+            smartGrouping: chatStore.preferences.smartModelGrouping
+        )
+    }
 
     private func geminiTopBar(conv: MobileConversation?, ready: [AetherProvider], isEmptyChat: Bool) -> some View {
-        HStack(spacing: 8) {
-            // Left circular 2-line hamburger menu button
+        let activeCard = activeSmartCard(for: conv)
+        return HStack(spacing: 10) {
+            // Left circular hamburger menu button
             Button {
                 isComposerFocused = false
                 dismissMobileKeyboard()
@@ -893,179 +919,40 @@ struct GeminiChatMainView: View {
                     .clipShape(Circle())
             }
 
-            // Borderless Gemini-style model selector + quick reasoning effort switcher
-            let activeCard: SmartModelCard? = {
-                guard let c = conv,
-                      let p = AetherProvider(rawValue: c.provider.lowercased()),
-                      !c.model.isEmpty else {
-                    return nil
+            // Full-width spacious model selector (reasoning & spend live cleanly in the bottom chip strip!)
+            Button {
+                isComposerFocused = false
+                dismissMobileKeyboard()
+                if ready.isEmpty {
+                    showKeysSheet = true
+                } else {
+                    showModelSheet = true
                 }
-                return ModelCatalogParser.resolveActiveCard(
-                    providerRaw: c.provider,
-                    modelId: c.model,
-                    models: chatStore.models(for: p, router: gateway.router),
-                    smartGrouping: chatStore.preferences.smartModelGrouping
-                )
-            }()
-
-            HStack(spacing: 5) {
-                Button {
-                    isComposerFocused = false
-                    dismissMobileKeyboard()
-                    if ready.isEmpty {
-                        showKeysSheet = true
-                    } else {
-                        showModelSheet = true
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(activeCard?.displayName ?? activeModelLabel(conv: conv, ready: ready))
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundColor(.white.opacity(0.94))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(theme.muted)
-                    }
-                    .padding(.vertical, 6)
+            } label: {
+                HStack(spacing: 5) {
+                    Text(activeCard?.displayName ?? activeModelLabel(conv: conv, ready: ready))
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.95))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(theme.muted)
                 }
-                .layoutPriority(1)
-
-                // Quick in-chat effort switcher pill (supports both Variant-ID & API reasoning_effort!)
-                if let card = activeCard, (card.isVariantMerged || card.isReasoningCapable) {
-                    if card.isVariantMerged {
-                        let currentVar = card.activeVariant(for: conv?.model ?? "")
-                        let label = currentVar?.effort.shortLabel ?? "Уров."
-                        Menu {
-                            Section("Уровень (из ID модели)") {
-                                ForEach(card.variants) { v in
-                                    Button {
-                                        chatStore.updateActiveModel(
-                                            provider: card.provider.rawValue,
-                                            model: v.model.id,
-                                            reasoningEffort: "auto"
-                                        )
-                                    } label: {
-                                        if conv?.model == v.model.id {
-                                            Label("\(v.effort.shortLabel)  (\(v.model.id))", systemImage: "checkmark")
-                                        } else {
-                                            Text("\(v.effort.shortLabel)  (\(v.model.id))")
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(label)
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                            }
-                            .foregroundColor(Color(red: 0.52, green: 0.96, blue: 0.66))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(theme.accentBlue.opacity(0.14))
-                            .overlay(Capsule().stroke(theme.accentBlue.opacity(0.36), lineWidth: 1))
-                            .clipShape(Capsule())
-                        }
-                    } else {
-                        let curEff = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto") ?? .auto
-                        Menu {
-                            Section("Уровень мышления (API)") {
-                                ForEach(AetherReasoningEffort.allCases) { level in
-                                    Button {
-                                        chatStore.updateActiveReasoningEffort(level.rawValue)
-                                    } label: {
-                                        if level == curEff {
-                                            Label(level.shortLabel, systemImage: "checkmark")
-                                        } else {
-                                            Text(level.shortLabel)
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                if curEff == .auto {
-                                    Image(systemName: "brain")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                } else {
-                                    Text(curEff.shortLabel)
-                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                }
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                            }
-                            .foregroundColor(curEff == .auto ? theme.muted : Color(red: 0.52, green: 0.96, blue: 0.66))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(curEff == .auto ? theme.pill : theme.accentBlue.opacity(0.14))
-                            .overlay(
-                                Capsule().stroke(
-                                    curEff == .auto ? theme.border : theme.accentBlue.opacity(0.36),
-                                    lineWidth: 1
-                                )
-                            )
-                            .clipShape(Capsule())
-                        }
-                    }
-                }
+                .padding(.vertical, 6)
             }
+            .layoutPriority(1)
 
-            Spacer(minLength: 4)
-
-            // Real-time RUB API spend / sub2api Subscription / CloudCompute Balance pill
-            if !ready.isEmpty {
-                let isSub2Active = (conv?.provider.lowercased() == "sub2api" && gateway.keyStore.sub2apiIsSubscription)
-                let pillText: String = {
-                    if isSub2Active {
-                        if let bal = netHealth.providerBalances[.sub2api], bal.ok {
-                            return "Подп."
-                        }
-                        return "0 ₽"
-                    }
-                    return AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub)
-                }()
-
-                Button {
-                    isComposerFocused = false
-                    dismissMobileKeyboard()
-                    showSettingsSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        if chatStore.isStreaming {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 6, height: 6)
-                        }
-                        Text(pillText)
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(isSub2Active ? theme.accentBlue : (chatStore.isStreaming ? theme.accentBlue : .white.opacity(0.80)))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(theme.pill)
-                    .overlay(
-                        Capsule().stroke(
-                            (isSub2Active || chatStore.isStreaming) ? theme.accentBlue.opacity(0.42) : theme.border,
-                            lineWidth: 1
-                        )
-                    )
-                    .clipShape(Capsule())
-                }
-            }
+            Spacer(minLength: 8)
 
             if isEmptyChat {
-                // Clean single circular settings pill on empty screen
                 Button {
                     isComposerFocused = false
                     dismissMobileKeyboard()
                     if ready.isEmpty {
                         showKeysSheet = true
                     } else {
+                        settingsInitialTab = .general
                         showSettingsSheet = true
                     }
                 } label: {
@@ -1078,7 +965,6 @@ struct GeminiChatMainView: View {
                         .clipShape(Circle())
                 }
             } else {
-                // Minimalist combined pill: New Chat + More menu (Compress moved cleanly inside Menu)
                 HStack(spacing: 0) {
                     Button {
                         isComposerFocused = false
@@ -1210,184 +1096,304 @@ struct GeminiChatMainView: View {
                 dismissibleBanner(text: fileErr) { fileImportError = nil }
             }
 
-            // Active mode chips + SSH/Python target + token saver + web search + photo/file previews above the capsule
-            if activePersona.id != "universal" || webSearchEnabled || chatStore.preferences.strictTokenSaver || sshStore.isAgentToolsEnabled || pendingImageData != nil || pendingDocument != nil {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if sshStore.isAgentToolsEnabled {
-                            Menu {
-                                Section("Среда выполнения") {
-                                    Button {
-                                        sshStore.setActiveTarget(SSHProfileStore.targetLocalPython)
-                                    } label: {
-                                        Label("Python (iPhone · Pyodide)", systemImage: sshStore.isLocalPythonSelected ? "checkmark" : "cpu")
-                                    }
-                                    ForEach(sshStore.profiles) { prof in
-                                        Button {
-                                            sshStore.setActiveTarget(prof.id)
-                                        } label: {
-                                            Label("SSH · \(prof.name)", systemImage: sshStore.activeTargetId == prof.id ? "checkmark" : "terminal.fill")
-                                        }
-                                    }
-                                    Button {
-                                        sshStore.setActiveTarget(SSHProfileStore.targetOff)
-                                    } label: {
-                                        Label("Выключить инструменты", systemImage: "nosign")
-                                    }
-                                }
-                                Section("Подтверждение команд") {
-                                    ForEach(AgentApprovalMode.allCases) { mode in
-                                        Button {
-                                            sshStore.setApprovalMode(mode)
-                                        } label: {
-                                            Label(mode.shortLabel, systemImage: sshStore.approvalMode == mode ? "checkmark" : "shield")
-                                        }
-                                    }
-                                }
-                                Divider()
+            // Clean laconic chip strip above composer: Mode (Universal/Chat/Code + SSH/Python) · Reasoning · Spend/Sub · Attachments
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    // 1. Agent Mode + Script Runtime Menu Chip
+                    Menu {
+                        Section("Режим работы") {
+                            ForEach(MobilePersona.all) { p in
                                 Button {
-                                    showSSHSheet = true
+                                    chatStore.updateActivePersona(p.id)
                                 } label: {
-                                    Label("Настроить SSH-серверы…", systemImage: "server.rack")
+                                    Label(p.name, systemImage: activePersona.id == p.id ? "checkmark" : p.icon)
+                                }
+                            }
+                        }
+                        if activePersona.id != "chat" {
+                            Section("Среда скриптов (Эксперим.)") {
+                                Button {
+                                    sshStore.setActiveTarget(SSHProfileStore.targetLocalPython)
+                                } label: {
+                                    Label("Python (iPhone · Pyodide)", systemImage: sshStore.isLocalPythonSelected ? "checkmark" : "cpu")
+                                }
+                                ForEach(sshStore.profiles) { prof in
+                                    Button {
+                                        sshStore.setActiveTarget(prof.id)
+                                    } label: {
+                                        Label("SSH · \(prof.name)", systemImage: sshStore.activeTargetId == prof.id ? "checkmark" : "terminal.fill")
+                                    }
+                                }
+                                Button {
+                                    sshStore.setActiveTarget(SSHProfileStore.targetOff)
+                                } label: {
+                                    Label("Только быстрые инструменты", systemImage: !sshStore.isAgentToolsEnabled ? "checkmark" : "bolt")
+                                }
+                            }
+                            Section("Подтверждение команд") {
+                                ForEach(AgentApprovalMode.allCases) { mode in
+                                    Button {
+                                        sshStore.setApprovalMode(mode)
+                                    } label: {
+                                        Label(mode.shortLabel, systemImage: sshStore.approvalMode == mode ? "checkmark" : "shield")
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                showSSHSheet = true
+                            } label: {
+                                Label("Настроить SSH и Python…", systemImage: "server.rack")
+                            }
+                        }
+                    } label: {
+                        let envSuffix: String = {
+                            if activePersona.id == "chat" { return "" }
+                            if let ssh = sshStore.activeSSHProfile { return " · SSH \(ssh.name)" }
+                            return ""
+                        }()
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(activePersona.id == "chat" ? theme.muted : theme.accentBlue)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(activePersona.name + envSuffix)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.90))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundColor(theme.muted)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(theme.pill)
+                        .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
+
+                    // 2. Reasoning Effort Switcher Chip (moved cleanly out of top bar!)
+                    if let card = activeSmartCard(for: conv), (card.isVariantMerged || card.isReasoningCapable) {
+                        if card.isVariantMerged {
+                            let currentVar = card.activeVariant(for: conv?.model ?? "")
+                            let label = currentVar?.effort.shortLabel ?? "Уров."
+                            Menu {
+                                Section("Уровень (из ID модели)") {
+                                    ForEach(card.variants) { v in
+                                        Button {
+                                            chatStore.updateActiveModel(
+                                                provider: card.provider.rawValue,
+                                                model: v.model.id,
+                                                reasoningEffort: "auto"
+                                            )
+                                        } label: {
+                                            if conv?.model == v.model.id {
+                                                Label("\(v.effort.shortLabel)  (\(v.model.id))", systemImage: "checkmark")
+                                            } else {
+                                                Text("\(v.effort.shortLabel)  (\(v.model.id))")
+                                            }
+                                        }
+                                    }
                                 }
                             } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(theme.accentBlue)
-                                        .frame(width: 5.5, height: 5.5)
-                                    Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
-                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .foregroundColor(.white.opacity(0.88))
-                                        .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Image(systemName: "brain")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(label)
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Image(systemName: "chevron.up.chevron.down")
                                         .font(.system(size: 8, weight: .semibold))
-                                        .foregroundColor(theme.muted)
                                 }
-                                .padding(.horizontal, 10)
+                                .foregroundColor(Color(red: 0.52, green: 0.96, blue: 0.66))
+                                .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(theme.pill)
-                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                                .background(theme.accentBlue.opacity(0.14))
+                                .overlay(Capsule().stroke(theme.accentBlue.opacity(0.36), lineWidth: 1))
+                                .clipShape(Capsule())
+                            }
+                        } else {
+                            let curEff = AetherReasoningEffort(rawValue: conv?.reasoningEffort ?? "auto") ?? .auto
+                            Menu {
+                                Section("Уровень мышления (API)") {
+                                    ForEach(AetherReasoningEffort.allCases) { level in
+                                        Button {
+                                            chatStore.updateActiveReasoningEffort(level.rawValue)
+                                        } label: {
+                                            if level == curEff {
+                                                Label(level.shortLabel, systemImage: "checkmark")
+                                            } else {
+                                                Text(level.shortLabel)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "brain")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    if curEff != .auto {
+                                        Text(curEff.shortLabel)
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 8, weight: .semibold))
+                                }
+                                .foregroundColor(curEff == .auto ? theme.muted : Color(red: 0.52, green: 0.96, blue: 0.66))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(curEff == .auto ? theme.pill : theme.accentBlue.opacity(0.14))
+                                .overlay(
+                                    Capsule().stroke(
+                                        curEff == .auto ? theme.border : theme.accentBlue.opacity(0.36),
+                                        lineWidth: 1
+                                    )
+                                )
                                 .clipShape(Capsule())
                             }
                         }
+                    }
 
-                        if chatStore.preferences.strictTokenSaver {
-                            HStack(spacing: 5) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.caption2)
-                                    .foregroundColor(.yellow)
-                                Text("Эконом токенов")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
-                                Button {
-                                    chatStore.preferences.strictTokenSaver = false
-                                    chatStore.savePreferences()
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(theme.muted)
+                    // 3. Real-time Spend / Subscription Chip (opens Spend tab in Settings)
+                    if !ready.isEmpty {
+                        let isSub2Active = (conv?.provider.lowercased() == "sub2api" && gateway.keyStore.sub2apiIsSubscription)
+                        let pillText: String = {
+                            if isSub2Active {
+                                if let bal = netHealth.providerBalances[.sub2api], bal.ok {
+                                    return "Подп."
                                 }
+                                return "0 ₽"
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.yellow.opacity(0.14))
-                            .overlay(Capsule().stroke(Color.yellow.opacity(0.45), lineWidth: 1))
-                            .clipShape(Capsule())
-                        }
+                            return AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub)
+                        }()
 
-                        if webSearchEnabled {
-                            HStack(spacing: 6) {
-                                Image(systemName: "globe")
-                                    .font(.caption2)
-                                    .foregroundColor(.green)
-                                Text("Поиск в сети")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
-                                Button {
-                                    webSearchEnabled = false
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(theme.muted)
+                        Button {
+                            isComposerFocused = false
+                            dismissMobileKeyboard()
+                            settingsInitialTab = .spend
+                            showSettingsSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                if chatStore.isStreaming {
+                                    Circle()
+                                        .fill(theme.accentBlue)
+                                        .frame(width: 5.5, height: 5.5)
                                 }
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.green.opacity(0.14))
-                            .overlay(Capsule().stroke(Color.green.opacity(0.45), lineWidth: 1))
-                            .clipShape(Capsule())
-                        }
-
-                        if activePersona.id != "universal" {
-                            HStack(spacing: 6) {
-                                Image(systemName: activePersona.icon)
-                                    .font(.caption2)
-                                    .foregroundColor(theme.accentBlue)
-                                Text(activePersona.name)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
-                                Button {
-                                    chatStore.updateActivePersona("universal")
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(theme.muted)
-                                }
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(theme.card)
-                            .overlay(Capsule().stroke(theme.accentBlue.opacity(0.45), lineWidth: 1))
-                            .clipShape(Capsule())
-                        }
-
-                        if let data = pendingImageData, let uiImg = UIImage(data: data) {
-                            ZStack(alignment: .topTrailing) {
-                                Image(uiImage: uiImg)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 54, height: 54)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderBright, lineWidth: 1))
-                                Button {
-                                    pendingImageData = nil
-                                    selectedPhotoItem = nil
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundColor(.white)
-                                        .background(Color.black.clipShape(Circle()))
-                                }
-                                .offset(x: 4, y: -4)
-                            }
-                        }
-
-                        if let doc = pendingDocument {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.fill")
-                                    .font(.caption)
-                                    .foregroundColor(theme.accentBlue)
-                                Text(doc.fileName)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
+                                Text(pillText)
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundColor((isSub2Active || chatStore.isStreaming) ? theme.accentBlue : .white.opacity(0.76))
                                     .lineLimit(1)
-                                Button {
-                                    pendingDocument = nil
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundColor(theme.muted)
-                                }
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 8)
-                            .background(theme.card)
-                            .overlay(Capsule().stroke(theme.borderBright, lineWidth: 1))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(theme.pill)
+                            .overlay(
+                                Capsule().stroke(
+                                    (isSub2Active || chatStore.isStreaming) ? theme.accentBlue.opacity(0.38) : theme.border,
+                                    lineWidth: 1
+                                )
+                            )
                             .clipShape(Capsule())
                         }
                     }
-                    .padding(.horizontal, 16)
+
+                    if chatStore.preferences.strictTokenSaver {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bolt.fill")
+                                .font(.caption2)
+                                .foregroundColor(.yellow)
+                            Text("Эконом")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Button {
+                                chatStore.preferences.strictTokenSaver = false
+                                chatStore.savePreferences()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.yellow.opacity(0.14))
+                        .overlay(Capsule().stroke(Color.yellow.opacity(0.42), lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
+
+                    if webSearchEnabled {
+                        HStack(spacing: 5) {
+                            Image(systemName: "globe")
+                                .font(.caption2)
+                                .foregroundColor(theme.accentBlue)
+                            Text("Поиск")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Button {
+                                webSearchEnabled = false
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(theme.accentBlue.opacity(0.14))
+                        .overlay(Capsule().stroke(theme.accentBlue.opacity(0.42), lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
+
+                    if let data = pendingImageData, let uiImg = UIImage(data: data) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(uiImage: uiImg)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 54, height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.borderBright, lineWidth: 1))
+                            Button {
+                                pendingImageData = nil
+                                selectedPhotoItem = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.white)
+                                    .background(Color.black.clipShape(Circle()))
+                            }
+                            .offset(x: 4, y: -4)
+                        }
+                    }
+
+                    if let doc = pendingDocument {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.fill")
+                                .font(.caption)
+                                .foregroundColor(theme.accentBlue)
+                            Text(doc.fileName)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Button {
+                                pendingDocument = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(theme.card)
+                        .overlay(Capsule().stroke(theme.borderBright, lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
                 }
+                .padding(.horizontal, 16)
             }
 
             // Main frosted floating capsule
@@ -2162,6 +2168,7 @@ private struct GeneratedImageFullscreenView: View {
 private struct GeminiLiveVoiceOverlay: View {
     @ObservedObject var chatStore: MobileChatStore
     @ObservedObject var gateway: LocalGatewayServer
+    @ObservedObject var sshStore: SSHProfileStore
     @ObservedObject var voice: MobileVoiceManager
     let onClose: () -> Void
 
@@ -2178,6 +2185,7 @@ private struct GeminiLiveVoiceOverlay: View {
         }
         transcript = ""
         liveStateText = "Слушаю…"
+        gateway.backgroundKeeper.suspendForMicrophone()
         voice.startLiveListening(
             onTranscript: { text in
                 transcript = text
@@ -2186,20 +2194,22 @@ private struct GeminiLiveVoiceOverlay: View {
                 guard !finalPrompt.isEmpty else { return }
                 liveStateText = "Думаю…"
                 awaitingAssistantReply = true
-                chatStore.send(prompt: finalPrompt, router: gateway.router)
+                chatStore.send(prompt: finalPrompt, sshStore: sshStore, router: gateway.router)
             }
         )
     }
 
     var body: some View {
         let lastAssistantText = chatStore.activeConversation?.messages.last(where: { $0.role == "assistant" })?.content ?? ""
+        let matrixGreen = Color(red: 0.14, green: 0.88, blue: 0.44)
+        let deepGreen = Color(red: 0.05, green: 0.56, blue: 0.27)
 
         ZStack {
             Color.black.ignoresSafeArea()
 
             RadialGradient(
                 colors: [
-                    (voice.isSpeaking ? Color.cyan : (chatStore.isStreaming ? Color.purple : Color(red: 0.22, green: 0.44, blue: 0.98))).opacity(0.32),
+                    (voice.isSpeaking ? Color(red: 0.42, green: 0.98, blue: 0.64) : (chatStore.isStreaming ? deepGreen : matrixGreen)).opacity(0.28),
                     Color.clear
                 ],
                 center: .center,
@@ -2212,7 +2222,7 @@ private struct GeminiLiveVoiceOverlay: View {
                 HStack {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(voice.isListening ? Color.green : (voice.isSpeaking ? Color.cyan : Color.purple))
+                            .fill(voice.isListening ? matrixGreen : (voice.isSpeaking ? Color(red: 0.56, green: 1.0, blue: 0.72) : .orange))
                             .frame(width: 8, height: 8)
                         Text("Aether Live")
                             .font(.headline.weight(.semibold))
@@ -2228,7 +2238,7 @@ private struct GeminiLiveVoiceOverlay: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .background(Color.white.opacity(0.12))
+                            .background(Color.white.opacity(0.10))
                             .clipShape(Circle())
                     }
                 }
@@ -2237,28 +2247,26 @@ private struct GeminiLiveVoiceOverlay: View {
 
                 Spacer()
 
-                // Animated luminous Live Orb
+                // Animated Matrix Live Orb
                 ZStack {
                     Circle()
                         .fill(
                             LinearGradient(
                                 colors: voice.isSpeaking
-                                    ? [Color.cyan, Color(red: 0.22, green: 0.44, blue: 0.98)]
-                                    : (chatStore.isStreaming
-                                        ? [Color.purple, Color(red: 0.32, green: 0.58, blue: 1.0)]
-                                        : [Color(red: 0.22, green: 0.44, blue: 0.98), Color(red: 0.42, green: 0.34, blue: 0.96)]),
+                                    ? [Color(red: 0.56, green: 1.0, blue: 0.72), matrixGreen]
+                                    : [matrixGreen, deepGreen],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .frame(width: pulse ? 154 : 132, height: pulse ? 154 : 132)
                         .blur(radius: 26)
-                        .opacity(0.65)
+                        .opacity(0.55)
 
                     Circle()
-                        .fill(Color.white.opacity(0.08))
+                        .fill(Color(red: 0.05, green: 0.09, blue: 0.06))
                         .frame(width: 118, height: 118)
-                        .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1.5))
+                        .overlay(Circle().stroke(matrixGreen.opacity(0.45), lineWidth: 1.5))
 
                     GeminiSparkleIcon(size: 46)
                 }
@@ -2344,6 +2352,7 @@ private struct GeminiLiveVoiceOverlay: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            gateway.backgroundKeeper.suspendForMicrophone()
             withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
                 pulse = true
             }
@@ -2354,12 +2363,16 @@ private struct GeminiLiveVoiceOverlay: View {
                     }
                 }
             }
-            startListeningCycle()
+            // Start microphone after fullScreenCover transition & BackgroundKeeper suspend settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                startListeningCycle()
+            }
         }
         .onDisappear {
             voice.onSpeechFinished = nil
             voice.stopListening()
             voice.stopSpeaking()
+            gateway.backgroundKeeper.resumeAfterMicrophone()
         }
         .onChange(of: chatStore.isStreaming) { streaming in
             if !streaming && awaitingAssistantReply {
@@ -3721,6 +3734,24 @@ struct MobileModelPickerSheet: View {
 
 // MARK: - Settings & Wi-Fi Gateway Sheet (Clean, No Subscription Accounts)
 
+enum AetherSettingsTab: String, CaseIterable, Identifiable {
+    case general
+    case spend
+    case network
+    case experimental
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "Основные"
+        case .spend: return "Расходы"
+        case .network: return "Сеть"
+        case .experimental: return "Эксперим."
+        }
+    }
+}
+
 struct MobileSettingsAndGatewaySheet: View {
     @ObservedObject var gateway: LocalGatewayServer
     @ObservedObject var keeper: BackgroundKeeper
@@ -3728,10 +3759,13 @@ struct MobileSettingsAndGatewaySheet: View {
     @ObservedObject var netHealth: NetworkHealthMonitor
     @ObservedObject var sshStore: SSHProfileStore
     @Binding var pocketMode: Bool
+    var initialTab: AetherSettingsTab = .general
     let onOpenKeys: () -> Void
     let onOpenSSH: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var selectedTab: AetherSettingsTab = .general
+    @State private var didInitTab = false
     @State private var copied: String?
     @State private var newMemoryFact = ""
 
@@ -3744,499 +3778,31 @@ struct MobileSettingsAndGatewaySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(
-                    header: Text("SSH-серверы и Python-агент"),
-                    footer: Text("Позволяет нейронке подключаться по SSH к VPS/ПК, запускать Python-скрипты, читать/править файлы и присылать графики прямо в чат.")
-                ) {
-                    HStack {
-                        Text("Активная среда")
-                        Spacer()
-                        Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.cyan)
-                    }
-                    Button {
-                        onOpenSSH()
-                    } label: {
-                        Label("Управление SSH-серверами (\(sshStore.profiles.count))", systemImage: "terminal.fill")
+            VStack(spacing: 0) {
+                Picker("Раздел настроек", selection: $selectedTab) {
+                    ForEach(AetherSettingsTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
                     }
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
 
-                Section(
-                    header: Text("Баланс и лимиты API"),
-                    footer: Text("Баланс CloudCompute (/api/v1/usage), квоты sub2api (/v1/usage) и кредиты OpenRouter обновляются напрямую по вашим ключам.")
-                ) {
-                    let balanceTargets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { gateway.router.isReady($0) }
-                    if balanceTargets.isEmpty {
-                        Text("Подключите CloudCompute, sub2api или OpenRouter, чтобы видеть баланс и лимиты.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(balanceTargets, id: \.rawValue) { p in
-                            let bal = netHealth.providerBalances[p]
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(p.displayName)
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text(bal?.headline ?? "Загрузка…")
-                                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                                        .foregroundColor(bal?.isSubscription == true ? .cyan : (bal?.ok == true ? .green : .secondary))
-                                }
-                                if let detail = bal?.detail, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-
-                        Button {
-                            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
-                        } label: {
-                            HStack(spacing: 6) {
-                                if netHealth.isLoadingBalances {
-                                    ProgressView().scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                }
-                                Text("Обновить баланс и лимиты")
-                            }
-                            .font(.subheadline.weight(.medium))
-                        }
+                Form {
+                    switch selectedTab {
+                    case .general:
+                        generalTab
+                    case .spend:
+                        spendTab
+                    case .network:
+                        networkTab
+                    case .experimental:
+                        experimentalTab
                     }
                 }
-
-                Section(
-                    header: Text("Интернет и Пинг API"),
-                    footer: Text("Проверяет реальный доступ в интернет (включая VPN) и измеряет задержку до каждого подключённого API.")
-                ) {
-                    HStack {
-                        Circle()
-                            .fill(netHealth.isOnline ? Color.green : Color.red)
-                            .frame(width: 8, height: 8)
-                        Text("Интернет")
-                        Spacer()
-                        Text(netHealth.statusSummary)
-                            .font(.system(.caption, design: .monospaced).weight(.semibold))
-                            .foregroundColor(netHealth.isOnline ? .green : .red)
-                    }
-
-                    let readyForPing = chatStore.readyProviders(using: gateway.router)
-                    ForEach(readyForPing, id: \.rawValue) { p in
-                        HStack {
-                            Text(p.displayName)
-                                .font(.subheadline)
-                            if p == .sub2api {
-                                Text(gateway.keyStore.sub2apiProtocolMode.shortLabel)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.white.opacity(0.08))
-                                    .clipShape(Capsule())
-                            }
-                            Spacer()
-                            if let res = netHealth.providerPings[p] {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(pingColor(res))
-                                        .frame(width: 6, height: 6)
-                                    Text(res.shortLabel)
-                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
-                                        .foregroundColor(pingColor(res))
-                                }
-                            } else {
-                                Text("—")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-
-                    Toggle("Автопинг всех моделей при запуске", isOn: $chatStore.preferences.autoPingOnLaunch)
-                        .onChange(of: chatStore.preferences.autoPingOnLaunch) { _ in
-                            chatStore.savePreferences()
-                        }
-
-                    HStack(spacing: 12) {
-                        Button {
-                            netHealth.checkInternetReachability()
-                            netHealth.pingAllReadyProviders(router: gateway.router)
-                            netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
-                        } label: {
-                            HStack(spacing: 6) {
-                                if netHealth.isPingingAPIs || netHealth.isCheckingInternet {
-                                    ProgressView().scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "waveform.path.ecg")
-                                }
-                                Text("Проверить интернет и пинг API")
-                            }
-                            .font(.subheadline.weight(.medium))
-                        }
-                    }
-                }
-
-                Section(
-                    header: Text("Расходы API (₽ в реальном времени)"),
-                    footer: Text("Считается в реальном времени во время ответа и уточняется по точным токенам usage от провайдера.")
-                ) {
-                    HStack {
-                        Text("Сегодня")
-                        Spacer()
-                        Text(AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub))
-                            .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                            .foregroundColor(.green)
-                    }
-
-                    HStack {
-                        Text("Всего потрачено")
-                        Spacer()
-                        Text(AetherModelInfo.formatRubPrice(chatStore.liveTotalSpendRub))
-                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                            .foregroundColor(.white)
-                    }
-
-                    HStack {
-                        Text("Запросов · Токенов")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text("\(chatStore.preferences.totalRequestsCount) · \(formatCompactTokens(chatStore.preferences.totalTokensSpent))")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
-                    }
-
-                    Stepper(
-                        value: $chatStore.preferences.rubPerUsd,
-                        in: 50...200,
-                        step: 1
-                    ) {
-                        HStack {
-                            Text("Курс ₽ / $")
-                            Spacer()
-                            Text(String(format: "%.0f ₽", chatStore.preferences.rubPerUsd))
-                                .font(.system(.caption, design: .monospaced).weight(.semibold))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .onChange(of: chatStore.preferences.rubPerUsd) { _ in
-                        chatStore.savePreferences()
-                    }
-
-                    Toggle("Жёсткая экономия токенов (до −80%)", isOn: $chatStore.preferences.strictTokenSaver)
-                        .onChange(of: chatStore.preferences.strictTokenSaver) { _ in
-                            chatStore.savePreferences()
-                        }
-
-                    let modelStats = chatStore.sortedModelSpendStats
-                    if !modelStats.isEmpty {
-                        DisclosureGroup("Статистика по моделям (\(modelStats.count))") {
-                            ForEach(modelStats.prefix(20)) { stat in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(stat.model.split(separator: "/").last.map(String.init) ?? stat.model)
-                                            .font(.caption.weight(.semibold))
-                                            .lineLimit(1)
-                                        Text("\(stat.provider) · \(stat.requests) запр. · \(formatCompactTokens(stat.tokens)) ток.")
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(stat.isSubscription ? "Подписка" : AetherModelInfo.formatRubPrice(stat.costRub))
-                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
-                                        .foregroundColor(stat.isSubscription ? .cyan : .green)
-                                }
-                            }
-                        }
-                    }
-
-                    Button(role: .destructive) {
-                        chatStore.resetSpendStats()
-                    } label: {
-                        Label("Сбросить счётчик расходов", systemImage: "arrow.counterclockwise")
-                    }
-                }
-
-                Section(
-                    header: Text("Память пользователя (Memory)"),
-                    footer: Text("Факты из памяти автоматически учитываются во всех чатах (например: стиль ответов, класс/профессия, стек).")
-                ) {
-                    Toggle("Использовать память между чатами", isOn: $chatStore.preferences.memoryEnabled)
-                        .onChange(of: chatStore.preferences.memoryEnabled) { _ in
-                            chatStore.savePreferences()
-                        }
-
-                    ForEach(Array(chatStore.preferences.userMemoryFacts.enumerated()), id: \.offset) { idx, fact in
-                        HStack(spacing: 8) {
-                            Text(fact)
-                                .font(.caption)
-                                .foregroundColor(.white)
-                            Spacer()
-                            Button(role: .destructive) {
-                                chatStore.removeMemoryFact(at: idx)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption2)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-
-                    HStack {
-                        TextField("Добавить факт (напр. Отвечай кратко)", text: $newMemoryFact)
-                            .font(.caption)
-                        Button("Добавить") {
-                            chatStore.addMemoryFact(newMemoryFact)
-                            newMemoryFact = ""
-                        }
-                        .font(.caption.weight(.semibold))
-                        .disabled(newMemoryFact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-
-                    if !chatStore.preferences.userMemoryFacts.isEmpty {
-                        Button(role: .destructive) {
-                            chatStore.clearAllMemory()
-                        } label: {
-                            Label("Очистить всю память", systemImage: "trash")
-                                .font(.caption)
-                        }
-                    }
-                }
-
-                Section("Подключённые API (Keychain)") {
-                    let ready = chatStore.readyProviders(using: gateway.router)
-                    if ready.isEmpty {
-                        Text("Нет подключённых API-ключей. Добавьте CloudCompute, OpenRouter, Groq, Mistral или Custom API.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(ready, id: \.rawValue) { p in
-                            HStack {
-                                Circle().fill(Color.green).frame(width: 7, height: 7)
-                                Text(p.displayName)
-                                Spacer()
-                                Text(gateway.router.defaultModel(for: p))
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    Button {
-                        onOpenKeys()
-                    } label: {
-                        Label("Управление API-ключами и PIN", systemImage: "key.fill")
-                    }
-                }
-
-                Section(
-                    header: Text("Локальный Wi-Fi и Шлюз (:8080)"),
-                    footer: Text("Откройте Wi-Fi адрес в браузере любого компьютера в той же сети Wi-Fi, чтобы пользоваться чатами и API через iPhone.")
-                ) {
-                    HStack {
-                        Text("Статус сервера")
-                        Spacer()
-                        Text(gateway.isRunning ? gateway.statusText : "Остановлен")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(gateway.isRunning ? .green : .orange)
-                    }
-
-                    if let wifi = gateway.wifiAddress {
-                        endpointCopyRow(
-                            label: "Wi-Fi сайт",
-                            value: "http://\(wifi.ip):\(gateway.port)",
-                            accentGreen: true
-                        )
-                        endpointCopyRow(
-                            label: "Wi-Fi Proxy",
-                            value: "\(wifi.ip):\(gateway.proxyPort)",
-                            accentGreen: false
-                        )
-                    } else {
-                        HStack {
-                            Text("Wi-Fi IP")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text("Подключите iPhone к Wi-Fi")
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-                    }
-
-                    ForEach(gateway.localAddresses.filter { !$0.isWiFi }) { addr in
-                        endpointCopyRow(
-                            label: addr.label,
-                            value: "http://\(addr.ip):\(gateway.port)",
-                            accentGreen: false
-                        )
-                    }
-
-                    endpointCopyRow(label: "Точка доступа", value: gateway.hotspotURL, accentGreen: false)
-
-                    Button {
-                        gateway.refreshIPs()
-                    } label: {
-                        Label("Обновить локальный IP", systemImage: "wifi")
-                            .font(.caption)
-                    }
-
-                    HStack {
-                        Text("Локальная сеть")
-                        Spacer()
-                        Text(gateway.localNetStatus.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                    }
-
-                    Text(gateway.localNetStatus.detail)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-
-                    Toggle(
-                        "Работа в фоне (не обрывать сеть)",
-                        isOn: Binding(
-                            get: { chatStore.preferences.keepAliveInBackground },
-                            set: { enabled in
-                                chatStore.preferences.keepAliveInBackground = enabled
-                                chatStore.savePreferences()
-                                if enabled {
-                                    keeper.start()
-                                } else {
-                                    keeper.stop()
-                                }
-                            }
-                        )
-                    )
-
-                    HStack {
-                        Text("Фоновый режим")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(keeper.isActive ? "Активен · сеть не рвётся" : "Выключен")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(keeper.isActive ? .green : .orange)
-                    }
-
-                    Button {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            pocketMode = true
-                        }
-                    } label: {
-                        Label("Карманный OLED режим", systemImage: "moon.fill")
-                    }
-
-                    Button {
-                        gateway.toggleAll()
-                    } label: {
-                        Label(
-                            gateway.isRunning ? "Остановить шлюз и прокси" : "Запустить шлюз и прокси",
-                            systemImage: gateway.isRunning ? "stop.fill" : "play.fill"
-                        )
-                        .foregroundColor(gateway.isRunning ? .red : .green)
-                    }
-
-                    if !gateway.isLiveContainer {
-                        Button("Проверить доступ локальной сети (Bonjour)") {
-                            gateway.requestLocalNetworkAccess()
-                        }
-                        .font(.caption)
-                    }
-                }
-
-                Section("Внешний вид и голос") {
-                    Picker("Размер шрифта", selection: $chatStore.preferences.fontSize) {
-                        Text("Компактный").tag("sm")
-                        Text("Стандартный").tag("md")
-                        Text("Крупный").tag("lg")
-                    }
-                    .onChange(of: chatStore.preferences.fontSize) { _ in chatStore.savePreferences() }
-
-                    Toggle("Авто-озвучка ответов (TTS)", isOn: $chatStore.preferences.autoSpeak)
-                        .onChange(of: chatStore.preferences.autoSpeak) { _ in chatStore.savePreferences() }
-
-                    Toggle("Тактильный отклик (Haptics)", isOn: $chatStore.preferences.hapticsEnabled)
-                        .onChange(of: chatStore.preferences.hapticsEnabled) { _ in chatStore.savePreferences() }
-
-                    Toggle("Авто-прокрутка при ответе", isOn: $chatStore.preferences.autoScroll)
-                        .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
-                }
-
-                Section(
-                    header: Text("Параметры ИИ и моделей"),
-                    footer: Text("Умная группировка раскладывает модели по Бренд → Серия → Модель и объединяет суффиксы (-low, medium, -extra, -thinking) в один ползунок для sub2api и OpenAI-прокси, а для CloudCompute и OpenRouter управляет уровнем через API.")
-                ) {
-                    Toggle("Умная группировка и парсинг моделей", isOn: $chatStore.preferences.smartModelGrouping)
-                        .onChange(of: chatStore.preferences.smartModelGrouping) { _ in
-                            chatStore.savePreferences()
-                        }
-
-                    Picker("Режим по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
-                        ForEach(MobilePersona.all) { p in
-                            Text(p.name).tag(p.id)
-                        }
-                    }
-                    .onChange(of: chatStore.preferences.defaultPersonaId) { _ in
-                        chatStore.savePreferences()
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Температура")
-                            Spacer()
-                            Text(String(format: "%.1f", chatStore.preferences.temperature))
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundColor(.secondary)
-                        }
-                        Slider(value: $chatStore.preferences.temperature, in: 0...1.5, step: 0.1)
-                            .onChange(of: chatStore.preferences.temperature) { _ in
-                                chatStore.savePreferences()
-                            }
-                    }
-
-                    TextField("Доп. системный промпт (опционально)", text: $chatStore.preferences.customSystemPrompt, axis: .vertical)
-                        .lineLimit(1...3)
-                        .font(.caption)
-                        .onChange(of: chatStore.preferences.customSystemPrompt) { _ in
-                            chatStore.savePreferences()
-                        }
-                }
-
-                Section(
-                    header: Text("Быстрый запуск (Action Button / Siri)"),
-                    footer: Text("Добавьте действие «Открыть URL» в приложении «Команды» на iPhone и назначьте его на кнопку Action Button.")
-                ) {
-                    endpointCopyRow(label: "Голосовой Live", value: "aether://live", accentGreen: true)
-                    endpointCopyRow(label: "Новый чат", value: "aether://new", accentGreen: false)
-                    endpointCopyRow(label: "Быстрый вопрос", value: "aether://ask?q=Привет", accentGreen: false)
-                }
-
-                Section("Данные") {
-                    Button(role: .destructive) {
-                        chatStore.clearAllChats()
-                    } label: {
-                        Label("Удалить всю историю чатов", systemImage: "trash")
-                    }
-                }
-
-                if !gateway.logs.isEmpty {
-                    Section("Журнал шлюза") {
-                        ForEach(gateway.logs.prefix(12)) { item in
-                            Text("\(item.time)  \(item.message)")
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Настройки Aether")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -4246,10 +3812,523 @@ struct MobileSettingsAndGatewaySheet: View {
                 }
             }
             .onAppear {
+                if !didInitTab {
+                    selectedTab = initialTab
+                    didInitTab = true
+                }
                 gateway.refreshIPs()
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Tab 1: Основные
+
+    @ViewBuilder
+    private var generalTab: some View {
+        Section(
+            header: Text("Параметры ИИ и моделей"),
+            footer: Text("Универсальный режим сам выбирает самый быстрый путь: обычный ответ, мгновенный график, поиск в сети, калькулятор или Python/SSH.")
+        ) {
+            Picker("Режим по умолчанию", selection: $chatStore.preferences.defaultPersonaId) {
+                ForEach(MobilePersona.all) { p in
+                    Text(p.name).tag(p.id)
+                }
+            }
+            .onChange(of: chatStore.preferences.defaultPersonaId) { _ in
+                chatStore.savePreferences()
+            }
+
+            Toggle("Умная группировка моделей", isOn: $chatStore.preferences.smartModelGrouping)
+                .onChange(of: chatStore.preferences.smartModelGrouping) { _ in
+                    chatStore.savePreferences()
+                }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Температура")
+                    Spacer()
+                    Text(String(format: "%.1f", chatStore.preferences.temperature))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $chatStore.preferences.temperature, in: 0...1.5, step: 0.1)
+                    .onChange(of: chatStore.preferences.temperature) { _ in
+                        chatStore.savePreferences()
+                    }
+            }
+
+            TextField("Доп. системный промпт (опционально)", text: $chatStore.preferences.customSystemPrompt, axis: .vertical)
+                .lineLimit(1...3)
+                .font(.caption)
+                .onChange(of: chatStore.preferences.customSystemPrompt) { _ in
+                    chatStore.savePreferences()
+                }
+        }
+
+        Section(
+            header: Text("Память пользователя (Memory)"),
+            footer: Text("Факты автоматически учитываются во всех чатах. Агент также может сам сохранять важные факты.")
+        ) {
+            Toggle("Использовать память между чатами", isOn: $chatStore.preferences.memoryEnabled)
+                .onChange(of: chatStore.preferences.memoryEnabled) { _ in
+                    chatStore.savePreferences()
+                }
+
+            ForEach(Array(chatStore.preferences.userMemoryFacts.enumerated()), id: \.offset) { idx, fact in
+                HStack(spacing: 8) {
+                    Text(fact)
+                        .font(.caption)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button(role: .destructive) {
+                        chatStore.removeMemoryFact(at: idx)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            HStack {
+                TextField("Добавить факт (напр. Отвечай кратко)", text: $newMemoryFact)
+                    .font(.caption)
+                Button("Добавить") {
+                    chatStore.addMemoryFact(newMemoryFact)
+                    newMemoryFact = ""
+                }
+                .font(.caption.weight(.semibold))
+                .disabled(newMemoryFact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if !chatStore.preferences.userMemoryFacts.isEmpty {
+                Button(role: .destructive) {
+                    chatStore.clearAllMemory()
+                } label: {
+                    Label("Очистить всю память", systemImage: "trash")
+                        .font(.caption)
+                }
+            }
+        }
+
+        Section("Внешний вид и голос") {
+            Picker("Размер шрифта", selection: $chatStore.preferences.fontSize) {
+                Text("Компактный").tag("sm")
+                Text("Стандартный").tag("md")
+                Text("Крупный").tag("lg")
+            }
+            .onChange(of: chatStore.preferences.fontSize) { _ in chatStore.savePreferences() }
+
+            Toggle("Авто-озвучка ответов (TTS)", isOn: $chatStore.preferences.autoSpeak)
+                .onChange(of: chatStore.preferences.autoSpeak) { _ in chatStore.savePreferences() }
+
+            Toggle("Тактильный отклик (Haptics)", isOn: $chatStore.preferences.hapticsEnabled)
+                .onChange(of: chatStore.preferences.hapticsEnabled) { _ in chatStore.savePreferences() }
+
+            Toggle("Авто-прокрутка при ответе", isOn: $chatStore.preferences.autoScroll)
+                .onChange(of: chatStore.preferences.autoScroll) { _ in chatStore.savePreferences() }
+        }
+
+        Section(
+            header: Text("Быстрый запуск (Action Button / Siri)"),
+            footer: Text("Добавьте действие «Открыть URL» в приложении «Команды» на iPhone.")
+        ) {
+            endpointCopyRow(label: "Голосовой Live", value: "aether://live", accentGreen: true)
+            endpointCopyRow(label: "Новый чат", value: "aether://new", accentGreen: false)
+            endpointCopyRow(label: "Быстрый вопрос", value: "aether://ask?q=Привет", accentGreen: false)
+        }
+
+        Section("Данные") {
+            Button(role: .destructive) {
+                chatStore.clearAllChats()
+            } label: {
+                Label("Удалить всю историю чатов", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Расходы
+
+    @ViewBuilder
+    private var spendTab: some View {
+        Section(
+            header: Text("Баланс и лимиты API"),
+            footer: Text("Баланс CloudCompute, квоты sub2api и кредиты OpenRouter обновляются напрямую по вашим ключам.")
+        ) {
+            let balanceTargets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { gateway.router.isReady($0) }
+            if balanceTargets.isEmpty {
+                Text("Подключите CloudCompute, sub2api или OpenRouter, чтобы видеть баланс и лимиты.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(balanceTargets, id: \.rawValue) { p in
+                    let bal = netHealth.providerBalances[p]
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(p.displayName)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(bal?.headline ?? "Загрузка…")
+                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                .foregroundColor(bal?.ok == true ? Color(red: 0.14, green: 0.88, blue: 0.44) : .secondary)
+                        }
+                        if let detail = bal?.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Button {
+                    netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
+                } label: {
+                    HStack(spacing: 6) {
+                        if netHealth.isLoadingBalances {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text("Обновить баланс и лимиты")
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+            }
+        }
+
+        Section(
+            header: Text("Расходы API (₽ в реальном времени)"),
+            footer: Text("Считается в реальном времени и уточняется по точным токенам usage от провайдера.")
+        ) {
+            HStack {
+                Text("Сегодня")
+                Spacer()
+                Text(AetherModelInfo.formatRubPrice(chatStore.liveTodaySpendRub))
+                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                    .foregroundColor(.green)
+            }
+
+            HStack {
+                Text("Всего потрачено")
+                Spacer()
+                Text(AetherModelInfo.formatRubPrice(chatStore.liveTotalSpendRub))
+                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                    .foregroundColor(.white)
+            }
+
+            HStack {
+                Text("Запросов · Токенов")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(chatStore.preferences.totalRequestsCount) · \(formatCompactTokens(chatStore.preferences.totalTokensSpent))")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+
+            Stepper(
+                value: $chatStore.preferences.rubPerUsd,
+                in: 50...200,
+                step: 1
+            ) {
+                HStack {
+                    Text("Курс ₽ / $")
+                    Spacer()
+                    Text(String(format: "%.0f ₽", chatStore.preferences.rubPerUsd))
+                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .onChange(of: chatStore.preferences.rubPerUsd) { _ in
+                chatStore.savePreferences()
+            }
+
+            Toggle("Жёсткая экономия токенов (до −80%)", isOn: $chatStore.preferences.strictTokenSaver)
+                .onChange(of: chatStore.preferences.strictTokenSaver) { _ in
+                    chatStore.savePreferences()
+                }
+
+            let modelStats = chatStore.sortedModelSpendStats
+            if !modelStats.isEmpty {
+                DisclosureGroup("Статистика по моделям (\(modelStats.count))") {
+                    ForEach(modelStats.prefix(20)) { stat in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(stat.model.split(separator: "/").last.map(String.init) ?? stat.model)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("\(stat.provider) · \(stat.requests) запр. · \(formatCompactTokens(stat.tokens)) ток.")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Text(stat.isSubscription ? "Подписка" : AetherModelInfo.formatRubPrice(stat.costRub))
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundColor(.green)
+                        }
+                    }
+                }
+            }
+
+            Button(role: .destructive) {
+                chatStore.resetSpendStats()
+            } label: {
+                Label("Сбросить счётчик расходов", systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Сеть и API
+
+    @ViewBuilder
+    private var networkTab: some View {
+        Section("Подключённые API (Keychain)") {
+            let ready = chatStore.readyProviders(using: gateway.router)
+            if ready.isEmpty {
+                Text("Нет подключённых API-ключей. Добавьте sub2api, CloudCompute, OpenRouter, Groq или Custom API.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(ready, id: \.rawValue) { p in
+                    HStack {
+                        Circle().fill(Color.green).frame(width: 7, height: 7)
+                        Text(p.displayName)
+                        Spacer()
+                        Text(gateway.router.defaultModel(for: p))
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Button {
+                onOpenKeys()
+            } label: {
+                Label("Управление API-ключами и PIN", systemImage: "key.fill")
+            }
+        }
+
+        Section(
+            header: Text("Интернет и Пинг API"),
+            footer: Text("Проверяет доступ в интернет (включая VPN) и измеряет задержку до каждого подключённого API.")
+        ) {
+            HStack {
+                Circle()
+                    .fill(netHealth.isOnline ? Color.green : Color.red)
+                    .frame(width: 8, height: 8)
+                Text("Интернет")
+                Spacer()
+                Text(netHealth.statusSummary)
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundColor(netHealth.isOnline ? .green : .red)
+            }
+
+            let readyForPing = chatStore.readyProviders(using: gateway.router)
+            ForEach(readyForPing, id: \.rawValue) { p in
+                HStack {
+                    Text(p.displayName)
+                        .font(.subheadline)
+                    if p == .sub2api {
+                        Text(gateway.keyStore.sub2apiProtocolMode.shortLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+                    if let res = netHealth.providerPings[p] {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(pingColor(res))
+                                .frame(width: 6, height: 6)
+                            Text(res.shortLabel)
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .foregroundColor(pingColor(res))
+                        }
+                    } else {
+                        Text("—")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Toggle("Автопинг всех моделей при запуске", isOn: $chatStore.preferences.autoPingOnLaunch)
+                .onChange(of: chatStore.preferences.autoPingOnLaunch) { _ in
+                    chatStore.savePreferences()
+                }
+
+            Button {
+                netHealth.checkInternetReachability()
+                netHealth.pingAllReadyProviders(router: gateway.router)
+                netHealth.refreshAllBalances(router: gateway.router, rubPerUsd: chatStore.preferences.rubPerUsd)
+            } label: {
+                HStack(spacing: 6) {
+                    if netHealth.isPingingAPIs || netHealth.isCheckingInternet {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "waveform.path.ecg")
+                    }
+                    Text("Проверить интернет и пинг API")
+                }
+                .font(.subheadline.weight(.medium))
+            }
+        }
+
+        Section("Фоновая работа") {
+            Toggle(
+                "Работа в фоне (не обрывать сеть)",
+                isOn: Binding(
+                    get: { chatStore.preferences.keepAliveInBackground },
+                    set: { enabled in
+                        chatStore.preferences.keepAliveInBackground = enabled
+                        chatStore.savePreferences()
+                        if enabled {
+                            keeper.start()
+                        } else {
+                            keeper.stop()
+                        }
+                    }
+                )
+            )
+
+            HStack {
+                Text("Статус фона")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(keeper.isActive ? "Активен · сеть не рвётся" : "Выключен")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(keeper.isActive ? .green : .orange)
+            }
+        }
+    }
+
+    // MARK: - Tab 4: Экспериментальные (SSH, Python, Веб-чат :8080, Прокси :8081)
+
+    @ViewBuilder
+    private var experimentalTab: some View {
+        Section(
+            header: Text("SSH-серверы и Python-агент"),
+            footer: Text("Подключение по SSH к VPS/ПК, запуск Python 3 (удалённо или на iPhone через Pyodide WASM), grep по коду и работа с файлами.")
+        ) {
+            HStack {
+                Text("Активная среда")
+                Spacer()
+                Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(red: 0.14, green: 0.88, blue: 0.44))
+            }
+            Button {
+                onOpenSSH()
+            } label: {
+                Label("Настроить SSH и локальный Python (\(sshStore.profiles.count))", systemImage: "terminal.fill")
+            }
+        }
+
+        Section(
+            header: Text("Веб-чат по ссылке (:8080) и Прокси (:8081)"),
+            footer: Text("Откройте Wi-Fi адрес в браузере компьютера в той же сети, чтобы пользоваться чатами и прокси через iPhone.")
+        ) {
+            HStack {
+                Text("Статус сервера")
+                Spacer()
+                Text(gateway.isRunning ? gateway.statusText : "Остановлен")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(gateway.isRunning ? .green : .orange)
+            }
+
+            if let wifi = gateway.wifiAddress {
+                endpointCopyRow(
+                    label: "Веб-чат (Wi-Fi)",
+                    value: "http://\(wifi.ip):\(gateway.port)",
+                    accentGreen: true
+                )
+                endpointCopyRow(
+                    label: "HTTP Прокси",
+                    value: "\(wifi.ip):\(gateway.proxyPort)",
+                    accentGreen: false
+                )
+            } else {
+                HStack {
+                    Text("Wi-Fi IP")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("Подключите iPhone к Wi-Fi")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+
+            ForEach(gateway.localAddresses.filter { !$0.isWiFi }) { addr in
+                endpointCopyRow(
+                    label: addr.label,
+                    value: "http://\(addr.ip):\(gateway.port)",
+                    accentGreen: false
+                )
+            }
+
+            endpointCopyRow(label: "Точка доступа", value: gateway.hotspotURL, accentGreen: false)
+
+            Button {
+                gateway.refreshIPs()
+            } label: {
+                Label("Обновить локальный IP", systemImage: "wifi")
+                    .font(.caption)
+            }
+
+            HStack {
+                Text("Локальная сеть")
+                Spacer()
+                Text(gateway.localNetStatus.label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+
+            Button {
+                gateway.toggleAll()
+            } label: {
+                Label(
+                    gateway.isRunning ? "Остановить шлюз и прокси" : "Запустить шлюз и прокси",
+                    systemImage: gateway.isRunning ? "stop.fill" : "play.fill"
+                )
+                .foregroundColor(gateway.isRunning ? .red : .green)
+            }
+
+            if !gateway.isLiveContainer {
+                Button("Проверить доступ локальной сети (Bonjour)") {
+                    gateway.requestLocalNetworkAccess()
+                }
+                .font(.caption)
+            }
+        }
+
+        Section("Дополнительно") {
+            Button {
+                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    pocketMode = true
+                }
+            } label: {
+                Label("Карманный OLED режим", systemImage: "moon.fill")
+            }
+        }
+
+        if !gateway.logs.isEmpty {
+            Section("Журнал шлюза") {
+                ForEach(gateway.logs.prefix(12)) { item in
+                    Text("\(item.time)  \(item.message)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
     }
 
     private func endpointCopyRow(label: String, value: String, accentGreen: Bool) -> some View {

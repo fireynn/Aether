@@ -43,6 +43,16 @@ struct AgentToolCardView: View {
     private var iconName: String {
         switch record.toolName {
         case "run_python": return "chevron.left.forwardslash.chevron.right"
+        case "plot_chart": return "chart.xyaxis.line"
+        case "calc": return "function"
+        case "get_time": return "clock"
+        case "web_search": return "globe"
+        case "fetch_url", "http_request": return "network"
+        case "clipboard_read", "clipboard_write": return "doc.on.clipboard"
+        case "save_memory": return "brain"
+        case "open_url": return "arrow.up.forward.app"
+        case "ssh_list_dir": return "folder"
+        case "ssh_grep": return "magnifyingglass"
         case "ssh_read_file", "ssh_write_file", "ssh_fetch_file", "ssh_upload_attachment": return "doc.text"
         default: return "terminal.fill"
         }

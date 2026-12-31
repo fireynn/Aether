@@ -65,14 +65,25 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             : "Не загружен (свой URL)"
     }
 
-    /// Pre-downloads & initializes Pyodide WASM in the background so future Python runs execute in <1s.
+    /// Quiet background prewarm at app launch: loads Pyodide + numpy + matplotlib so future scripts run in <0.4s.
+    func prewarmInBackground() {
+        guard !isPyodideLoaded && !isPrewarming && pendingContinuation == nil else { return }
+        Task { @MainActor in
+            _ = await prewarm()
+        }
+    }
+
+    /// Pre-downloads & initializes Pyodide WASM + numpy/matplotlib so future Python runs execute in <0.4s.
     func prewarm() async -> (ok: Bool, detail: String) {
         if isPyodideLoaded {
             return (true, "Python 3.12 (Pyodide) уже готов")
         }
+        if isPrewarming {
+            return (false, "Уже загружается…")
+        }
         isPrewarming = true
-        statusMessage = "Загружаю Pyodide WASM…"
-        let res = await runPython(code: "import sys\nprint('Python', sys.version.split()[0])") { [weak self] st in
+        statusMessage = "Прогреваю Python + numpy/matplotlib…"
+        let res = await runPython(code: "import sys\ntry:\n    import numpy, matplotlib\n    matplotlib.use('Agg')\nexcept Exception:\n    pass\nprint('Python', sys.version.split()[0])") { [weak self] st in
             Task { @MainActor in
                 self?.statusMessage = st
             }
@@ -81,7 +92,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         if res.exitCode == 0 {
             isPyodideLoaded = true
             let ver = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-            statusMessage = ver.isEmpty ? "Готов (Pyodide WASM)" : "Готов · \(ver)"
+            statusMessage = ver.isEmpty ? "Готов (Pyodide · кэш)" : "Готов · \(ver)"
             return (true, statusMessage)
         } else {
             statusMessage = "Ошибка загрузки"
@@ -112,7 +123,10 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             }
             self.pendingContinuation = continuation
 
-            let js = "window.__aetherRunPython && window.__aetherRunPython(\(jsonStr));"
+            // IMPORTANT: Always end evaluateJavaScript with a primitive (`true;`) because
+            // __aetherRunPython is an async function returning a Promise, and WKWebView throws
+            // "JavaScript execution returned a result of an unsupported type" on Promise return values!
+            let js = "if (window.__aetherRunPython) { window.__aetherRunPython(\(jsonStr)); } true;"
             if self.isShellReady {
                 self.webView?.evaluateJavaScript(js) { [weak self] _, err in
                     if let err = err {
@@ -278,6 +292,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
 
       let pyodideReadyPromise = null;
       let activeIndexURL = null;
+      const loadedPackagesCache = new Set();
 
       function postStatus(msg) {
         try {
@@ -363,12 +378,16 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         const userCode = (payload && payload.code) ? payload.code : "";
         try {
           const py = await getPyodide();
-          if (/\\b(numpy|matplotlib|sympy|scipy|pandas|PIL|networkx)\\b/.test(userCode)) {
-            postStatus("Загружаю пакеты Python (numpy / matplotlib)…");
+          const wantedPkgs = ["numpy", "matplotlib", "sympy", "scipy", "pandas", "PIL", "networkx"].filter(
+            (pkg) => new RegExp("\\\\b" + pkg + "\\\\b").test(userCode) && !loadedPackagesCache.has(pkg)
+          );
+          if (wantedPkgs.length > 0) {
+            postStatus("Загружаю пакеты (" + wantedPkgs.join(", ") + ")…");
+            try {
+              await py.loadPackagesFromImports(userCode);
+              wantedPkgs.forEach((p) => loadedPackagesCache.add(p));
+            } catch (e) {}
           }
-          try {
-            await py.loadPackagesFromImports(userCode);
-          } catch (e) {}
           postStatus("Выполняю скрипт Python…");
           py.globals.set("__aether_user_code__", userCode);
           const runner = `

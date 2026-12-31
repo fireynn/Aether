@@ -12,6 +12,7 @@ final class BackgroundKeeper: ObservableObject {
     private var engine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var shouldStayActive: Bool = false
+    private var isSuspendedForVoice: Bool = false
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -88,9 +89,29 @@ final class BackgroundKeeper: ObservableObject {
         startEngineInternal()
     }
 
+    /// Temporarily yields AVAudioSession to microphone / Live Voice so routeChange does not crash AVAudioEngine.
+    func suspendForMicrophone() {
+        isSuspendedForVoice = true
+        playerNode?.stop()
+        engine?.stop()
+        playerNode = nil
+        engine = nil
+        isActive = false
+    }
+
+    /// Resumes background audio keep-alive after microphone / Live Voice closes.
+    func resumeAfterMicrophone() {
+        isSuspendedForVoice = false
+        guard shouldStayActive else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, self.shouldStayActive, !self.isSuspendedForVoice else { return }
+            self.startEngineInternal()
+        }
+    }
+
     /// Re-activates the silent keep-alive audio session if it was enabled and paused by mic/route/system changes.
     func ensureRunning() {
-        guard shouldStayActive else { return }
+        guard shouldStayActive && !isSuspendedForVoice else { return }
         if engine?.isRunning == true && playerNode?.isPlaying == true {
             return
         }
@@ -162,14 +183,14 @@ final class BackgroundKeeper: ObservableObject {
     }
 
     private func recoverIfNeeded() {
-        guard shouldStayActive else { return }
+        guard shouldStayActive && !isSuspendedForVoice else { return }
         if engine?.isRunning != true || playerNode?.isPlaying != true {
             startEngineInternal()
         }
     }
 
     private func handleInterruption(_ notification: Notification) {
-        guard shouldStayActive,
+        guard shouldStayActive && !isSuspendedForVoice,
               let info = notification.userInfo,
               let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {

@@ -255,6 +255,25 @@ enum SSHClientEngine {
         }
     }
 
+    static func listDir(profile: SSHProfile, store: SSHProfileStore, path: String) async throws -> AgentExecResult {
+        let target = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "." : path
+        let escaped = target.replacingOccurrences(of: "'", with: "'\\''")
+        let cmd = "ls -la '\(escaped)' 2>&1 | head -n 120"
+        return try await execCommand(profile: profile, store: store, command: cmd, workdir: profile.defaultWorkdir)
+    }
+
+    static func grepFiles(profile: SSHProfile, store: SSHProfileStore, pattern: String, path: String) async throws -> AgentExecResult {
+        let cleanPat = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPat.isEmpty else {
+            return AgentExecResult(output: "Пустой шаблон поиска grep.", exitCode: 1, durationMs: 1, generatedImages: [])
+        }
+        let target = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "." : path
+        let escPat = cleanPat.replacingOccurrences(of: "'", with: "'\\''")
+        let escPath = target.replacingOccurrences(of: "'", with: "'\\''")
+        let cmd = "if command -v rg >/dev/null 2>&1; then rg -n --max-count 80 '\(escPat)' '\(escPath)' | head -n 120; else grep -rn --exclude-dir=.git --exclude-dir=node_modules '\(escPat)' '\(escPath)' | head -n 120; fi"
+        return try await execCommand(profile: profile, store: store, command: cmd, workdir: profile.defaultWorkdir)
+    }
+
     // MARK: - Output Parser
 
     private static func parseWrappedOutput(_ raw: String) -> (output: String, exitCode: Int, images: [String]) {
