@@ -273,7 +273,7 @@ enum SuperAgentTools {
         }
 
         // Pick best available image-generation model across connected providers
-        let priority: [AetherProvider] = [.sub2api, .cloudcompute, .openrouter, .gemini, .custom]
+        let priority: [AetherProvider] = [.sub2api, .sub2api2, .sub2api3, .cloudcompute, .openrouter, .gemini, .custom, .custom2]
         var chosen: (AetherProvider, String)? = nil
         for p in priority where router.isReady(p) {
             let list = modelsByProvider[p] ?? router.fallbackModels(for: p)

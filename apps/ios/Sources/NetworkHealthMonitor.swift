@@ -216,13 +216,13 @@ final class NetworkHealthMonitor: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let first = keys.first, provider != .gemini {
             req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization")
-            if provider == .sub2api && router.keyStore.sub2apiCompatHeaders {
+            if provider.isSub2API && router.keyStore.sub2apiCompatHeaders(for: provider) {
                 req.setValue(first, forHTTPHeaderField: "x-api-key")
                 req.setValue(first, forHTTPHeaderField: "x-goog-api-key")
             }
         }
-        if provider == .sub2api {
-            let grp = router.keyStore.sub2apiGroup
+        if provider.isSub2API {
+            let grp = router.keyStore.sub2apiGroup(for: provider)
             if !grp.isEmpty {
                 req.setValue(grp, forHTTPHeaderField: "X-Group")
             }
@@ -427,7 +427,7 @@ final class NetworkHealthMonitor: ObservableObject {
     // MARK: - Live Balance & Quota Fetcher (CloudCompute / sub2api / OpenRouter)
 
     func refreshAllBalances(router: ProviderRouter, rubPerUsd: Double) {
-        let targets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { router.isReady($0) }
+        let targets: [AetherProvider] = [.cloudcompute, .sub2api, .sub2api2, .sub2api3, .openrouter].filter { router.isReady($0) }
         guard !targets.isEmpty else { return }
         DispatchQueue.main.async { self.isLoadingBalances = true }
         Task { [weak self] in
@@ -484,9 +484,9 @@ final class NetworkHealthMonitor: ObservableObject {
             }
             return ProviderBalanceInfo(provider: .cloudcompute, headline: "Ключ активен", detail: "Нет данных баланса в /usage", isSubscription: false, ok: false, checkedAt: Date())
 
-        case .sub2api:
-            let base = router.normalizedBaseURL(for: .sub2api)
-            let isSub = router.keyStore.sub2apiIsSubscription
+        case .sub2api, .sub2api2, .sub2api3:
+            let base = router.normalizedBaseURL(for: provider)
+            let isSub = router.keyStore.sub2apiIsSubscription(for: provider)
             guard !base.isEmpty else { return nil }
             let endpoints = [
                 "\(base)/usage",
@@ -498,7 +498,7 @@ final class NetworkHealthMonitor: ObservableObject {
                 req.httpMethod = "GET"
                 req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
                 req.setValue("application/json", forHTTPHeaderField: "Accept")
-                let grp = router.keyStore.sub2apiGroup
+                let grp = router.keyStore.sub2apiGroup(for: provider)
                 if !grp.isEmpty { req.setValue(grp, forHTTPHeaderField: "X-Group") }
                 guard let (data, resp) = try? await pingSession.data(for: req),
                       let http = resp as? HTTPURLResponse,
@@ -519,13 +519,13 @@ final class NetworkHealthMonitor: ObservableObject {
                 } else if let u = used {
                     parts.append("Использовано: \(Self.fmtCompact(u))\(unit.isEmpty ? "" : " \(unit)")")
                 }
-                let head = isSub ? "Подписка (0 ₽)" : (parts.first ?? "sub2api OK")
+                let head = isSub ? "Подписка (0 ₽)" : (parts.first ?? "\(provider.displayName) OK")
                 let det = parts.isEmpty ? "Подписка активна" : parts.joined(separator: " · ")
-                return ProviderBalanceInfo(provider: .sub2api, headline: head, detail: det, isSubscription: isSub, ok: true, checkedAt: Date())
+                return ProviderBalanceInfo(provider: provider, headline: head, detail: det, isSubscription: isSub, ok: true, checkedAt: Date())
             }
             return ProviderBalanceInfo(
-                provider: .sub2api,
-                headline: isSub ? "Подписка (0 ₽)" : "sub2api",
+                provider: provider,
+                headline: isSub ? "Подписка (0 ₽)" : provider.displayName,
                 detail: isSub ? "Без списания ₽ · лимиты не отданы /usage" : "Эндпоинт /usage недоступен",
                 isSubscription: isSub,
                 ok: isSub,

@@ -1227,10 +1227,11 @@ struct GeminiChatMainView: View {
 
                     // 3. Real-time Spend / Subscription Chip (opens Spend tab in Settings)
                     if !ready.isEmpty {
-                        let isSub2Active = (conv?.provider.lowercased() == "sub2api" && gateway.keyStore.sub2apiIsSubscription)
+                        let activeProvEnum = AetherProvider(rawValue: (conv?.provider ?? "").lowercased())
+                        let isSub2Active = (activeProvEnum?.isSub2API == true && gateway.keyStore.sub2apiIsSubscription(for: activeProvEnum!))
                         let pillText: String = {
-                            if isSub2Active {
-                                if let bal = netHealth.providerBalances[.sub2api], bal.ok {
+                            if isSub2Active, let ap = activeProvEnum {
+                                if let bal = netHealth.providerBalances[ap], bal.ok {
                                     return "Подп."
                                 }
                                 return "0 ₽"
@@ -3914,7 +3915,7 @@ struct MobileSettingsAndGatewaySheet: View {
             header: Text("Баланс и лимиты API"),
             footer: Text("Баланс CloudCompute, квоты sub2api и кредиты OpenRouter обновляются напрямую по вашим ключам.")
         ) {
-            let balanceTargets: [AetherProvider] = [.cloudcompute, .sub2api, .openrouter].filter { gateway.router.isReady($0) }
+            let balanceTargets: [AetherProvider] = [.cloudcompute, .sub2api, .sub2api2, .sub2api3, .openrouter].filter { gateway.router.isReady($0) }
             if balanceTargets.isEmpty {
                 Text("Подключите CloudCompute, sub2api или OpenRouter, чтобы видеть баланс и лимиты.")
                     .font(.caption)
@@ -4089,8 +4090,8 @@ struct MobileSettingsAndGatewaySheet: View {
                 HStack {
                     Text(p.displayName)
                         .font(.subheadline)
-                    if p == .sub2api {
-                        Text(gateway.keyStore.sub2apiProtocolMode.shortLabel)
+                    if p.isSub2API {
+                        Text(gateway.keyStore.sub2apiProtocolMode(for: p).shortLabel)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 6)
@@ -4329,15 +4330,15 @@ struct KeychainKeysSheet: View {
     @State private var keys: [AetherProvider: String] = [:]
     @State private var visibleProviders: [AetherProvider] = []
     @State private var selectedToAdd: AetherProvider = .sub2api
-    @State private var sub2apiURL = ""
-    @State private var sub2apiModel = ""
-    @State private var sub2apiProtocol: Sub2APIProtocolMode = .auto
-    @State private var sub2apiGroup = ""
-    @State private var sub2apiCompatHeaders = true
-    @State private var sub2apiNativeSearch = false
-    @State private var sub2apiIsSubscription = true
-    @State private var customURL = ""
-    @State private var customModel = ""
+    @State private var sub2apiURLs: [AetherProvider: String] = [:]
+    @State private var sub2apiModels: [AetherProvider: String] = [:]
+    @State private var sub2apiProtocols: [AetherProvider: Sub2APIProtocolMode] = [:]
+    @State private var sub2apiGroups: [AetherProvider: String] = [:]
+    @State private var sub2apiCompat: [AetherProvider: Bool] = [:]
+    @State private var sub2apiSearch: [AetherProvider: Bool] = [:]
+    @State private var sub2apiSubs: [AetherProvider: Bool] = [:]
+    @State private var customURLs: [AetherProvider: String] = [:]
+    @State private var customModels: [AetherProvider: String] = [:]
     @State private var pin = ""
     @State private var pingingProvider: AetherProvider? = nil
 
@@ -4348,156 +4349,35 @@ struct KeychainKeysSheet: View {
     private func persistAllTemporarily() {
         for p in AetherProvider.allCases {
             gateway.keyStore.setRuntimeRawKeys(keys[p] ?? "", for: p)
+            if p.isSub2API {
+                gateway.keyStore.setSub2APIConfig(
+                    for: p,
+                    baseURL: sub2apiURLs[p] ?? "",
+                    defaultModel: sub2apiModels[p] ?? "",
+                    protocolMode: sub2apiProtocols[p] ?? .auto,
+                    group: sub2apiGroups[p] ?? "",
+                    compatHeaders: sub2apiCompat[p] ?? true,
+                    nativeSearch: sub2apiSearch[p] ?? false,
+                    isSubscription: sub2apiSubs[p] ?? true
+                )
+            } else if p.isCustomAPI {
+                gateway.keyStore.setCustomEndpoint(
+                    for: p,
+                    baseURL: customURLs[p] ?? "",
+                    defaultModel: customModels[p] ?? ""
+                )
+            }
         }
-        gateway.keyStore.setSub2APIConfig(
-            baseURL: sub2apiURL,
-            defaultModel: sub2apiModel,
-            protocolMode: sub2apiProtocol,
-            group: sub2apiGroup,
-            compatHeaders: sub2apiCompatHeaders,
-            nativeSearch: sub2apiNativeSearch,
-            isSubscription: sub2apiIsSubscription
-        )
-        gateway.keyStore.setCustomEndpoint(baseURL: customURL, defaultModel: customModel)
         gateway.keyStore.setGatewayPin(pin)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("Добавить API-провайдер"), footer: Text("Поддерживаются sub2api, CloudCompute, OpenRouter, Groq, Mistral, Gemini, Custom OpenAI-API и др.")) {
-                    if !availableToAdd.isEmpty {
-                        Picker("Провайдер", selection: $selectedToAdd) {
-                            ForEach(availableToAdd, id: \.rawValue) { p in
-                                Text(p.displayName).tag(p)
-                            }
-                        }
-                        Button {
-                            if !visibleProviders.contains(selectedToAdd) {
-                                visibleProviders.append(selectedToAdd)
-                                if let next = availableToAdd.first { selectedToAdd = next }
-                            }
-                        } label: {
-                            Label("Добавить \(selectedToAdd.displayName)", systemImage: "plus.circle.fill")
-                        }
-                    }
-                }
-
+                addProviderSection
                 if !visibleProviders.isEmpty {
-                    Section(header: Text("Подключённые провайдеры (Keychain)")) {
-                        ForEach(visibleProviders, id: \.rawValue) { p in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Text(p.displayName).font(.subheadline.weight(.semibold))
-                                    if let ping = netHealth.providerPings[p] {
-                                        Text(ping.shortLabel)
-                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                                            .foregroundColor(ping.ok ? .green : .red)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background((ping.ok ? Color.green : Color.red).opacity(0.16))
-                                            .clipShape(Capsule())
-                                    }
-                                    Spacer()
-                                    Button {
-                                        persistAllTemporarily()
-                                        pingingProvider = p
-                                        Task {
-                                            let res = await netHealth.measurePing(for: p, router: gateway.router)
-                                            DispatchQueue.main.async {
-                                                netHealth.providerPings[p] = res
-                                                pingingProvider = nil
-                                            }
-                                        }
-                                    } label: {
-                                        if pingingProvider == p {
-                                            ProgressView().scaleEffect(0.65)
-                                        } else {
-                                            Text("Пинг")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundColor(Color(red: 0.45, green: 0.68, blue: 1.0))
-                                        }
-                                    }
-                                    .buttonStyle(.borderless)
-
-                                    Button(role: .destructive) {
-                                        keys[p] = ""
-                                        if p == .sub2api {
-                                            sub2apiURL = ""
-                                            sub2apiModel = ""
-                                            sub2apiGroup = ""
-                                        } else if p == .custom {
-                                            customURL = ""
-                                            customModel = ""
-                                        }
-                                        visibleProviders.removeAll(where: { $0 == p })
-                                    } label: {
-                                        Image(systemName: "trash").font(.caption)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-
-                                if p == .sub2api {
-                                    TextField("URL сервера sub2api (напр. https://sub.example.com/v1)", text: $sub2apiURL)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-
-                                    TextField("API-ключ(и) sub2api (sk-...) — по одному на строку", text: binding(for: p), axis: .vertical)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .lineLimit(1...3)
-
-                                    Picker("Протокол sub2api", selection: $sub2apiProtocol) {
-                                        ForEach(Sub2APIProtocolMode.allCases) { mode in
-                                            Text(mode.label).tag(mode)
-                                        }
-                                    }
-                                    .font(.caption)
-
-                                    TextField("Группа / канал X-Group (опционально)", text: $sub2apiGroup)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-
-                                    TextField("Модель по умолчанию (опционально)", text: $sub2apiModel)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-
-                                    Toggle("Подписочный режим (0 ₽, не считать деньги)", isOn: $sub2apiIsSubscription)
-                                        .font(.caption)
-
-                                    Toggle("Совместимые заголовки (Claude + Gemini)", isOn: $sub2apiCompatHeaders)
-                                        .font(.caption)
-
-                                    Toggle("Нативный веб-поиск sub2api", isOn: $sub2apiNativeSearch)
-                                        .font(.caption)
-                                } else {
-                                    if p == .custom {
-                                        TextField("Base URL (напр. https://api.openai.com/v1)", text: $customURL)
-                                            .textInputAutocapitalization(.never)
-                                            .autocorrectionDisabled(true)
-                                            .font(.system(.caption, design: .monospaced))
-                                        TextField("Модель по умолчанию", text: $customModel)
-                                            .textInputAutocapitalization(.never)
-                                            .autocorrectionDisabled(true)
-                                            .font(.system(.caption, design: .monospaced))
-                                    }
-
-                                    TextField("API-ключ(и) (\(p.keyHint))...", text: binding(for: p), axis: .vertical)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled(true)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .lineLimit(1...3)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
+                    connectedProvidersSection
                 }
-
                 Section(header: Text("Защита шлюза (опционально)")) {
                     SecureField("PIN-код для подключения с ПК", text: $pin)
                 }
@@ -4517,38 +4397,214 @@ struct KeychainKeysSheet: View {
                     .fontWeight(.semibold)
                 }
             }
-            .onAppear {
-                var readyList: [AetherProvider] = []
-                for p in AetherProvider.allCases {
-                    let raw = gateway.keyStore.runtimeRawKeys(for: p)
-                    keys[p] = raw
-                    if gateway.router.isReady(p) {
-                        readyList.append(p)
-                    }
-                }
-                visibleProviders = readyList
-                if let firstAvail = AetherProvider.allCases.first(where: { !readyList.contains($0) }) {
-                    selectedToAdd = firstAvail
-                }
-                sub2apiURL = gateway.keyStore.sub2apiBaseURL
-                sub2apiModel = gateway.keyStore.sub2apiDefaultModel
-                sub2apiProtocol = gateway.keyStore.sub2apiProtocolMode
-                sub2apiGroup = gateway.keyStore.sub2apiGroup
-                sub2apiCompatHeaders = gateway.keyStore.sub2apiCompatHeaders
-                sub2apiNativeSearch = gateway.keyStore.sub2apiNativeSearch
-                sub2apiIsSubscription = gateway.keyStore.sub2apiIsSubscription
-                customURL = gateway.keyStore.customBaseURL
-                customModel = gateway.keyStore.customDefaultModel
-                pin = gateway.keyStore.gatewayPin
-            }
+            .onAppear { loadAll() }
         }
         .preferredColorScheme(.dark)
     }
 
+    @ViewBuilder
+    private var addProviderSection: some View {
+        Section(
+            header: Text("Добавить API-провайдер"),
+            footer: Text("Можно подключить до 3 разных серверов sub2api (sub2api, sub2api #2, sub2api #3), до 2 Custom API, CloudCompute, OpenRouter, Groq, Mistral, Gemini и др.")
+        ) {
+            if !availableToAdd.isEmpty {
+                Picker("Провайдер", selection: $selectedToAdd) {
+                    ForEach(availableToAdd, id: \.rawValue) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+                Button {
+                    if !visibleProviders.contains(selectedToAdd) {
+                        visibleProviders.append(selectedToAdd)
+                        if let next = availableToAdd.first { selectedToAdd = next }
+                    }
+                } label: {
+                    Label("Добавить \(selectedToAdd.displayName)", systemImage: "plus.circle.fill")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var connectedProvidersSection: some View {
+        Section(header: Text("Подключённые провайдеры (Keychain)")) {
+            ForEach(visibleProviders, id: \.rawValue) { p in
+                providerEditorRow(p)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func providerEditorRow(_ p: AetherProvider) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(p.displayName).font(.subheadline.weight(.semibold))
+                if let ping = netHealth.providerPings[p] {
+                    Text(ping.shortLabel)
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .foregroundColor(ping.ok ? .green : .red)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((ping.ok ? Color.green : Color.red).opacity(0.16))
+                        .clipShape(Capsule())
+                }
+                Spacer()
+                Button {
+                    persistAllTemporarily()
+                    pingingProvider = p
+                    Task {
+                        let res = await netHealth.measurePing(for: p, router: gateway.router)
+                        await MainActor.run {
+                            netHealth.providerPings[p] = res
+                            pingingProvider = nil
+                        }
+                    }
+                } label: {
+                    if pingingProvider == p {
+                        ProgressView().scaleEffect(0.65)
+                    } else {
+                        Text("Пинг")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(Color(red: 0.14, green: 0.88, blue: 0.44))
+                    }
+                }
+                .buttonStyle(.borderless)
+
+                Button(role: .destructive) {
+                    keys[p] = ""
+                    if p.isSub2API {
+                        sub2apiURLs[p] = ""
+                        sub2apiModels[p] = ""
+                        sub2apiGroups[p] = ""
+                    } else if p.isCustomAPI {
+                        customURLs[p] = ""
+                        customModels[p] = ""
+                    }
+                    visibleProviders.removeAll(where: { $0 == p })
+                    if !availableToAdd.contains(selectedToAdd), let first = availableToAdd.first {
+                        selectedToAdd = first
+                    }
+                } label: {
+                    Image(systemName: "trash").font(.caption)
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if p.isSub2API {
+                TextField("URL сервера \(p.displayName) (напр. https://sub.example.com/v1)", text: sub2URLBinding(for: p))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption, design: .monospaced))
+
+                TextField("API-ключ(и) (sk-...) — по одному на строку", text: binding(for: p), axis: .vertical)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1...3)
+
+                Picker("Протокол", selection: sub2ProtoBinding(for: p)) {
+                    ForEach(Sub2APIProtocolMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .font(.caption)
+
+                TextField("Группа / канал X-Group (опционально)", text: sub2GroupBinding(for: p))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption, design: .monospaced))
+
+                TextField("Модель по умолчанию (опционально)", text: sub2ModelBinding(for: p))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption, design: .monospaced))
+
+                Toggle("Подписочный режим (0 ₽, не считать деньги)", isOn: sub2SubBinding(for: p))
+                    .font(.caption)
+
+                Toggle("Совместимые заголовки (Claude + Gemini)", isOn: sub2CompatBinding(for: p))
+                    .font(.caption)
+
+                Toggle("Нативный веб-поиск sub2api", isOn: sub2SearchBinding(for: p))
+                    .font(.caption)
+            } else {
+                if p.isCustomAPI {
+                    TextField("Base URL (напр. https://api.openai.com/v1)", text: customURLBinding(for: p))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .font(.system(.caption, design: .monospaced))
+                    TextField("Модель по умолчанию", text: customModelBinding(for: p))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .font(.system(.caption, design: .monospaced))
+                }
+
+                TextField("API-ключ(и) (\(p.keyHint))...", text: binding(for: p), axis: .vertical)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1...3)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func loadAll() {
+        var readyList: [AetherProvider] = []
+        for p in AetherProvider.allCases {
+            keys[p] = gateway.keyStore.runtimeRawKeys(for: p)
+            if p.isSub2API {
+                sub2apiURLs[p] = gateway.keyStore.sub2apiBaseURL(for: p)
+                sub2apiModels[p] = gateway.keyStore.sub2apiDefaultModel(for: p)
+                sub2apiProtocols[p] = gateway.keyStore.sub2apiProtocolMode(for: p)
+                sub2apiGroups[p] = gateway.keyStore.sub2apiGroup(for: p)
+                sub2apiCompat[p] = gateway.keyStore.sub2apiCompatHeaders(for: p)
+                sub2apiSearch[p] = gateway.keyStore.sub2apiNativeSearch(for: p)
+                sub2apiSubs[p] = gateway.keyStore.sub2apiIsSubscription(for: p)
+            } else if p.isCustomAPI {
+                customURLs[p] = gateway.keyStore.customBaseURL(for: p)
+                customModels[p] = gateway.keyStore.customDefaultModel(for: p)
+            }
+            if gateway.router.isReady(p) {
+                readyList.append(p)
+            }
+        }
+        visibleProviders = readyList
+        if let firstAvail = AetherProvider.allCases.first(where: { !readyList.contains($0) }) {
+            selectedToAdd = firstAvail
+        }
+        pin = gateway.keyStore.gatewayPin
+    }
+
     private func binding(for p: AetherProvider) -> Binding<String> {
-        Binding(
-            get: { keys[p] ?? "" },
-            set: { keys[p] = $0 }
-        )
+        Binding(get: { keys[p] ?? "" }, set: { keys[p] = $0 })
+    }
+    private func sub2URLBinding(for p: AetherProvider) -> Binding<String> {
+        Binding(get: { sub2apiURLs[p] ?? "" }, set: { sub2apiURLs[p] = $0 })
+    }
+    private func sub2ModelBinding(for p: AetherProvider) -> Binding<String> {
+        Binding(get: { sub2apiModels[p] ?? "" }, set: { sub2apiModels[p] = $0 })
+    }
+    private func sub2GroupBinding(for p: AetherProvider) -> Binding<String> {
+        Binding(get: { sub2apiGroups[p] ?? "" }, set: { sub2apiGroups[p] = $0 })
+    }
+    private func sub2ProtoBinding(for p: AetherProvider) -> Binding<Sub2APIProtocolMode> {
+        Binding(get: { sub2apiProtocols[p] ?? .auto }, set: { sub2apiProtocols[p] = $0 })
+    }
+    private func sub2CompatBinding(for p: AetherProvider) -> Binding<Bool> {
+        Binding(get: { sub2apiCompat[p] ?? true }, set: { sub2apiCompat[p] = $0 })
+    }
+    private func sub2SearchBinding(for p: AetherProvider) -> Binding<Bool> {
+        Binding(get: { sub2apiSearch[p] ?? false }, set: { sub2apiSearch[p] = $0 })
+    }
+    private func sub2SubBinding(for p: AetherProvider) -> Binding<Bool> {
+        Binding(get: { sub2apiSubs[p] ?? true }, set: { sub2apiSubs[p] = $0 })
+    }
+    private func customURLBinding(for p: AetherProvider) -> Binding<String> {
+        Binding(get: { customURLs[p] ?? "" }, set: { customURLs[p] = $0 })
+    }
+    private func customModelBinding(for p: AetherProvider) -> Binding<String> {
+        Binding(get: { customModels[p] ?? "" }, set: { customModels[p] = $0 })
     }
 }

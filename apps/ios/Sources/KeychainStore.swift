@@ -33,6 +33,8 @@ enum Sub2APIProtocolMode: String, CaseIterable, Codable, Identifiable {
 
 enum AetherProvider: String, CaseIterable {
     case sub2api
+    case sub2api2
+    case sub2api3
     case cloudcompute
     case openrouter
     case groq
@@ -44,10 +46,21 @@ enum AetherProvider: String, CaseIterable {
     case huggingface
     case nvidia
     case custom
+    case custom2
+
+    var isSub2API: Bool {
+        self == .sub2api || self == .sub2api2 || self == .sub2api3
+    }
+
+    var isCustomAPI: Bool {
+        self == .custom || self == .custom2
+    }
 
     var displayName: String {
         switch self {
         case .sub2api: return "sub2api"
+        case .sub2api2: return "sub2api #2"
+        case .sub2api3: return "sub2api #3"
         case .cloudcompute: return "CloudCompute"
         case .openrouter: return "OpenRouter"
         case .groq: return "Groq"
@@ -59,12 +72,13 @@ enum AetherProvider: String, CaseIterable {
         case .huggingface: return "HuggingFace"
         case .nvidia: return "NVIDIA NIM"
         case .custom: return "Custom API"
+        case .custom2: return "Custom API #2"
         }
     }
 
     var keyHint: String {
         switch self {
-        case .sub2api: return "sk-... (ключ sub2api)"
+        case .sub2api, .sub2api2, .sub2api3: return "sk-... (ключ sub2api)"
         case .cloudcompute: return "cc-..."
         case .openrouter: return "sk-or-v1-..."
         case .groq: return "gsk_..."
@@ -75,13 +89,13 @@ enum AetherProvider: String, CaseIterable {
         case .sambanova: return "SambaNova key"
         case .huggingface: return "hf_..."
         case .nvidia: return "nvapi-..."
-        case .custom: return "Bearer key (опц.)"
+        case .custom, .custom2: return "Bearer key (опц.)"
         }
     }
 
     var signupURL: String {
         switch self {
-        case .sub2api: return "https://github.com/Wei-Shaw/sub2api"
+        case .sub2api, .sub2api2, .sub2api3: return "https://github.com/Wei-Shaw/sub2api"
         case .cloudcompute: return "https://app.cloudcompute.ru"
         case .openrouter: return "https://openrouter.ai/settings/keys"
         case .groq: return "https://console.groq.com/keys"
@@ -92,13 +106,13 @@ enum AetherProvider: String, CaseIterable {
         case .sambanova: return "https://cloud.sambanova.ai/apis"
         case .huggingface: return "https://huggingface.co/settings/tokens"
         case .nvidia: return "https://build.nvidia.com/"
-        case .custom: return ""
+        case .custom, .custom2: return ""
         }
     }
 
     var defaultBaseURL: String {
         switch self {
-        case .sub2api: return ""
+        case .sub2api, .sub2api2, .sub2api3: return ""
         case .cloudcompute: return "https://app.cloudcompute.ru/api/v1"
         case .openrouter: return "https://openrouter.ai/api/v1"
         case .groq: return "https://api.groq.com/openai/v1"
@@ -109,13 +123,13 @@ enum AetherProvider: String, CaseIterable {
         case .sambanova: return "https://api.sambanova.ai/v1"
         case .huggingface: return "https://router.huggingface.co/v1"
         case .nvidia: return "https://integrate.api.nvidia.com/v1"
-        case .custom: return ""
+        case .custom, .custom2: return ""
         }
     }
 
     var defaultModel: String {
         switch self {
-        case .sub2api: return "gpt-4o-mini"
+        case .sub2api, .sub2api2, .sub2api3: return "gpt-4o-mini"
         case .cloudcompute: return "openai/gpt-4o-mini"
         case .openrouter: return "openrouter/free"
         case .groq: return "qwen/qwen3.8-27b"
@@ -126,7 +140,7 @@ enum AetherProvider: String, CaseIterable {
         case .sambanova: return "gemma-4-31B-it"
         case .huggingface: return "Qwen/Qwen2.5-VL-72B-Instruct:fastest"
         case .nvidia: return "meta/llama-3.2-90b-vision-instruct"
-        case .custom: return "gpt-4o-mini"
+        case .custom, .custom2: return "gpt-4o-mini"
         }
     }
 
@@ -188,52 +202,76 @@ final class KeychainStore {
     }
 
     var customBaseURL: String {
-        readString(account: customBaseURLAccount)
+        customBaseURL(for: .custom)
     }
 
     var customDefaultModel: String {
-        readString(account: customModelAccount)
+        customDefaultModel(for: .custom)
     }
 
-    func setCustomEndpoint(baseURL: String, defaultModel: String) {
-        writeString(baseURL, account: customBaseURLAccount)
-        writeString(defaultModel, account: customModelAccount)
+    func customBaseURL(for provider: AetherProvider) -> String {
+        let prefix = provider == .custom ? "custom" : provider.rawValue
+        return readString(account: "\(prefix).baseURL")
     }
 
-    // MARK: - sub2api Full Configuration
-
-    var sub2apiBaseURL: String {
-        readString(account: sub2apiBaseURLAccount)
+    func customDefaultModel(for provider: AetherProvider) -> String {
+        let prefix = provider == .custom ? "custom" : provider.rawValue
+        return readString(account: "\(prefix).defaultModel")
     }
 
-    var sub2apiDefaultModel: String {
-        readString(account: sub2apiModelAccount)
+    func setCustomEndpoint(for provider: AetherProvider = .custom, baseURL: String, defaultModel: String) {
+        let prefix = provider == .custom ? "custom" : provider.rawValue
+        writeString(baseURL, account: "\(prefix).baseURL")
+        writeString(defaultModel, account: "\(prefix).defaultModel")
     }
 
-    var sub2apiProtocolMode: Sub2APIProtocolMode {
-        Sub2APIProtocolMode(rawValue: readString(account: sub2apiProtocolAccount)) ?? .auto
+    // MARK: - sub2api Full Configuration (supports sub2api, sub2api2, sub2api3)
+
+    private func sub2Prefix(_ provider: AetherProvider) -> String {
+        provider == .sub2api ? "sub2api" : provider.rawValue
     }
 
-    var sub2apiGroup: String {
-        readString(account: sub2apiGroupAccount)
+    var sub2apiBaseURL: String { sub2apiBaseURL(for: .sub2api) }
+    var sub2apiDefaultModel: String { sub2apiDefaultModel(for: .sub2api) }
+    var sub2apiProtocolMode: Sub2APIProtocolMode { sub2apiProtocolMode(for: .sub2api) }
+    var sub2apiGroup: String { sub2apiGroup(for: .sub2api) }
+    var sub2apiCompatHeaders: Bool { sub2apiCompatHeaders(for: .sub2api) }
+    var sub2apiNativeSearch: Bool { sub2apiNativeSearch(for: .sub2api) }
+    var sub2apiIsSubscription: Bool { sub2apiIsSubscription(for: .sub2api) }
+
+    func sub2apiBaseURL(for provider: AetherProvider) -> String {
+        readString(account: "\(sub2Prefix(provider)).baseURL")
     }
 
-    var sub2apiCompatHeaders: Bool {
-        let v = readString(account: sub2apiCompatHeadersAccount)
+    func sub2apiDefaultModel(for provider: AetherProvider) -> String {
+        readString(account: "\(sub2Prefix(provider)).defaultModel")
+    }
+
+    func sub2apiProtocolMode(for provider: AetherProvider) -> Sub2APIProtocolMode {
+        Sub2APIProtocolMode(rawValue: readString(account: "\(sub2Prefix(provider)).protocolMode")) ?? .auto
+    }
+
+    func sub2apiGroup(for provider: AetherProvider) -> String {
+        readString(account: "\(sub2Prefix(provider)).group")
+    }
+
+    func sub2apiCompatHeaders(for provider: AetherProvider) -> Bool {
+        let v = readString(account: "\(sub2Prefix(provider)).compatHeaders")
         return v.isEmpty ? true : (v == "1" || v.lowercased() == "true")
     }
 
-    var sub2apiNativeSearch: Bool {
-        let v = readString(account: sub2apiWebSearchAccount)
+    func sub2apiNativeSearch(for provider: AetherProvider) -> Bool {
+        let v = readString(account: "\(sub2Prefix(provider)).webSearch")
         return v == "1" || v.lowercased() == "true"
     }
 
-    var sub2apiIsSubscription: Bool {
-        let v = readString(account: sub2apiSubscriptionAccount)
+    func sub2apiIsSubscription(for provider: AetherProvider) -> Bool {
+        let v = readString(account: "\(sub2Prefix(provider)).isSubscription")
         return v.isEmpty ? true : (v == "1" || v.lowercased() == "true")
     }
 
     func setSub2APIConfig(
+        for provider: AetherProvider = .sub2api,
         baseURL: String,
         defaultModel: String,
         protocolMode: Sub2APIProtocolMode,
@@ -242,13 +280,14 @@ final class KeychainStore {
         nativeSearch: Bool,
         isSubscription: Bool = true
     ) {
-        writeString(baseURL, account: sub2apiBaseURLAccount)
-        writeString(defaultModel, account: sub2apiModelAccount)
-        writeString(protocolMode.rawValue, account: sub2apiProtocolAccount)
-        writeString(group, account: sub2apiGroupAccount)
-        writeString(compatHeaders ? "1" : "0", account: sub2apiCompatHeadersAccount)
-        writeString(nativeSearch ? "1" : "0", account: sub2apiWebSearchAccount)
-        writeString(isSubscription ? "1" : "0", account: sub2apiSubscriptionAccount)
+        let p = sub2Prefix(provider)
+        writeString(baseURL, account: "\(p).baseURL")
+        writeString(defaultModel, account: "\(p).defaultModel")
+        writeString(protocolMode.rawValue, account: "\(p).protocolMode")
+        writeString(group, account: "\(p).group")
+        writeString(compatHeaders ? "1" : "0", account: "\(p).compatHeaders")
+        writeString(nativeSearch ? "1" : "0", account: "\(p).webSearch")
+        writeString(isSubscription ? "1" : "0", account: "\(p).isSubscription")
     }
 
     func runtimeRawKeys(for provider: AetherProvider) -> String {
@@ -284,7 +323,7 @@ final class KeychainStore {
         let candidate: String
         let parts: [String]
         switch provider {
-        case .sub2api, .custom:
+        case .sub2api, .sub2api2, .sub2api3, .custom, .custom2:
             return nil
         case .openrouter:
             candidate = ciOpenRouter

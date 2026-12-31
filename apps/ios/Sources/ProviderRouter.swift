@@ -145,7 +145,7 @@ struct AetherModelInfo: Codable {
         sub2apiSubscription: Bool = true
     ) -> (input: Double, output: Double) {
         let p = providerRaw.lowercased()
-        if p == "sub2api" && sub2apiSubscription {
+        if p.hasPrefix("sub2api") && sub2apiSubscription {
             return (0, 0)
         }
         if let inp = info?.promptPricePerMillion, let out = info?.completionPricePerMillion, inp >= 0, out >= 0 {
@@ -195,7 +195,7 @@ struct AetherModelInfo: Codable {
         sub2apiSubscription: Bool = true
     ) -> Double {
         let p = providerRaw.lowercased()
-        if p == "sub2api" && sub2apiSubscription {
+        if p.hasPrefix("sub2api") && sub2apiSubscription {
             return 0
         }
         if let explicit = info?.imagePriceUsd, explicit > 0 {
@@ -228,7 +228,7 @@ struct AetherModelInfo: Codable {
         rubPerUsd: Double,
         sub2apiSubscription: Bool = true
     ) -> (badge: String, isFree: Bool) {
-        if providerRaw.lowercased() == "sub2api" && sub2apiSubscription {
+        if providerRaw.lowercased().hasPrefix("sub2api") && sub2apiSubscription {
             return ("Подписка", true)
         }
         if isImageGenerationModel(id: modelId, name: info?.name ?? "") {
@@ -389,25 +389,27 @@ final class ProviderRouter {
     }
 
     func isReady(_ provider: AetherProvider) -> Bool {
-        if provider == .sub2api {
-            return !normalizedBaseURL(for: .sub2api).isEmpty && !keyStore.effectiveKeys(for: .sub2api).isEmpty
+        if provider.isSub2API {
+            return !normalizedBaseURL(for: provider).isEmpty && !keyStore.effectiveKeys(for: provider).isEmpty
         }
-        if provider == .custom {
-            return !normalizedBaseURL(for: .custom).isEmpty
+        if provider.isCustomAPI {
+            return !normalizedBaseURL(for: provider).isEmpty
         }
         return !keyStore.effectiveKeys(for: provider).isEmpty
     }
 
     func normalizedBaseURL(for provider: AetherProvider) -> String {
         let raw: String
-        switch provider {
-        case .sub2api: raw = keyStore.sub2apiBaseURL
-        case .custom: raw = keyStore.customBaseURL
-        default: raw = provider.defaultBaseURL
+        if provider.isSub2API {
+            raw = keyStore.sub2apiBaseURL(for: provider)
+        } else if provider.isCustomAPI {
+            raw = keyStore.customBaseURL(for: provider)
+        } else {
+            raw = provider.defaultBaseURL
         }
         var out = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while out.hasSuffix("/") { out.removeLast() }
-        if provider == .sub2api && !out.isEmpty {
+        if provider.isSub2API && !out.isEmpty {
             // Strip endpoint suffixes if user pasted full chat/responses/messages URL
             let suffixes = ["/chat/completions", "/responses", "/messages"]
             for sfx in suffixes {
@@ -447,12 +449,12 @@ final class ProviderRouter {
     }
 
     func defaultModel(for provider: AetherProvider) -> String {
-        if provider == .sub2api {
-            let m = keyStore.sub2apiDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isSub2API {
+            let m = keyStore.sub2apiDefaultModel(for: provider).trimmingCharacters(in: .whitespacesAndNewlines)
             return m.isEmpty ? provider.defaultModel : m
         }
-        if provider == .custom {
-            let custom = keyStore.customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isCustomAPI {
+            let custom = keyStore.customDefaultModel(for: provider).trimmingCharacters(in: .whitespacesAndNewlines)
             return custom.isEmpty ? provider.defaultModel : custom
         }
         return provider.defaultModel
@@ -460,9 +462,9 @@ final class ProviderRouter {
 
     func fallbackModels(for provider: AetherProvider) -> [AetherModelInfo] {
         switch provider {
-        case .sub2api:
-            let m = defaultModel(for: .sub2api)
-            return [AetherModelInfo(id: m, name: "\(m) (sub2api)", supportsVision: true, contextLength: 200_000, supportsReasoning: true)]
+        case .sub2api, .sub2api2, .sub2api3:
+            let m = defaultModel(for: provider)
+            return [AetherModelInfo(id: m, name: "\(m) (\(provider.displayName))", supportsVision: true, contextLength: 200_000, supportsReasoning: true)]
         case .openrouter:
             return [
                 AetherModelInfo(id: "openrouter/free", name: "Auto Free Router (Vision + Text)", supportsVision: true, contextLength: nil, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
@@ -536,9 +538,9 @@ final class ProviderRouter {
                 AetherModelInfo(id: "nvidia/llama-3.3-nemotron-super-49b-v1", name: "Nemotron Super 49B", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true),
                 AetherModelInfo(id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NIM)", supportsVision: false, contextLength: 128_000, promptPricePerMillion: 0, completionPricePerMillion: 0, supportsReasoning: true)
             ]
-        case .custom:
-            let m = defaultModel(for: .custom)
-            return [AetherModelInfo(id: m, name: "\(m) (Custom)", supportsVision: true, contextLength: nil)]
+        case .custom, .custom2:
+            let m = defaultModel(for: provider)
+            return [AetherModelInfo(id: m, name: "\(m) (\(provider.displayName))", supportsVision: true, contextLength: nil)]
         }
     }
 
@@ -549,7 +551,7 @@ final class ProviderRouter {
         }
 
         let keys = keyStore.effectiveKeys(for: provider)
-        if provider != .openrouter && provider != .custom && keys.isEmpty {
+        if provider != .openrouter && !provider.isCustomAPI && keys.isEmpty {
             return ModelsFetchResult(provider: provider.rawValue, source: "fallback", models: fallback, warning: "Ключ \(provider.displayName) не задан.")
         }
 
@@ -574,13 +576,13 @@ final class ProviderRouter {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let first = keys.first, provider != .gemini {
             req.setValue("Bearer \(first)", forHTTPHeaderField: "Authorization")
-            if provider == .sub2api && keyStore.sub2apiCompatHeaders {
+            if provider.isSub2API && keyStore.sub2apiCompatHeaders(for: provider) {
                 req.setValue(first, forHTTPHeaderField: "x-api-key")
                 req.setValue(first, forHTTPHeaderField: "x-goog-api-key")
             }
         }
-        if provider == .sub2api {
-            let grp = keyStore.sub2apiGroup
+        if provider.isSub2API {
+            let grp = keyStore.sub2apiGroup(for: provider)
             if !grp.isEmpty { req.setValue(grp, forHTTPHeaderField: "X-Group") }
         }
         if provider == .openrouter {
@@ -680,7 +682,7 @@ final class ProviderRouter {
         maxTokens: Int? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
-        let effectiveSearch = enableWebSearch || (provider == .sub2api && keyStore.sub2apiNativeSearch)
+        let effectiveSearch = enableWebSearch || (provider.isSub2API && keyStore.sub2apiNativeSearch(for: provider))
 
         // 0. Check cached winning protocol for this exact (provider, model) first (0ms overhead!)
         if let cached = cachedProtocol(provider: provider, model: model) {
@@ -719,8 +721,8 @@ final class ProviderRouter {
         }
 
         // 1. Respect explicit sub2api protocol selection if set
-        if provider == .sub2api {
-            switch keyStore.sub2apiProtocolMode {
+        if provider.isSub2API {
+            switch keyStore.sub2apiProtocolMode(for: provider) {
             case .responses:
                 if let res = try? await streamOpenAIResponses(
                     provider: provider, model: model, systemPrompt: systemPrompt,
@@ -997,13 +999,13 @@ final class ProviderRouter {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let key = key, !key.isEmpty {
             req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            if provider == .sub2api && keyStore.sub2apiCompatHeaders {
+            if provider.isSub2API && keyStore.sub2apiCompatHeaders(for: provider) {
                 req.setValue(key, forHTTPHeaderField: "x-api-key")
                 req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             }
         }
-        if provider == .sub2api {
-            let grp = keyStore.sub2apiGroup
+        if provider.isSub2API {
+            let grp = keyStore.sub2apiGroup(for: provider)
             if !grp.isEmpty {
                 req.setValue(grp, forHTTPHeaderField: "X-Group")
             }
@@ -1028,7 +1030,7 @@ final class ProviderRouter {
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let keys = keyStore.effectiveKeys(for: provider)
-        if provider != .custom && keys.isEmpty {
+        if !provider.isCustomAPI && keys.isEmpty {
             throw RouterError.missingKey(provider)
         }
 

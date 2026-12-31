@@ -25,9 +25,9 @@ jobs:
           path: |
             ~/.npm
             node_modules
-          key: ios-npm-v1-${{ runner.os }}-${{ hashFiles('package.json', 'packages/*/package.json', 'apps/*/package.json') }}
+          key: ios-npm-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'packages/*/package.json', 'apps/*/package.json') }}
           restore-keys: |
-            ios-npm-v1-${{ runner.os }}-
+            ios-npm-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install JS dependencies and build embedded Antigravity Web UI
         run: |

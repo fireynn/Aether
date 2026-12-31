@@ -813,7 +813,12 @@ final class MobileChatStore: ObservableObject {
         let imageTokenPenalty = wireMessages.reduce(0) { $0 + (($1.images?.count ?? 0) * 650) }
         let estPromptTokens = max(1, Int(ceil(Double(estPromptChars) / 3.5))) + imageTokenPenalty
         let rubRate = preferences.rubPerUsd > 0 ? preferences.rubPerUsd : 92.0
-        let sub2apiIsSub = router.keyStore.sub2apiIsSubscription
+        let sub2apiIsSub: Bool = {
+            if let ap = AetherProvider(rawValue: providerRaw.lowercased()), ap.isSub2API {
+                return router.keyStore.sub2apiIsSubscription(for: ap)
+            }
+            return router.keyStore.sub2apiIsSubscription
+        }()
         let initialModelInfo = modelInfo(providerRaw: providerRaw, modelId: model, router: router)
 
         let temp = preferences.temperature
@@ -838,7 +843,7 @@ final class MobileChatStore: ObservableObject {
                 let estComp = max(0, Int(ceil(Double(liveContentChars + liveReasoningChars) / 3.5)))
                 let cTok = exactCompToks ?? estComp
                 // Never bill RUB when using sub2api in Subscription mode!
-                if resolvedProviderRaw.lowercased() == "sub2api" && sub2apiIsSub {
+                if resolvedProviderRaw.lowercased().hasPrefix("sub2api") && sub2apiIsSub {
                     return (0.0, pTok, cTok)
                 }
                 if let usd = exactUsdCost, usd >= 0 {
@@ -1207,7 +1212,7 @@ final class MobileChatStore: ObservableObject {
 
                         let statModel = resolvedModelId.isEmpty ? "default" : resolvedModelId
                         let statKey = "\(resolvedProviderRaw)::\(statModel)"
-                        let isSubTurn = (resolvedProviderRaw.lowercased() == "sub2api" && sub2apiIsSub)
+                        let isSubTurn = (resolvedProviderRaw.lowercased().hasPrefix("sub2api") && sub2apiIsSub)
                         var existing = self.preferences.modelSpendStats[statKey] ?? ModelSpendStat(
                             provider: resolvedProviderRaw,
                             model: statModel,
