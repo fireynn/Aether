@@ -15,8 +15,8 @@ struct AgentToolCardView: View {
     private var statusColor: Color {
         switch record.status {
         case .pendingApproval: return .orange
-        case .running: return Color(red: 0.32, green: 0.58, blue: 1.0)
-        case .completed: return .green
+        case .running: return Color(red: 0.14, green: 0.86, blue: 0.44)
+        case .completed: return Color(red: 0.14, green: 0.86, blue: 0.44)
         case .denied: return .secondary
         case .failed: return .red
         }
@@ -99,10 +99,10 @@ struct AgentToolCardView: View {
                     Button(action: onApprove) {
                         Label("Выполнить", systemImage: "play.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(Color(red: 0.22, green: 0.44, blue: 0.98))
+                            .background(Color(red: 0.14, green: 0.86, blue: 0.44))
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.plain)
@@ -181,10 +181,10 @@ struct AgentToolCardView: View {
             }
         }
         .padding(11)
-        .background(Color(red: 0.09, green: 0.095, blue: 0.115))
+        .background(Color(red: 0.04, green: 0.06, blue: 0.045))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(statusColor.opacity(record.status == .pendingApproval ? 0.65 : 0.28), lineWidth: 1)
+                .stroke(statusColor.opacity(record.status == .pendingApproval ? 0.65 : 0.26), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
@@ -194,7 +194,7 @@ struct AgentToolCardView: View {
 
 struct SSHServersSheet: View {
     @ObservedObject var sshStore: SSHProfileStore
-    @ObservedObject private var pyodide = LocalPyodideEngine.shared
+    @ObservedObject var pyodide: LocalPyodideEngine
     @Environment(\.dismiss) private var dismiss
 
     @State private var editingProfile: SSHProfile? = nil
@@ -202,6 +202,7 @@ struct SSHServersSheet: View {
     @State private var testingId: String? = nil
     @State private var testResults: [String: (ok: Bool, detail: String, latencyMs: Int)] = [:]
     @State private var pyodideWarmResult: String? = nil
+    @State private var customPyodideURLDraft: String = ""
 
     var body: some View {
         NavigationStack {
@@ -214,9 +215,15 @@ struct SSHServersSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") { dismiss() }
-                        .fontWeight(.semibold)
+                    Button("Готово") {
+                        pyodide.setCustomPyodideBaseURL(customPyodideURLDraft)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
+            }
+            .onAppear {
+                customPyodideURLDraft = pyodide.customPyodideBaseURL
             }
             .sheet(isPresented: $showAddNew) {
                 SSHProfileEditorSheet(sshStore: sshStore, existing: nil)
@@ -250,6 +257,7 @@ struct SSHServersSheet: View {
                         .lineLimit(1)
                 } else {
                     Button {
+                        pyodide.setCustomPyodideBaseURL(customPyodideURLDraft)
                         pyodideWarmResult = nil
                         Task {
                             let res = await pyodide.prewarm()
@@ -263,10 +271,31 @@ struct SSHServersSheet: View {
                             systemImage: pyodide.isPyodideLoaded ? "checkmark.circle.fill" : "arrow.down.circle.fill"
                         )
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(pyodide.isPyodideLoaded ? .green : Color(red: 0.45, green: 0.68, blue: 1.0))
+                        .foregroundColor(Color(red: 0.14, green: 0.86, blue: 0.44))
                     }
                     .buttonStyle(.borderless)
                 }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    TextField("Свой Pyodide URL (напр. https://fireyn.space/pyodide/)", text: $customPyodideURLDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.URL)
+                        .font(.system(.caption, design: .monospaced))
+                    if customPyodideURLDraft.trimmingCharacters(in: .whitespacesAndNewlines) != pyodide.customPyodideBaseURL {
+                        Button("OK") {
+                            pyodide.setCustomPyodideBaseURL(customPyodideURLDraft)
+                            customPyodideURLDraft = pyodide.customPyodideBaseURL
+                        }
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(Color(red: 0.14, green: 0.86, blue: 0.44))
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Text("Оставьте пустым для стандартных CDN (jsdelivr → unpkg). Если указать своё зеркало, оно грузится первым.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
             if let warmRes = pyodideWarmResult {
                 Text(warmRes)
@@ -405,7 +434,7 @@ struct SSHServersSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.subheadline)
-                    .foregroundColor(selected ? Color(red: 0.35, green: 0.60, blue: 1.0) : .secondary)
+                    .foregroundColor(selected ? Color(red: 0.14, green: 0.86, blue: 0.44) : .secondary)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -419,7 +448,7 @@ struct SSHServersSheet: View {
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(Color(red: 0.35, green: 0.60, blue: 1.0))
+                        .foregroundColor(Color(red: 0.14, green: 0.86, blue: 0.44))
                 }
             }
             .contentShape(Rectangle())

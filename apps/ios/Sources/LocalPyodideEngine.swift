@@ -9,9 +9,12 @@ import WebKit
 final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let shared = LocalPyodideEngine()
 
+    private static let customURLDefaultsKey = "aether_custom_pyodide_url_v1"
+
     @Published private(set) var isPyodideLoaded = false
     @Published private(set) var isPrewarming = false
     @Published private(set) var statusMessage: String = "Не загружен (скачается при первом запуске)"
+    @Published private(set) var customPyodideBaseURL: String = ""
 
     private var webView: WKWebView?
     private var isShellReady = false
@@ -23,6 +26,43 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
 
     private override init() {
         super.init()
+        let saved = UserDefaults.standard.string(forKey: Self.customURLDefaultsKey) ?? ""
+        self.customPyodideBaseURL = Self.normalizeBaseURL(saved)
+    }
+
+    static func normalizeBaseURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+            s = "https://" + s
+        }
+        if s.lowercased().hasSuffix("/pyodide.js") {
+            s = String(s.dropLast("pyodide.js".count))
+        }
+        if !s.hasSuffix("/") {
+            s += "/"
+        }
+        return s
+    }
+
+    func setCustomPyodideBaseURL(_ raw: String) {
+        let normalized = Self.normalizeBaseURL(raw)
+        guard normalized != customPyodideBaseURL else { return }
+        customPyodideBaseURL = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.customURLDefaultsKey)
+        resetWebView()
+    }
+
+    func resetWebView() {
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView = nil
+        isShellReady = false
+        isPyodideLoaded = false
+        pendingRunJS = nil
+        statusMessage = customPyodideBaseURL.isEmpty
+            ? "Не загружен (CDN по умолчанию)"
+            : "Не загружен (свой URL)"
     }
 
     /// Pre-downloads & initializes Pyodide WASM in the background so future Python runs execute in <1s.
@@ -90,19 +130,17 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
                     }
                 }
             } else {
-                // Queue until aetherPyReady fires (never drop the call on a blind 0.45s delay!)
+                // Queue until aetherPyReady fires (never drop the call on a blind delay!)
                 self.pendingRunJS = js
             }
 
-            // Generous 120s timeout for cold Pyodide + numpy + matplotlib WASM download,
-            // guarded by runId so old timers can never abort a newer execution.
             let timeoutSec: Double = self.isPyodideLoaded ? 60.0 : 120.0
             DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) { [weak self] in
                 guard let self = self, self.activeRunId == thisRunId else { return }
                 self.finishRun(
                     runId: thisRunId,
                     result: AgentExecResult(
-                        output: "Таймаут локального Python (Pyodide, \(Int(timeoutSec))с). Проверьте интернет/VPN для первой загрузки пакетов или переключитесь на SSH-сервер.",
+                        output: "Таймаут локального Python (Pyodide, \(Int(timeoutSec))с). Проверьте интернет/VPN, укажите свой Pyodide URL в настройках или подключите SSH-сервер.",
                         exitCode: 124,
                         durationMs: self.elapsedMs(),
                         generatedImages: []
@@ -146,7 +184,10 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         wv.backgroundColor = .clear
         self.webView = wv
         attachWebViewToActiveWindow()
-        wv.loadHTMLString(Self.pyodideHTML, baseURL: URL(string: "https://cdn.jsdelivr.net/"))
+
+        let base = URL(string: customPyodideBaseURL) ?? URL(string: "https://cdn.jsdelivr.net/")
+        let html = Self.buildPyodideHTML(customBaseURL: customPyodideBaseURL)
+        wv.loadHTMLString(html, baseURL: base)
     }
 
     /// Attaches the 2x2 alpha=0.01 WKWebView to the active UIWindow so iOS WebKit does NOT suspend
@@ -206,7 +247,26 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         }
     }
 
-    private static let pyodideHTML = """
+    private static func buildPyodideHTML(customBaseURL: String) -> String {
+        var cdns: [String] = []
+        if !customBaseURL.isEmpty {
+            cdns.append(customBaseURL)
+        }
+        cdns.append("https://cdn.jsdelivr.net/pyodide/v0.26.4/full/")
+        cdns.append("https://unpkg.com/pyodide@0.26.4/")
+
+        let cdnsJSON: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: cdns),
+               let s = String(data: data, encoding: .utf8) {
+                return s
+            }
+            return #"["https://cdn.jsdelivr.net/pyodide/v0.26.4/full/","https://unpkg.com/pyodide@0.26.4/"]"#
+        }()
+
+        return pyodideHTMLTemplate.replacingOccurrences(of: "__PYODIDE_CDNS_JSON__", with: cdnsJSON)
+    }
+
+    private static let pyodideHTMLTemplate = """
     <!DOCTYPE html>
     <html>
     <head>
@@ -214,10 +274,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
     </head>
     <body>
     <script>
-      const PYODIDE_CDNS = [
-        "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/",
-        "https://unpkg.com/pyodide@0.26.4/"
-      ];
+      const PYODIDE_CDNS = __PYODIDE_CDNS_JSON__;
 
       let pyodideReadyPromise = null;
       let activeIndexURL = null;
@@ -269,7 +326,9 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         let lastErr = null;
         for (let i = 0; i < PYODIDE_CDNS.length; i++) {
           const base = PYODIDE_CDNS[i];
-          postStatus(i === 0 ? "Загружаю Pyodide WASM…" : "Переключаюсь на запасной CDN (unpkg)…");
+          let hostLabel = "CDN";
+          try { hostLabel = new URL(base).host; } catch (e) {}
+          postStatus(i === 0 ? ("Загружаю Pyodide (" + hostLabel + ")…") : ("Пробую резерв (" + hostLabel + ")…"));
           try {
             await loadScriptWithTimeout(base + "pyodide.js", 18000);
             if (typeof loadPyodide === "function") {
@@ -280,7 +339,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             lastErr = e;
           }
         }
-        throw lastErr || new Error("Не удалось подключиться к CDN Pyodide. Проверьте интернет или VPN.");
+        throw lastErr || new Error("Не удалось подключиться к CDN Pyodide. Проверьте интернет, VPN или свой Pyodide URL.");
       }
 
       async function getPyodide() {

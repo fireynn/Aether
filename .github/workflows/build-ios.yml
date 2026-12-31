@@ -18,10 +18,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Install JS dependencies and build embedded Antigravity Web UI
         run: |
-          npm install
+          npm ci --prefer-offline --no-audit || npm install
           npm run build:ios-ui
           ls -lh apps/ios/Resources/webui.html
 
@@ -78,9 +79,23 @@ jobs:
           xcodegen generate
           plutil -p Info.plist
 
+      - name: Cache SwiftPM packages & prebuilt SPM targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/ios/build/SourcePackages
+            apps/ios/build/Build/Intermediates.noindex
+            apps/ios/build/Build/Products/Release-iphoneos
+          key: ios-spm-derived-v2-${{ runner.os }}-${{ hashFiles('apps/ios/project.yml') }}
+          restore-keys: |
+            ios-spm-derived-v2-${{ runner.os }}-
+
       - name: Build unsigned Aether iOS app
         working-directory: apps/ios
         run: |
+          # Always rebuild Aether.app & our Swift sources fresh while reusing cached Citadel/SwiftNIO/Crypto binaries!
+          rm -rf build/Build/Products/Release-iphoneos/Aether.app
+          touch Sources/*.swift
           xcodebuild \
             -project Aether.xcodeproj \
             -scheme Aether \

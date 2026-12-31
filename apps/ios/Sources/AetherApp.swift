@@ -22,27 +22,27 @@ private func formatCompactTokens(_ count: Int) -> String {
     return "\(count)"
 }
 
-// MARK: - Gemini-Inspired Obsidian Theme
+// MARK: - Matrix Minimalist OLED Theme
 
 private struct GeminiTheme {
     let oled: Bool
 
-    var canvas: Color { oled ? .black : Color(red: 0.024, green: 0.026, blue: 0.032) }
-    var sheetBg: Color { Color(red: 0.075, green: 0.078, blue: 0.090) }
-    var pill: Color { Color.white.opacity(0.085) }
-    var card: Color { Color(red: 0.11, green: 0.115, blue: 0.132) }
-    var userBubble: Color { Color(red: 0.125, green: 0.130, blue: 0.148) }
-    var border: Color { Color.white.opacity(0.10) }
-    var borderBright: Color { Color.white.opacity(0.18) }
-    var muted: Color { Color(red: 0.56, green: 0.58, blue: 0.64) }
-    var accentBlue: Color { Color(red: 0.22, green: 0.44, blue: 0.98) }
-    var accentIndigo: Color { Color(red: 0.42, green: 0.34, blue: 0.96) }
+    var canvas: Color { oled ? .black : Color(red: 0.015, green: 0.026, blue: 0.018) }
+    var sheetBg: Color { Color(red: 0.040, green: 0.055, blue: 0.044) }
+    var pill: Color { Color(red: 0.07, green: 0.11, blue: 0.08).opacity(0.68) }
+    var card: Color { Color(red: 0.055, green: 0.075, blue: 0.060) }
+    var userBubble: Color { Color(red: 0.068, green: 0.112, blue: 0.080) }
+    var border: Color { Color(red: 0.16, green: 0.88, blue: 0.44).opacity(0.15) }
+    var borderBright: Color { Color(red: 0.20, green: 0.94, blue: 0.48).opacity(0.34) }
+    var muted: Color { Color(red: 0.46, green: 0.58, blue: 0.50) }
+    var accentBlue: Color { Color(red: 0.12, green: 0.85, blue: 0.42) }
+    var accentIndigo: Color { Color(red: 0.05, green: 0.56, blue: 0.27) }
 
     static func bodyFont(for sizeKey: String) -> Font {
         switch sizeKey {
         case "sm": return .system(size: 14.5)
         case "lg": return .system(size: 18)
-        default: return .system(size: 16)
+        default: return .system(size: 15.5)
         }
     }
 }
@@ -88,30 +88,28 @@ private struct GeminiSparkleIcon: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.30, green: 0.62, blue: 1.0),
-                            Color(red: 0.58, green: 0.42, blue: 1.0),
-                            Color(red: 0.25, green: 0.85, blue: 0.72)
+                            Color(red: 0.36, green: 1.0, blue: 0.56),
+                            Color(red: 0.10, green: 0.82, blue: 0.40),
+                            Color(red: 0.04, green: 0.52, blue: 0.24)
                         ],
                         startPoint: .topTrailing,
                         endPoint: .bottomLeading
                     )
                 )
                 .frame(width: size, height: size)
-                .blur(radius: size * 0.35)
+                .blur(radius: size * 0.38)
                 .opacity(0.55)
 
             GeminiSparkleShape()
                 .fill(
-                    AngularGradient(
-                        gradient: Gradient(colors: [
-                            Color(red: 0.32, green: 0.58, blue: 1.0),
-                            Color(red: 0.24, green: 0.84, blue: 0.66),
-                            Color(red: 0.98, green: 0.78, blue: 0.32),
-                            Color(red: 0.94, green: 0.38, blue: 0.46),
-                            Color(red: 0.56, green: 0.44, blue: 1.0),
-                            Color(red: 0.32, green: 0.58, blue: 1.0)
-                        ]),
-                        center: .center
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.72, green: 1.0, blue: 0.80),
+                            Color(red: 0.16, green: 0.90, blue: 0.44),
+                            Color(red: 0.06, green: 0.64, blue: 0.30)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
                 )
                 .frame(width: size, height: size)
@@ -119,49 +117,79 @@ private struct GeminiSparkleIcon: View {
     }
 }
 
-// MARK: - Ambient Dotted Mesh Glow behind Gemini Composer
+// MARK: - Matrix Rain Dome Glow (falling green 0 & 1 in the exact ambient dome shape)
 
 private struct GeminiComposerAmbientGlow: View {
     var body: some View {
-        ZStack {
-            RadialGradient(
-                colors: [
-                    Color(red: 0.34, green: 0.24, blue: 0.72).opacity(0.42),
-                    Color(red: 0.18, green: 0.32, blue: 0.82).opacity(0.26),
-                    Color.clear
-                ],
-                center: .bottom,
-                startRadius: 10,
-                endRadius: 210
-            )
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.08, green: 0.78, blue: 0.34).opacity(0.24),
+                        Color(red: 0.04, green: 0.45, blue: 0.20).opacity(0.11),
+                        Color.clear
+                    ],
+                    center: .bottom,
+                    startRadius: 8,
+                    endRadius: 215
+                )
 
-            Canvas { ctx, size in
-                let spacing: CGFloat = 10
-                let cols = Int(size.width / spacing)
-                let rows = Int(size.height / spacing)
-                let centerX = size.width * 0.5
-                let centerY = size.height * 0.85
-                let maxDist = max(size.width * 0.58, 180)
-                for row in 0...rows {
-                    for col in 0...cols {
-                        let x = CGFloat(col) * spacing
-                        let y = CGFloat(row) * spacing
-                        let dx = (x - centerX) * 0.92
-                        let dy = (y - centerY) * 1.35
-                        let dist = sqrt(dx * dx + dy * dy)
-                        if dist < maxDist {
-                            let alpha = max(0, 1.0 - dist / maxDist) * 0.24
-                            let rect = CGRect(x: x - 1, y: y - 1, width: 2.0, height: 2.0)
-                            ctx.fill(
-                                Path(ellipseIn: rect),
-                                with: .color(Color(red: 0.68, green: 0.64, blue: 1.0).opacity(alpha))
-                            )
+                Canvas { ctx, size in
+                    let colStep: CGFloat = 14
+                    let rowStep: CGFloat = 14
+                    let cols = Int(size.width / colStep) + 1
+                    let rows = Int(size.height / rowStep) + 1
+                    let centerX = size.width * 0.5
+                    let centerY = size.height * 0.88
+                    let maxDist = max(size.width * 0.58, 185)
+                    let font = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
+
+                    for col in 0..<cols {
+                        let x = CGFloat(col) * colStep + 7
+                        let seed = Double((col * 73 + 19) % 97) / 97.0
+                        let speed = 2.6 + seed * 3.8
+                        let span = Double(rows + 6)
+                        let headRow = (t * speed + seed * span * 2.3).truncatingRemainder(dividingBy: span) - 2.0
+                        let trailLen = 4.5 + Double((col * 31) % 5)
+
+                        for row in 0..<rows {
+                            let y = CGFloat(row) * rowStep + 7
+                            let dx = (x - centerX) * 0.92
+                            let dy = (y - centerY) * 1.32
+                            let dist = sqrt(dx * dx + dy * dy)
+                            guard dist < maxDist else { continue }
+
+                            let domeMask = pow(max(0.0, 1.0 - Double(dist / maxDist)), 1.2)
+                            var delta = headRow - Double(row)
+                            if delta < 0 { delta += span }
+
+                            let bitTick = Int(t * (2.5 + seed * 3.0)) + col * 13 + row * 7
+                            let glyph = ((bitTick ^ (col &* 3) ^ (row &* 5)) & 1) == 0 ? "0" : "1"
+
+                            let alpha: Double
+                            let color: Color
+                            if delta < 1.1 {
+                                alpha = domeMask * 0.84
+                                color = Color(red: 0.72, green: 1.0, blue: 0.80)
+                            } else if delta < trailLen {
+                                let fade = 1.0 - (delta / trailLen)
+                                alpha = domeMask * (0.14 + fade * 0.52)
+                                color = Color(red: 0.14, green: 0.90, blue: 0.44)
+                            } else {
+                                alpha = domeMask * 0.11
+                                color = Color(red: 0.10, green: 0.65, blue: 0.30)
+                            }
+
+                            guard alpha > 0.025 else { continue }
+                            let text = Text(glyph).font(font).foregroundColor(color.opacity(alpha))
+                            ctx.draw(text, at: CGPoint(x: x, y: y), anchor: .center)
                         }
                     }
                 }
             }
         }
-        .frame(height: 190)
+        .frame(height: 205)
         .allowsHitTesting(false)
     }
 }
@@ -768,7 +796,7 @@ struct GeminiChatMainView: View {
             )
         }
         .sheet(isPresented: $showSSHSheet) {
-            SSHServersSheet(sshStore: sshStore)
+            SSHServersSheet(sshStore: sshStore, pyodide: LocalPyodideEngine.shared)
         }
         .sheet(isPresented: $showKeysSheet) {
             KeychainKeysSheet(gateway: gateway, netHealth: netHealth)
@@ -934,11 +962,11 @@ struct GeminiChatMainView: View {
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
                             }
-                            .foregroundColor(Color(red: 0.76, green: 0.68, blue: 1.0))
+                            .foregroundColor(Color(red: 0.52, green: 0.96, blue: 0.66))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 4)
-                            .background(theme.accentIndigo.opacity(0.26))
-                            .overlay(Capsule().stroke(theme.accentIndigo.opacity(0.45), lineWidth: 1))
+                            .background(theme.accentBlue.opacity(0.14))
+                            .overlay(Capsule().stroke(theme.accentBlue.opacity(0.36), lineWidth: 1))
                             .clipShape(Capsule())
                         }
                     } else {
@@ -969,13 +997,13 @@ struct GeminiChatMainView: View {
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
                             }
-                            .foregroundColor(curEff == .auto ? theme.muted : Color(red: 0.76, green: 0.68, blue: 1.0))
+                            .foregroundColor(curEff == .auto ? theme.muted : Color(red: 0.52, green: 0.96, blue: 0.66))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 4)
-                            .background(curEff == .auto ? theme.pill : theme.accentIndigo.opacity(0.26))
+                            .background(curEff == .auto ? theme.pill : theme.accentBlue.opacity(0.14))
                             .overlay(
                                 Capsule().stroke(
-                                    curEff == .auto ? theme.border : theme.accentIndigo.opacity(0.45),
+                                    curEff == .auto ? theme.border : theme.accentBlue.opacity(0.36),
                                     lineWidth: 1
                                 )
                             )
@@ -1013,16 +1041,16 @@ struct GeminiChatMainView: View {
                         }
                         Text(pillText)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(isSub2Active ? .cyan : (chatStore.isStreaming ? .green : .white.opacity(0.84)))
+                            .foregroundColor(isSub2Active ? theme.accentBlue : (chatStore.isStreaming ? theme.accentBlue : .white.opacity(0.80)))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 5)
-                    .background(isSub2Active ? Color.cyan.opacity(0.14) : (chatStore.isStreaming ? Color.green.opacity(0.14) : theme.pill))
+                    .background(theme.pill)
                     .overlay(
                         Capsule().stroke(
-                            isSub2Active ? Color.cyan.opacity(0.42) : (chatStore.isStreaming ? Color.green.opacity(0.45) : theme.border),
+                            (isSub2Active || chatStore.isStreaming) ? theme.accentBlue.opacity(0.42) : theme.border,
                             lineWidth: 1
                         )
                     )
@@ -1031,7 +1059,7 @@ struct GeminiChatMainView: View {
             }
 
             if isEmptyChat {
-                // Single circular new-chat / settings pill on empty screen
+                // Clean single circular settings pill on empty screen
                 Button {
                     isComposerFocused = false
                     dismissMobileKeyboard()
@@ -1042,48 +1070,40 @@ struct GeminiChatMainView: View {
                     }
                 } label: {
                     Image(systemName: ready.isEmpty ? "key.fill" : "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(.white.opacity(0.9))
-                        .frame(width: 40, height: 40)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.88))
+                        .frame(width: 36, height: 36)
                         .background(theme.pill)
                         .overlay(Circle().stroke(theme.border, lineWidth: 1))
                         .clipShape(Circle())
                 }
             } else {
-                // Gemini-style combined pill: subtle Compress icon + New Chat + More menu
+                // Minimalist combined pill: New Chat + More menu (Compress moved cleanly inside Menu)
                 HStack(spacing: 0) {
-                    if (conv?.messages.count ?? 0) >= 4 {
-                        Button {
-                            isComposerFocused = false
-                            dismissMobileKeyboard()
-                            chatStore.compressActiveChat(router: gateway.router)
-                        } label: {
-                            if chatStore.isCompressingChat {
-                                ProgressView()
-                                    .scaleEffect(0.65)
-                                    .frame(width: 34, height: 38)
-                            } else {
-                                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundColor(chatStore.shouldRecommendCompression ? theme.accentBlue : .white.opacity(0.72))
-                                    .frame(width: 34, height: 38)
-                            }
-                        }
-                        .disabled(chatStore.isStreaming || chatStore.isCompressingChat)
-                    }
-
                     Button {
                         isComposerFocused = false
                         dismissMobileKeyboard()
                         chatStore.createNewChat(router: gateway.router)
                     } label: {
                         Image(systemName: "square.and.pencil")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(.white.opacity(0.9))
-                            .frame(width: 40, height: 38)
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.88))
+                            .frame(width: 36, height: 36)
                     }
 
                     Menu {
+                        if (conv?.messages.count ?? 0) >= 4 {
+                            Button {
+                                chatStore.compressActiveChat(router: gateway.router)
+                            } label: {
+                                Label(
+                                    chatStore.isCompressingChat ? "Сжимаю историю…" : "Сжать историю чата",
+                                    systemImage: "arrow.down.right.and.arrow.up.left"
+                                )
+                            }
+                            .disabled(chatStore.isStreaming || chatStore.isCompressingChat)
+                        }
+
                         Button {
                             let md = chatStore.exportActiveMarkdown()
                             UIPasteboard.general.string = md
@@ -1232,21 +1252,21 @@ struct GeminiChatMainView: View {
                                 }
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: sshStore.activeSSHProfile != nil ? "terminal.fill" : "cpu")
-                                        .font(.caption2)
-                                        .foregroundColor(sshStore.activeSSHProfile != nil ? .cyan : Color(red: 0.56, green: 0.76, blue: 1.0))
+                                    Circle()
+                                        .fill(theme.accentBlue)
+                                        .frame(width: 5.5, height: 5.5)
                                     Text("\(sshStore.activeTargetDisplayName) · \(sshStore.approvalMode.shortLabel)")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundColor(.white)
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.88))
                                         .lineLimit(1)
                                     Image(systemName: "chevron.up.chevron.down")
-                                        .font(.system(size: 8.5, weight: .bold))
+                                        .font(.system(size: 8, weight: .semibold))
                                         .foregroundColor(theme.muted)
                                 }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Color.cyan.opacity(0.12))
-                                .overlay(Capsule().stroke(Color.cyan.opacity(0.38), lineWidth: 1))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(theme.pill)
+                                .overlay(Capsule().stroke(theme.border, lineWidth: 1))
                                 .clipShape(Capsule())
                             }
                         }
@@ -1432,8 +1452,8 @@ struct GeminiChatMainView: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
+                            .foregroundColor(.black)
+                            .frame(width: 36, height: 36)
                             .background(
                                 LinearGradient(
                                     colors: [theme.accentBlue, theme.accentIndigo],
@@ -1444,16 +1464,16 @@ struct GeminiChatMainView: View {
                             .clipShape(Circle())
                     }
                 } else {
-                    // Signature Gemini cobalt-blue waveform circle launches Hands-Free Live Voice mode!
+                    // Matrix emerald waveform circle launches Hands-Free Live Voice mode
                     Button {
                         isComposerFocused = false
                         dismissMobileKeyboard()
                         showLiveVoiceModal = true
                     } label: {
                         Image(systemName: "waveform")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundColor(.black)
+                            .frame(width: 36, height: 36)
                             .background(theme.accentBlue)
                             .clipShape(Circle())
                     }
@@ -1461,17 +1481,17 @@ struct GeminiChatMainView: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 7)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(isEmptyChat ? Color.white.opacity(0.085) : Color(red: 0.11, green: 0.115, blue: 0.132))
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(isEmptyChat ? Color(red: 0.04, green: 0.07, blue: 0.05).opacity(0.84) : theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .stroke(
                         voice.isListening
                             ? Color.red.opacity(0.75)
-                            : (isEmptyChat ? Color.white.opacity(0.18) : Color.white.opacity(0.12)),
+                            : (isEmptyChat ? theme.borderBright : theme.border),
                         lineWidth: 1
                     )
             )
