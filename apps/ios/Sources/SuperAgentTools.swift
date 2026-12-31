@@ -111,6 +111,12 @@ enum SuperAgentTools {
         }
     }
 
+    @MainActor
+    private static func renderHTMLToPDF(_ html: String) async -> Data? {
+        let renderer = OffscreenPDFRenderer()
+        return await renderer.renderPDF(html: html)
+    }
+
     static func createPDF(title: String, htmlBody: String, filename: String?) async -> AgentExecResult {
         let start = CFAbsoluteTimeGetCurrent()
         let rawBody = htmlBody.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,10 +167,7 @@ enum SuperAgentTools {
             """
         }
 
-        let pdfData = await MainActor.run { () async -> Data? in
-            let renderer = OffscreenPDFRenderer()
-            return await renderer.renderPDF(html: fullHTML)
-        }
+        let pdfData = await renderHTMLToPDF(fullHTML)
 
         let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
         guard let data = pdfData, !data.isEmpty else {
