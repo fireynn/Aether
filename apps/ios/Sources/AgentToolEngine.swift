@@ -613,6 +613,8 @@ enum AgentToolEngine {
         sshStore: SSHProfileStore?,
         router: ProviderRouter? = nil,
         modelsByProvider: [AetherProvider: [AetherModelInfo]] = [:],
+        netHealth: NetworkHealthMonitor? = nil,
+        autoRouter: AutoRouterConfig? = nil,
         stagedAttachmentBase64: String?,
         stagedImageBase64: String? = nil,
         onSaveMemory: ((String) -> Void)? = nil,
@@ -668,7 +670,10 @@ enum AgentToolEngine {
             return await SuperAgentTools.generateImage(
                 prompt: call.prompt ?? call.text ?? call.query ?? "",
                 router: router,
-                modelsByProvider: modelsByProvider
+                modelsByProvider: modelsByProvider,
+                netHealth: netHealth,
+                autoRouter: autoRouter,
+                onStatus: onStatus
             )
 
         case "get_weather":

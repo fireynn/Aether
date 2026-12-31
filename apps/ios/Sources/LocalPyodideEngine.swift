@@ -28,6 +28,8 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
     private var pendingContinuation: CheckedContinuation<AgentExecResult, Never>?
     private var activeStatusHandler: ((String) -> Void)?
     private var startTime: CFAbsoluteTime = 0
+    private var lastSubmittedCode: String?
+    private var didRetryAfterTerminate = false
 
     private override init() {
         super.init()
@@ -59,7 +61,19 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
     }
 
     func resetWebView() {
+        let activeCont = pendingContinuation
+        pendingContinuation = nil
+        activeRunId += 1
+        activeStatusHandler = nil
+        lastSubmittedCode = nil
+        didRetryAfterTerminate = false
+
         webView?.stopLoading()
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyResult")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyReady")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyStatus")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyPrewarmDone")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyHttp")
         webView?.removeFromSuperview()
         webView = nil
         isShellReady = false
@@ -68,16 +82,23 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         pendingRunJS = nil
         pendingPrewarm = false
         statusMessage = customPyodideBaseURL.isEmpty
-            ? "Не загружен (CDN по умолчанию)"
-            : "Не загружен (свой URL)"
+            ? "Ядро сброшено (CDN по умолчанию)"
+            : "Ядро сброшено (свой URL)"
+
+        activeCont?.resume(returning: AgentExecResult(
+            output: "Ядро Python было перезапущено.",
+            exitCode: 1,
+            durationMs: elapsedMs(),
+            generatedImages: []
+        ))
     }
 
     func prewarmInBackground() {
-        guard !isPyodideLoaded && !isPrewarming else { return }
+        guard !isPyodideLoaded && !isPrewarming && pendingContinuation == nil else { return }
         ensureWebView()
         attachWebViewToActiveWindow()
         isPrewarming = true
-        statusMessage = "Прогреваю Python + numpy/bs4…"
+        statusMessage = "Прогреваю ядро Python 3.12…"
         if isShellReady {
             webView?.evaluateJavaScript("if (window.__aetherPrewarm) { window.__aetherPrewarm(); } true;", completionHandler: nil)
         } else {
@@ -90,8 +111,8 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             return (true, "Python 3.12 (Pyodide) уже готов")
         }
         isPrewarming = true
-        statusMessage = "Прогреваю Python + numpy/bs4…"
-        let res = await runPython(code: "import sys\nimport numpy\nprint('Python', sys.version.split()[0], 'numpy', numpy.__version__)") { [weak self] st in
+        statusMessage = "Загружаю ядро Python 3.12…"
+        let res = await runPython(code: "import sys\nprint('Python', sys.version.split()[0])") { [weak self] st in
             Task { @MainActor in
                 self?.statusMessage = st
             }
@@ -110,6 +131,8 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
 
     func runPython(code: String, onStatus: ((String) -> Void)? = nil) async -> AgentExecResult {
         startTime = CFAbsoluteTimeGetCurrent()
+        lastSubmittedCode = code
+        didRetryAfterTerminate = false
         ensureWebView()
         attachWebViewToActiveWindow()
 
@@ -136,6 +159,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             self.pendingContinuation = continuation
 
             let js = "if (window.__aetherRunPython) { window.__aetherRunPython(\(jsonStr)); } true;"
+            self.pendingPrewarm = false
             if self.isShellReady {
                 self.webView?.evaluateJavaScript(js) { [weak self] _, err in
                     if let err = err {
@@ -154,15 +178,25 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
                 }
             } else {
                 self.pendingRunJS = js
+                // Guard against silent WKWebView shell stall: recreate once if shell doesn't fire ready within 6s
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+                    guard let self = self,
+                          self.activeRunId == thisRunId,
+                          !self.isShellReady,
+                          self.pendingContinuation != nil else { return }
+                    self.recreateWebViewShell(keepingRunJS: js)
+                }
             }
 
-            let timeoutSec: Double = (!self.isPyodideLoaded || needsHeavyPkg) ? 120.0 : 75.0
+            let timeoutSec: Double = (!self.isPyodideLoaded || needsHeavyPkg) ? 95.0 : 65.0
             DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) { [weak self] in
                 guard let self = self, self.activeRunId == thisRunId else { return }
+                // Hard reset hung WebView so next call starts completely clean
+                self.teardownWebViewOnly()
                 self.finishRun(
                     runId: thisRunId,
                     result: AgentExecResult(
-                        output: "Таймаут локального Python (Pyodide, \(Int(timeoutSec))с). Проверьте интернет/VPN, укажите свой Pyodide URL в настройках или подключите SSH-сервер.",
+                        output: "Таймаут локального Python (Pyodide, \(Int(timeoutSec))с). Ядро сброшено автоматически — попробуйте ещё раз, проверьте интернет/VPN или укажите своё зеркало Pyodide в настройках.",
                         exitCode: 124,
                         durationMs: self.elapsedMs(),
                         generatedImages: []
@@ -170,6 +204,27 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
                 )
             }
         }
+    }
+
+    private func teardownWebViewOnly() {
+        webView?.stopLoading()
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyResult")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyReady")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyStatus")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyPrewarmDone")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "aetherPyHttp")
+        webView?.removeFromSuperview()
+        webView = nil
+        isShellReady = false
+        isPyodideLoaded = false
+        isPrewarming = false
+    }
+
+    private func recreateWebViewShell(keepingRunJS js: String?) {
+        teardownWebViewOnly()
+        pendingRunJS = js
+        ensureWebView()
+        attachWebViewToActiveWindow()
     }
 
     private func elapsedMs() -> Int {
@@ -200,9 +255,12 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         ucc.add(self, name: "aetherPyHttp")
         config.userContentController = ucc
 
-        let wv = WKWebView(frame: CGRect(x: -4, y: -4, width: 2, height: 2), configuration: config)
+        // Keep frame inside visible window bounds (1x1, alpha 0.01, non-interactive) so iOS 17/18 WebKit
+        // NEVER throttles or suspends WebAssembly compilation (`loadPyodide`) as an occluded offscreen view!
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         wv.navigationDelegate = self
         wv.alpha = 0.01
+        wv.isHidden = false
         wv.isUserInteractionEnabled = false
         wv.isOpaque = false
         wv.backgroundColor = .clear
@@ -221,7 +279,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             .flatMap { $0.windows }
             .first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
         if let win = window {
-            wv.frame = CGRect(x: -4, y: -4, width: 2, height: 2)
+            wv.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             win.addSubview(wv)
         }
     }
@@ -237,7 +295,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         func render(url: URL, waitSeconds: Double) async -> (Int, String, String) {
             self.waitSeconds = min(max(waitSeconds, 0.5), 8.0)
             let cfg = WKWebViewConfiguration()
-            let view = WKWebView(frame: CGRect(x: -420, y: -900, width: 390, height: 844), configuration: cfg)
+            let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
             view.navigationDelegate = self
             view.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
             view.alpha = 0.01
@@ -405,6 +463,35 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         return (files, images)
     }
 
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            let hadPending = (self.pendingContinuation != nil)
+            let codeToRetry = self.lastSubmittedCode
+            let currentRun = self.activeRunId
+            self.teardownWebViewOnly()
+            self.statusMessage = "Ядро Python перезапускается…"
+
+            if hadPending, !self.didRetryAfterTerminate, let code = codeToRetry,
+               let data = try? JSONSerialization.data(withJSONObject: ["code": code]),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                self.didRetryAfterTerminate = true
+                self.activeStatusHandler?("Перезапускаю ядро Python после сброса памяти iOS…")
+                let js = "if (window.__aetherRunPython) { window.__aetherRunPython(\(jsonStr)); } true;"
+                self.recreateWebViewShell(keepingRunJS: js)
+            } else if hadPending {
+                self.finishRun(
+                    runId: currentRun,
+                    result: AgentExecResult(
+                        output: "WebKit перезапустил процесс Python из-за нехватки памяти iOS. Попробуйте запустить скрипт проще или подключите SSH-сервер.",
+                        exitCode: 1,
+                        durationMs: self.elapsedMs(),
+                        generatedImages: []
+                    )
+                )
+            }
+        }
+    }
+
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor in
             self.finishRun(
@@ -505,9 +592,22 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
 
       let pyodideReadyPromise = null;
       let activeIndexURL = null;
+      let execQueue = Promise.resolve();
       const loadedPackagesCache = new Set();
       const pendingHttpMap = new Map();
       let httpSeq = 0;
+
+      function withTimeout(promise, ms, label) {
+        let timer = null;
+        return Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Таймаут (" + Math.round(ms / 1000) + "с): " + label)), ms);
+          })
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+      }
 
       // Swift Native HTTP & JS-Renderer Bridge (ZERO CORS!)
       window.__aetherNativeHttp = function(mode, method, url, headersObj, bodyStr, waitSec) {
@@ -579,10 +679,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         });
       }
 
-      async function ensurePyodideScript() {
-        if (typeof loadPyodide === "function" && activeIndexURL) {
-          return activeIndexURL;
-        }
+      async function initPyodideFromCDNs() {
         let lastErr = null;
         for (let i = 0; i < PYODIDE_CDNS.length; i++) {
           const base = PYODIDE_CDNS[i];
@@ -590,31 +687,37 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
           try { hostLabel = new URL(base).host; } catch (e) {}
           postStatus(i === 0 ? ("Загружаю Pyodide (" + hostLabel + ")…") : ("Пробую резерв (" + hostLabel + ")…"));
           try {
-            await loadScriptWithTimeout(base + "pyodide.js", 18000);
-            if (typeof loadPyodide === "function") {
-              activeIndexURL = base;
-              return base;
+            // Reset previous loader if retrying a different mirror
+            if (activeIndexURL !== base) {
+              try { delete window.loadPyodide; } catch (e) { window.loadPyodide = undefined; }
+              await loadScriptWithTimeout(base + "pyodide.js", 12000);
             }
+            if (typeof window.loadPyodide !== "function") {
+              throw new Error("pyodide.js не экспортировал loadPyodide");
+            }
+            postStatus("Инициализирую ядро Python 3.12 (" + hostLabel + ")…");
+            const py = await withTimeout(
+              window.loadPyodide({ indexURL: base }),
+              28000,
+              "инициализация WASM (" + hostLabel + ")"
+            );
+            activeIndexURL = base;
+            postStatus("Ядро Python 3.12 готово");
+            return py;
           } catch (e) {
             lastErr = e;
+            activeIndexURL = null;
           }
         }
-        throw lastErr || new Error("Не удалось подключиться к CDN Pyodide. Проверьте интернет, VPN или свой Pyodide URL.");
+        throw lastErr || new Error("Не удалось загрузить Pyodide ни с одного CDN. Проверьте интернет, VPN или укажите свой Pyodide URL в настройках.");
       }
 
       async function getPyodide() {
         if (!pyodideReadyPromise) {
-          pyodideReadyPromise = (async () => {
-            try {
-              const idxUrl = await ensurePyodideScript();
-              postStatus("Инициализирую ядро Python 3.12…");
-              const py = await loadPyodide({ indexURL: idxUrl });
-              return py;
-            } catch (e) {
-              pyodideReadyPromise = null;
-              throw e;
-            }
-          })();
+          pyodideReadyPromise = initPyodideFromCDNs().catch((e) => {
+            pyodideReadyPromise = null;
+            throw e;
+          });
         }
         return await pyodideReadyPromise;
       }
@@ -645,33 +748,33 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         if (toLoad.length > 0) {
           postStatus("Загружаю пакеты (" + toLoad.join(", ") + ")…");
           try {
-            await py.loadPackage(toLoad);
+            await withTimeout(py.loadPackage(toLoad), 32000, "загрузка пакетов " + toLoad.join(", "));
             toLoad.forEach((p) => loadedPackagesCache.add(p));
           } catch (e) {
-            try { await py.loadPackagesFromImports(code); } catch (e2) {}
+            try { await withTimeout(py.loadPackagesFromImports(code), 20000, "импорт пакетов"); } catch (e2) {}
           }
         }
       }
 
+      // Lightweight background prewarm: initialize ONLY core Python 3.12 (no heavy numpy/bs4 RAM spikes on launch)
       window.__aetherPrewarm = async function() {
         try {
-          const py = await getPyodide();
-          const preload = ["numpy", "beautifulsoup4"].filter((p) => !loadedPackagesCache.has(p));
-          if (preload.length > 0) {
-            await py.loadPackage(preload);
-            preload.forEach((p) => loadedPackagesCache.add(p));
-          }
+          await getPyodide();
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aetherPyPrewarmDone) {
-            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: true, detail: "Готов · Python 3.12 + numpy + bs4" });
+            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: true, detail: "Готов · Python 3.12 (WASM)" });
           }
         } catch (e) {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aetherPyPrewarmDone) {
-            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: false, detail: "" });
+            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: false, detail: (e && e.message) ? e.message : "" });
           }
         }
       };
 
-      window.__aetherRunPython = async function(payload) {
+      window.__aetherRunPython = function(payload) {
+        execQueue = execQueue.then(() => runPythonInternal(payload)).catch(() => {});
+      };
+
+      async function runPythonInternal(payload) {
         const userCode = (payload && payload.code) ? payload.code : "";
         try {
           const py = await getPyodide();

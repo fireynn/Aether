@@ -539,6 +539,8 @@ private struct AutoModelSelectSheet: View {
         for p in ready {
             let models = chatStore.models(for: p, router: gateway.router)
             for m in models {
+                // Show ONLY working models across all lists
+                if netHealth.isMarkedUnavailable(provider: p, modelId: m.id) { continue }
                 if case .taskPin(let task) = destination {
                     if task == .imageGen && !m.isImageGeneration { continue }
                     if task != .imageGen && m.isImageGeneration { continue }
@@ -569,7 +571,7 @@ private struct AutoModelSelectSheet: View {
                     }
                 }
 
-                Section("Доступные модели (\(entries.count))") {
+                Section("Рабочие модели (\(entries.count))") {
                     ForEach(entries.prefix(120)) { item in
                         Button {
                             onSelect(item.provider, item.model.id)

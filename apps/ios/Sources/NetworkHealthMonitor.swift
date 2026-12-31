@@ -269,8 +269,30 @@ final class NetworkHealthMonitor: ObservableObject {
     }
 
     func recordModelProbe(_ res: ModelProbeResult) {
-        modelProbes[res.id] = res
-        saveModelProbes()
+        if Thread.isMainThread {
+            modelProbes[res.id] = res
+            saveModelProbes()
+        } else {
+            DispatchQueue.main.async {
+                self.modelProbes[res.id] = res
+                self.saveModelProbes()
+            }
+        }
+    }
+
+    func markModelUnavailable(provider: AetherProvider, modelId: String, httpStatus: Int? = 404, detail: String = "404 недоступна") {
+        let res = ModelProbeResult(
+            provider: provider.rawValue,
+            modelId: modelId,
+            ok: false,
+            isUnavailable: true,
+            latencyMs: nil,
+            httpStatus: httpStatus,
+            workingProtocol: nil,
+            detail: detail,
+            checkedAt: Date()
+        )
+        recordModelProbe(res)
     }
 
     func probeSingleModel(provider: AetherProvider, modelId: String, router: ProviderRouter) {

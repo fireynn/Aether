@@ -54,7 +54,7 @@ enum SuperAgentTools {
 
         func renderPDF(html: String) async -> Data? {
             let config = WKWebViewConfiguration()
-            let wv = WKWebView(frame: CGRect(x: -640, y: -900, width: 595, height: 842), configuration: config)
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 595, height: 842), configuration: config)
             wv.navigationDelegate = self
             wv.alpha = 0.01
             wv.isUserInteractionEnabled = false
@@ -259,12 +259,15 @@ enum SuperAgentTools {
         )
     }
 
-    // MARK: - 4. Auto Image Generation from ANY Text Model
+    // MARK: - 4. Auto Image Generation from ANY Text Model (with multi-model 404 fallback!)
 
     static func generateImage(
         prompt: String,
         router: ProviderRouter?,
-        modelsByProvider: [AetherProvider: [AetherModelInfo]]
+        modelsByProvider: [AetherProvider: [AetherModelInfo]],
+        netHealth: NetworkHealthMonitor? = nil,
+        autoRouter: AutoRouterConfig? = nil,
+        onStatus: ((String) -> Void)? = nil
     ) async -> AgentExecResult {
         let start = CFAbsoluteTimeGetCurrent()
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -275,57 +278,126 @@ enum SuperAgentTools {
             return AgentExecResult(output: "API-роутер недоступен.", exitCode: 1, durationMs: 1, generatedImages: [])
         }
 
-        // Pick best available image-generation model across connected providers
-        let priority: [AetherProvider] = [.sub2api, .sub2api2, .sub2api3, .cloudcompute, .openrouter, .gemini, .custom, .custom2]
-        var chosen: (AetherProvider, String)? = nil
-        for p in priority where router.isReady(p) {
-            let list = modelsByProvider[p] ?? router.fallbackModels(for: p)
-            if let imgModel = list.first(where: { $0.isImageGeneration }) {
-                chosen = (p, imgModel.id)
-                break
+        // Build prioritized candidate list across ALL ready providers, skipping known-unavailable (404) models
+        let defaultPriority: [AetherProvider] = [.sub2api, .sub2api2, .sub2api3, .cloudcompute, .openrouter, .gemini, .custom, .custom2]
+        var orderedProviders: [AetherProvider] = []
+        if let customOrder = autoRouter?.providerPriority {
+            for raw in customOrder {
+                if let p = AetherProvider(rawValue: raw), router.isReady(p), !orderedProviders.contains(p) {
+                    orderedProviders.append(p)
+                }
+            }
+        }
+        for p in defaultPriority where router.isReady(p) && !orderedProviders.contains(p) {
+            orderedProviders.append(p)
+        }
+        for p in AetherProvider.allCases where router.isReady(p) && !orderedProviders.contains(p) {
+            orderedProviders.append(p)
+        }
+
+        let excludedSet = Set(autoRouter?.excludedModels ?? [])
+        let probesSnapshot = await MainActor.run { netHealth?.modelProbes ?? [:] }
+
+        struct ImgCandidate {
+            let provider: AetherProvider
+            let modelId: String
+            let score: Int
+        }
+
+        var scored: [ImgCandidate] = []
+        var seen = Set<String>()
+
+        // 1. User's pinned imageGen model first (if configured & ready)
+        if let pinnedKey = autoRouter?.taskPinnedModels[AutoTaskKind.imageGen.rawValue],
+           let (pinP, pinM) = AutoRouterConfig.splitModelKey(pinnedKey),
+           router.isReady(pinP),
+           probesSnapshot[pinnedKey]?.isUnavailable != true {
+            seen.insert(pinnedKey)
+            scored.append(ImgCandidate(provider: pinP, modelId: pinM, score: 1000))
+        }
+
+        // 2. All other working image-generation models across ready providers
+        for (pIdx, p) in orderedProviders.enumerated() {
+            let list = (modelsByProvider[p]?.isEmpty == false ? modelsByProvider[p]! : router.fallbackModels(for: p))
+            for m in list where m.isImageGeneration {
+                let key = "\(p.rawValue)::\(m.id)"
+                if seen.contains(key) || excludedSet.contains(key) { continue }
+                if probesSnapshot[key]?.isUnavailable == true { continue }
+                seen.insert(key)
+
+                let low = m.id.lowercased()
+                var sc = max(0, 120 - pIdx * 12)
+                if probesSnapshot[key]?.ok == true { sc += 40 }
+                if low.contains("nano-banana") || low.contains("nanobanana") { sc += 60 }
+                else if low.contains("gpt-image") || low.contains("imagen-4") || low.contains("imagen-3") { sc += 50 }
+                else if low.contains("gemini") && low.contains("image") { sc += 45 }
+                else if low.contains("flux") { sc += 35 }
+                scored.append(ImgCandidate(provider: p, modelId: m.id, score: sc))
             }
         }
 
-        guard let (provider, modelId) = chosen else {
+        let candidates = scored.sorted { $0.score > $1.score }.prefix(5)
+        guard !candidates.isEmpty else {
             return AgentExecResult(
-                output: "Среди подключённых API не найдена модель генерации изображений (Nano Banana / Flux / GPT-Image / DALL-E). Подключите sub2api, CloudCompute или OpenRouter.",
+                output: "Среди подключённых API не найдена рабочая модель генерации изображений (Nano Banana / Flux / GPT-Image / Imagen). Подключите sub2api или другой API с image-моделями.",
                 exitCode: 1,
                 durationMs: 1,
                 generatedImages: []
             )
         }
 
-        var collectedImages: [String] = []
-        do {
-            let wire = [WireChatMessage(role: "user", content: cleanPrompt, images: nil)]
-            _ = try await router.streamCompletion(
-                providerRaw: provider.rawValue,
-                model: modelId,
-                systemPrompt: nil,
-                messages: wire,
-                temperature: nil,
-                reasoningEffort: nil,
-                enableWebSearch: false,
-                maxTokens: nil
-            ) { ev in
-                if case .image(let b64, _) = ev.kind, !b64.isEmpty {
-                    collectedImages.append(b64)
+        var errors: [String] = []
+        for (idx, cand) in candidates.enumerated() {
+            let shortName = cand.modelId.split(separator: "/").last.map(String.init) ?? cand.modelId
+            onStatus?(idx == 0 ? "Рисую (\(shortName))…" : "Резерв: рисую (\(shortName))…")
+            var collectedImages: [String] = []
+            do {
+                let wire = [WireChatMessage(role: "user", content: cleanPrompt, images: nil)]
+                _ = try await router.streamCompletion(
+                    providerRaw: cand.provider.rawValue,
+                    model: cand.modelId,
+                    systemPrompt: nil,
+                    messages: wire,
+                    temperature: nil,
+                    reasoningEffort: nil,
+                    enableWebSearch: false,
+                    maxTokens: nil
+                ) { ev in
+                    if case .image(let b64, _) = ev.kind, !b64.isEmpty {
+                        collectedImages.append(b64)
+                    }
                 }
+                let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+                if !collectedImages.isEmpty {
+                    return AgentExecResult(
+                        output: "Изображение сгенерировано через \(cand.provider.displayName) (\(cand.modelId)) за \(ms) мс и прикреплено в чат.",
+                        exitCode: 0,
+                        durationMs: ms,
+                        generatedImages: collectedImages
+                    )
+                }
+                errors.append("\(cand.modelId): пустой ответ без картинки")
+            } catch let rErr as RouterError {
+                let msg = rErr.localizedDescription
+                errors.append("\(cand.modelId): \(msg)")
+                if case .httpStatus(let code, let detail) = rErr {
+                    let low = detail.lowercased()
+                    if code == 404 || code == 410 || low.contains("not found") || low.contains("does not exist") || low.contains("upstream request failed") {
+                        netHealth?.markModelUnavailable(provider: cand.provider, modelId: cand.modelId, httpStatus: code, detail: "HTTP \(code)")
+                    }
+                }
+            } catch {
+                errors.append("\(cand.modelId): \(error.localizedDescription)")
             }
-            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-            if collectedImages.isEmpty {
-                return AgentExecResult(output: "Модель \(modelId) завершила ответ без изображения.", exitCode: 1, durationMs: ms, generatedImages: [])
-            }
-            return AgentExecResult(
-                output: "Изображение сгенерировано через \(provider.displayName) (\(modelId)) за \(ms) мс и прикреплено в чат.",
-                exitCode: 0,
-                durationMs: ms,
-                generatedImages: collectedImages
-            )
-        } catch {
-            let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-            return AgentExecResult(output: "Ошибка генерации картинки (\(modelId)): \(error.localizedDescription)", exitCode: 1, durationMs: ms, generatedImages: [])
         }
+
+        let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+        return AgentExecResult(
+            output: "Не удалось сгенерировать картинку (проверено моделей: \(candidates.count)):\n• " + errors.joined(separator: "\n• "),
+            exitCode: 1,
+            durationMs: ms,
+            generatedImages: []
+        )
     }
 
     // MARK: - 5. Live Weather via Open-Meteo (Zero API Key!)

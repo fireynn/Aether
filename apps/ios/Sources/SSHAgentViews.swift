@@ -276,6 +276,13 @@ struct SSHServersSheet: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                    Spacer()
+                    Button("Сброс") {
+                        pyodide.resetWebView()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.orange)
+                    .buttonStyle(.borderless)
                 } else {
                     Button {
                         pyodide.setCustomPyodideBaseURL(customPyodideURLDraft)
@@ -293,6 +300,16 @@ struct SSHServersSheet: View {
                         )
                         .font(.caption.weight(.semibold))
                         .foregroundColor(Color(red: 0.14, green: 0.86, blue: 0.44))
+                    }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                    Button {
+                        pyodide.resetWebView()
+                        pyodideWarmResult = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
                     }
                     .buttonStyle(.borderless)
                 }

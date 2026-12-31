@@ -93,6 +93,7 @@ struct MobileChatPreferences: Codable {
     var totalRequestsCount: Int = 0
     var keepAliveInBackground: Bool = true
     var smartModelGrouping: Bool = true
+    var groupModelsByCompany: Bool = true
     var memoryEnabled: Bool = true
     var userMemoryFacts: [String] = []
     var strictTokenSaver: Bool = false
@@ -120,6 +121,7 @@ struct MobileChatPreferences: Codable {
         case totalRequestsCount
         case keepAliveInBackground
         case smartModelGrouping
+        case groupModelsByCompany
         case memoryEnabled
         case userMemoryFacts
         case strictTokenSaver
@@ -147,6 +149,7 @@ struct MobileChatPreferences: Codable {
         totalRequestsCount = try c.decodeIfPresent(Int.self, forKey: .totalRequestsCount) ?? 0
         keepAliveInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepAliveInBackground) ?? true
         smartModelGrouping = try c.decodeIfPresent(Bool.self, forKey: .smartModelGrouping) ?? true
+        groupModelsByCompany = try c.decodeIfPresent(Bool.self, forKey: .groupModelsByCompany) ?? true
         memoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? true
         userMemoryFacts = try c.decodeIfPresent([String].self, forKey: .userMemoryFacts) ?? []
         strictTokenSaver = try c.decodeIfPresent(Bool.self, forKey: .strictTokenSaver) ?? false
@@ -1144,12 +1147,15 @@ final class MobileChatStore: ObservableObject {
                     }
 
                     let modelsSnapshot = self.liveModelsByProvider
+                    let autoConfigSnapshot = self.preferences.autoRouter
                     let effectiveImageB64 = imageBase64 ?? self.conversations.first(where: { $0.id == convId })?.messages.last(where: { ($0.imageBase64?.isEmpty == false) })?.imageBase64
                     let execResult = await AgentToolEngine.execute(
                         call: call,
                         sshStore: sshStore,
                         router: router,
                         modelsByProvider: modelsSnapshot,
+                        netHealth: netHealth,
+                        autoRouter: autoConfigSnapshot,
                         stagedAttachmentBase64: stagedUploadBase64,
                         stagedImageBase64: effectiveImageB64,
                         onSaveMemory: { [weak self] fact in
@@ -1215,6 +1221,16 @@ final class MobileChatStore: ObservableObject {
                     }
                 }
             } catch {
+                // Auto-hide models that return definitive 404 / Not Found / Upstream 404 at runtime
+                if let rErr = error as? RouterError,
+                   case .httpStatus(let code, let detail) = rErr,
+                   let prov = AetherProvider(rawValue: resolvedProviderRaw.lowercased()),
+                   !resolvedModelId.isEmpty {
+                    let low = detail.lowercased()
+                    if code == 404 || code == 410 || low.contains("model_not_found") || low.contains("does not exist") {
+                        netHealth?.markModelUnavailable(provider: prov, modelId: resolvedModelId, httpStatus: code, detail: "HTTP \(code)")
+                    }
+                }
                 DispatchQueue.main.async {
                     if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                        let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),

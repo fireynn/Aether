@@ -2759,7 +2759,6 @@ struct MobileModelPickerSheet: View {
     @State private var quickFilter: MobileModelQuickFilter = .all
     @State private var expandedBrands: Set<String> = []
     @State private var expandedSeries: Set<String> = []
-    @State private var showUnavailableSection = false
     @State private var pingingModelKey: String? = nil
     @State private var customProvider: AetherProvider = .cloudcompute
     @State private var customModelId = ""
@@ -2793,14 +2792,30 @@ struct MobileModelPickerSheet: View {
             || chatStore.isFavorite(provider: card.provider.rawValue, model: card.defaultModel.id)
     }
 
-    private func isCardUnavailable(_ card: SmartModelCard) -> Bool {
-        if card.isVariantMerged {
-            return card.variants.allSatisfy { netHealth.isMarkedUnavailable(provider: card.provider, modelId: $0.model.id) }
+    private func sortCards(_ cards: [SmartModelCard]) -> [SmartModelCard] {
+        switch sortOrder {
+        case .popular:
+            return cards.sorted { lhs, rhs in
+                let lFav = isCardFavorite(lhs)
+                let rFav = isCardFavorite(rhs)
+                if lFav != rFav { return lFav }
+                if lhs.isVariantMerged != rhs.isVariantMerged { return lhs.isVariantMerged }
+                if lhs.isReasoningCapable != rhs.isReasoningCapable { return lhs.isReasoningCapable }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+        case .cheapest:
+            return cards.sorted { lhs, rhs in
+                if lhs.blendedRate != rhs.blendedRate { return lhs.blendedRate < rhs.blendedRate }
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+        case .alphabetical:
+            return cards.sorted {
+                $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+            }
         }
-        return netHealth.isMarkedUnavailable(provider: card.provider, modelId: card.defaultModel.id)
     }
 
-    private func buildBrandGroups(ready: [AetherProvider], query: String) -> (available: [SmartBrandGroup], unavailable: [SmartModelCard]) {
+    private func buildBrandGroups(ready: [AetherProvider], query: String) -> (available: [SmartBrandGroup], flatCards: [SmartModelCard], hiddenUnavailableCount: Int) {
         let visibleAPIs: [AetherProvider] = {
             switch selectedSource {
             case .all, .favorites: return ready
@@ -2810,13 +2825,24 @@ struct MobileModelPickerSheet: View {
 
         let smartOn = chatStore.preferences.smartModelGrouping
         var availableCards: [SmartModelCard] = []
-        var unavailableCards: [SmartModelCard] = []
+        var hiddenUnavailableCount = 0
 
         for provider in visibleAPIs {
             let rawModels = chatStore.models(for: provider, router: gateway.router)
+            // Keep STRICTLY working models (exclude dead/404 models & dead variants BEFORE building cards!)
+            var workingModels: [AetherModelInfo] = []
+            workingModels.reserveCapacity(rawModels.count)
+            for m in rawModels {
+                if netHealth.isMarkedUnavailable(provider: provider, modelId: m.id) {
+                    hiddenUnavailableCount += 1
+                } else {
+                    workingModels.append(m)
+                }
+            }
+
             let providerCards = ModelCatalogParser.buildCards(
                 for: provider,
-                models: rawModels,
+                models: workingModels,
                 smartGrouping: smartOn
             )
 
@@ -2838,42 +2864,18 @@ struct MobileModelPickerSheet: View {
                     if !hay.contains(query) { continue }
                 }
 
-                if isCardUnavailable(card) {
-                    unavailableCards.append(card)
-                } else {
-                    availableCards.append(card)
-                }
+                availableCards.append(card)
             }
         }
 
+        let flatSorted = sortCards(availableCards)
         let byBrand = Dictionary(grouping: availableCards, by: \.brand)
         let orderIndex = Dictionary(uniqueKeysWithValues: AetherModelInfo.brandOrder.enumerated().map { ($0.element, $0.offset) })
 
         let groups: [SmartBrandGroup] = byBrand.map { brand, brandCards in
             let bySeries = Dictionary(grouping: brandCards, by: \.series)
             let seriesGroups: [SmartSeriesGroup] = bySeries.map { series, cards in
-                let sortedCards: [SmartModelCard]
-                switch sortOrder {
-                case .popular:
-                    sortedCards = cards.sorted { lhs, rhs in
-                        let lFav = isCardFavorite(lhs)
-                        let rFav = isCardFavorite(rhs)
-                        if lFav != rFav { return lFav }
-                        if lhs.isVariantMerged != rhs.isVariantMerged { return lhs.isVariantMerged }
-                        if lhs.isReasoningCapable != rhs.isReasoningCapable { return lhs.isReasoningCapable }
-                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-                    }
-                case .cheapest:
-                    sortedCards = cards.sorted { lhs, rhs in
-                        if lhs.blendedRate != rhs.blendedRate { return lhs.blendedRate < rhs.blendedRate }
-                        return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-                    }
-                case .alphabetical:
-                    sortedCards = cards.sorted {
-                        $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-                    }
-                }
-                return SmartSeriesGroup(brand: brand, series: series, cards: sortedCards)
+                SmartSeriesGroup(brand: brand, series: series, cards: sortCards(cards))
             }
             .sorted { lhs, rhs in
                 lhs.series.localizedStandardCompare(rhs.series) == .orderedDescending
@@ -2892,7 +2894,7 @@ struct MobileModelPickerSheet: View {
             return lhs.brand < rhs.brand
         }
 
-        return (groups, unavailableCards.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending })
+        return (groups, flatSorted, hiddenUnavailableCount)
     }
 
     var body: some View {
@@ -2901,10 +2903,12 @@ struct MobileModelPickerSheet: View {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let rubRate = chatStore.preferences.rubPerUsd > 0 ? chatStore.preferences.rubPerUsd : 92.0
         let smartOn = chatStore.preferences.smartModelGrouping
+        let groupByCompany = chatStore.preferences.groupModelsByCompany
         let catalog = buildBrandGroups(ready: ready, query: q)
         let brandGroups = catalog.available
-        let unavailableCards = catalog.unavailable
-        let totalVisibleCount = brandGroups.reduce(0) { $0 + $1.totalCards }
+        let flatCards = catalog.flatCards
+        let hiddenUnavailableCount = catalog.hiddenUnavailableCount
+        let totalVisibleCount = flatCards.count
         let autoExpandAll = !q.isEmpty || selectedSource == .favorites || quickFilter != .all || brandGroups.count <= 2
 
         NavigationStack {
@@ -2989,6 +2993,33 @@ struct MobileModelPickerSheet: View {
                                 .clipShape(Capsule())
                             }
 
+                            // Toggle checkbox ("По компаниям" vs continuous flat list)
+                            Button {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                    chatStore.preferences.groupModelsByCompany.toggle()
+                                    chatStore.savePreferences()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: groupByCompany ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("По компаниям")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .foregroundColor(groupByCompany ? Color(red: 0.14, green: 0.88, blue: 0.44) : .white.opacity(0.75))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(groupByCompany ? Color(red: 0.14, green: 0.88, blue: 0.44).opacity(0.16) : Color.white.opacity(0.08))
+                                .overlay(
+                                    Capsule().stroke(
+                                        groupByCompany ? Color(red: 0.14, green: 0.88, blue: 0.44).opacity(0.45) : Color.white.opacity(0.12),
+                                        lineWidth: 1
+                                    )
+                                )
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
                             ForEach(MobileModelQuickFilter.allCases, id: \.self) { filter in
                                 let active = quickFilter == filter
                                 Button {
@@ -3037,7 +3068,10 @@ struct MobileModelPickerSheet: View {
                                         Button(role: .destructive) {
                                             netHealth.clearModelProbes()
                                         } label: {
-                                            Label("Сбросить результаты проверок", systemImage: "arrow.counterclockwise")
+                                            let label = hiddenUnavailableCount > 0
+                                                ? "Сбросить проверки (скрыто \(hiddenUnavailableCount))"
+                                                : "Сбросить результаты проверок"
+                                            Label(label, systemImage: "arrow.counterclockwise")
                                         }
                                     }
                                 } label: {
@@ -3130,11 +3164,23 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        if brandGroups.isEmpty {
+                        if flatCards.isEmpty {
                             Section {
-                                Text("Ничего не найдено по текущему фильтру.")
+                                Text("Нет рабочих моделей по текущему фильтру.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
+                            }
+                        } else if !groupByCompany {
+                            Section("Рабочие модели (\(flatCards.count))") {
+                                ForEach(flatCards) { card in
+                                    smartModelRow(
+                                        card: card,
+                                        conv: conv,
+                                        rubRate: rubRate,
+                                        showProviderTag: selectedSource == .all || selectedSource == .favorites,
+                                        indented: false
+                                    )
+                                }
                             }
                         } else {
                             ForEach(brandGroups) { group in
@@ -3245,57 +3291,6 @@ struct MobileModelPickerSheet: View {
                             }
                         }
 
-                        if !unavailableCards.isEmpty {
-                            Section {
-                                Button {
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                                        showUnavailableSection.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .font(.caption)
-                                            .foregroundColor(.red.opacity(0.85))
-                                        Text("Недоступные")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundColor(.white.opacity(0.85))
-                                        Text("\(unavailableCards.count)")
-                                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                                            .foregroundColor(.red)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Color.red.opacity(0.16))
-                                            .clipShape(Capsule())
-                                        Spacer()
-                                        Image(systemName: showUnavailableSection ? "chevron.down" : "chevron.right")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                if showUnavailableSection {
-                                    ForEach(unavailableCards) { card in
-                                        smartModelRow(
-                                            card: card,
-                                            conv: conv,
-                                            rubRate: rubRate,
-                                            showProviderTag: true,
-                                            indented: false
-                                        )
-                                        .opacity(0.75)
-                                    }
-                                    Button(role: .destructive) {
-                                        netHealth.clearModelProbes()
-                                    } label: {
-                                        Label("Сбросить список недоступных", systemImage: "arrow.counterclockwise")
-                                            .font(.caption)
-                                    }
-                                }
-                            }
-                        }
-
                         if showsManualApiSection {
                             Section("Ввести модель вручную") {
                                 Picker("Провайдер", selection: $customProvider) {
@@ -3390,7 +3385,7 @@ struct MobileModelPickerSheet: View {
             modelId: targetModel.id,
             info: targetModel,
             rubPerUsd: rubRate,
-            sub2apiSubscription: gateway.keyStore.sub2apiIsSubscription
+            sub2apiSubscription: gateway.keyStore.sub2apiIsSubscription(for: card.provider)
         )
         let hasSlider = card.isVariantMerged || card.isReasoningCapable
 
