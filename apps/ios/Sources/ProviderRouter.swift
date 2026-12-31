@@ -1069,6 +1069,14 @@ final class ProviderRouter {
             while true {
                 do {
                     let result = try await streamSession.bytes(for: req)
+                    if let httpCheck = result.1 as? HTTPURLResponse,
+                       !isMicroProbe,
+                       [502, 503, 504, 520, 522, 524].contains(httpCheck.statusCode),
+                       netAttempt < 1 {
+                        netAttempt += 1
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        continue
+                    }
                     bytes = result.0
                     response = result.1
                     break
@@ -1100,7 +1108,7 @@ final class ProviderRouter {
                     errData.append(b)
                     if errData.count >= 4096 { break }
                 }
-                let rawMsg = extractErrorMessage(from: errData)
+                let rawMsg = extractErrorMessage(from: errData, statusCode: http.statusCode, host: url.host)
                 let lowErr = rawMsg.lowercased()
 
                 // Auto-fallback if provider rejects modalities on image-gen models
@@ -2056,13 +2064,63 @@ final class ProviderRouter {
         return (raw.components(separatedBy: .whitespacesAndNewlines).joined(), mime)
     }
 
-    private func extractErrorMessage(from data: Data) -> String {
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let err = obj["error"] as? [String: Any],
-           let msg = err["message"] as? String, !msg.isEmpty {
-            return msg
+    private func extractErrorMessage(from data: Data, statusCode: Int = 0, host: String? = nil) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let err = obj["error"] as? [String: Any],
+               let msg = err["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            if let errStr = obj["error"] as? String, !errStr.isEmpty {
+                return errStr
+            }
+            if let msg = obj["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            if let detail = obj["detail"] as? String, !detail.isEmpty {
+                return detail
+            }
         }
-        return String(data: data.prefix(400), encoding: .utf8) ?? "Ошибка API"
+
+        let raw = (String(data: data.prefix(2048), encoding: .utf8) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = raw.lowercased()
+
+        // Detect Cloudflare / Nginx / reverse-proxy HTML error pages and convert into clean concise message
+        if low.hasPrefix("<!doctype") || low.hasPrefix("<html") || low.contains("<head>") || low.contains("</html>") {
+            var titleText = ""
+            if let rx = try? NSRegularExpression(pattern: "(?is)<title[^>]*>(.*?)</title>", options: []),
+               let match = rx.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+               match.numberOfRanges >= 2,
+               let r = Range(match.range(at: 1), in: raw) {
+                titleText = String(raw[r])
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let hostLabel = (host?.isEmpty == false) ? host! : "сервер"
+            if [502, 503, 504, 520, 521, 522, 523, 524].contains(statusCode) ||
+                titleText.lowercased().contains("bad gateway") ||
+                titleText.lowercased().contains("502") ||
+                titleText.lowercased().contains("503") ||
+                titleText.lowercased().contains("504") {
+                let extra = titleText.isEmpty ? "" : " (\(titleText))"
+                return "Сервер \(hostLabel) временно недоступен\(extra). Повторите запрос через пару секунд."
+            }
+            if statusCode == 401 || statusCode == 403 {
+                return "Доступ запрещён на \(hostLabel). Проверьте API-ключ или VPN."
+            }
+            if statusCode == 429 {
+                return "Слишком много запросов к \(hostLabel). Подождите немного."
+            }
+            if !titleText.isEmpty {
+                return "\(titleText) — сервер вернул HTML вместо JSON."
+            }
+            return "Сервер \(hostLabel) вернул HTML-страницу ошибки вместо JSON."
+        }
+
+        if raw.isEmpty {
+            return "Пустой ответ ошибки от API"
+        }
+        return String(raw.prefix(400))
     }
 
     private static func parseDouble(_ value: Any?) -> Double? {

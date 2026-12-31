@@ -1,24 +1,58 @@
+import Combine
 import Foundation
+import UIKit
 import WebKit
 
-/// Runs real Python 3 scripts locally right on the iPhone using Pyodide (WebAssembly) inside a
-/// sandboxed invisible WKWebView — captures stdout, stderr, and matplotlib PNG charts with zero server!
+/// Runs real Python 3 scripts locally right on the iPhone using Pyodide (WebAssembly) inside an
+/// invisible window-attached WKWebView — captures stdout, stderr, and matplotlib PNG charts with zero server!
 @MainActor
-final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
+final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let shared = LocalPyodideEngine()
 
+    @Published private(set) var isPyodideLoaded = false
+    @Published private(set) var isPrewarming = false
+    @Published private(set) var statusMessage: String = "Не загружен (скачается при первом запуске)"
+
     private var webView: WKWebView?
-    private var isBooted = false
+    private var isShellReady = false
+    private var pendingRunJS: String?
+    private var activeRunId: Int = 0
     private var pendingContinuation: CheckedContinuation<AgentExecResult, Never>?
+    private var activeStatusHandler: ((String) -> Void)?
     private var startTime: CFAbsoluteTime = 0
 
     private override init() {
         super.init()
     }
 
-    func runPython(code: String) async -> AgentExecResult {
+    /// Pre-downloads & initializes Pyodide WASM in the background so future Python runs execute in <1s.
+    func prewarm() async -> (ok: Bool, detail: String) {
+        if isPyodideLoaded {
+            return (true, "Python 3.12 (Pyodide) уже готов")
+        }
+        isPrewarming = true
+        statusMessage = "Загружаю Pyodide WASM…"
+        let res = await runPython(code: "import sys\nprint('Python', sys.version.split()[0])") { [weak self] st in
+            Task { @MainActor in
+                self?.statusMessage = st
+            }
+        }
+        isPrewarming = false
+        if res.exitCode == 0 {
+            isPyodideLoaded = true
+            let ver = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            statusMessage = ver.isEmpty ? "Готов (Pyodide WASM)" : "Готов · \(ver)"
+            return (true, statusMessage)
+        } else {
+            statusMessage = "Ошибка загрузки"
+            return (false, res.output)
+        }
+    }
+
+    func runPython(code: String, onStatus: ((String) -> Void)? = nil) async -> AgentExecResult {
         startTime = CFAbsoluteTimeGetCurrent()
         ensureWebView()
+        attachWebViewToActiveWindow()
 
         let payloadDict: [String: String] = ["code": code]
         guard let data = try? JSONSerialization.data(withJSONObject: payloadDict),
@@ -26,62 +60,148 @@ final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
             return AgentExecResult(output: "Не удалось закодировать Python-код.", exitCode: 1, durationMs: 0, generatedImages: [])
         }
 
+        let thisRunId = activeRunId + 1
+        activeRunId = thisRunId
+        activeStatusHandler = onStatus
+        onStatus?(isPyodideLoaded ? "Выполняю Python на iPhone…" : "Загружаю ядро Python (Pyodide WASM)…")
+
         return await withCheckedContinuation { continuation in
-            self.pendingContinuation?.resume(returning: AgentExecResult(output: "Прервано новым запуском.", exitCode: 1, durationMs: 0, generatedImages: []))
+            if let prev = self.pendingContinuation {
+                self.pendingContinuation = nil
+                prev.resume(returning: AgentExecResult(output: "Прервано новым запуском.", exitCode: 1, durationMs: 0, generatedImages: []))
+            }
             self.pendingContinuation = continuation
 
             let js = "window.__aetherRunPython && window.__aetherRunPython(\(jsonStr));"
-            if isBooted {
-                self.webView?.evaluateJavaScript(js, completionHandler: nil)
-            } else {
-                // Wait briefly for HTML shell to finish initial load, then queue execution inside JS
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                    self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            if self.isShellReady {
+                self.webView?.evaluateJavaScript(js) { [weak self] _, err in
+                    if let err = err {
+                        Task { @MainActor in
+                            self?.finishRun(
+                                runId: thisRunId,
+                                result: AgentExecResult(
+                                    output: "Ошибка JS WebKit: \(err.localizedDescription)",
+                                    exitCode: 1,
+                                    durationMs: self?.elapsedMs() ?? 0,
+                                    generatedImages: []
+                                )
+                            )
+                        }
+                    }
                 }
+            } else {
+                // Queue until aetherPyReady fires (never drop the call on a blind 0.45s delay!)
+                self.pendingRunJS = js
             }
 
-            // Safety timeout (45s so first-time Pyodide WASM download has plenty of room)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45.0) { [weak self] in
-                guard let self = self, let cont = self.pendingContinuation else { return }
-                self.pendingContinuation = nil
-                let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - self.startTime) * 1000.0).rounded()))
-                cont.resume(returning: AgentExecResult(
-                    output: "Таймаут локального Python (Pyodide). Проверьте интернет для первой загрузки WASM-ядра или подключите SSH-сервер.",
-                    exitCode: 124,
-                    durationMs: ms,
-                    generatedImages: []
-                ))
+            // Generous 120s timeout for cold Pyodide + numpy + matplotlib WASM download,
+            // guarded by runId so old timers can never abort a newer execution.
+            let timeoutSec: Double = self.isPyodideLoaded ? 60.0 : 120.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) { [weak self] in
+                guard let self = self, self.activeRunId == thisRunId else { return }
+                self.finishRun(
+                    runId: thisRunId,
+                    result: AgentExecResult(
+                        output: "Таймаут локального Python (Pyodide, \(Int(timeoutSec))с). Проверьте интернет/VPN для первой загрузки пакетов или переключитесь на SSH-сервер.",
+                        exitCode: 124,
+                        durationMs: self.elapsedMs(),
+                        generatedImages: []
+                    )
+                )
             }
         }
+    }
+
+    private func elapsedMs() -> Int {
+        max(1, Int(((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0).rounded()))
+    }
+
+    private func finishRun(runId: Int, result: AgentExecResult) {
+        guard activeRunId == runId, let cont = pendingContinuation else { return }
+        pendingContinuation = nil
+        pendingRunJS = nil
+        activeStatusHandler = nil
+        if result.exitCode == 0 {
+            isPyodideLoaded = true
+            statusMessage = "Готов (Pyodide WASM · кэш)"
+        }
+        cont.resume(returning: result)
     }
 
     private func ensureWebView() {
         guard webView == nil else { return }
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default() // Persist WASM & wheel cache on disk
         let ucc = WKUserContentController()
         ucc.add(self, name: "aetherPyResult")
         ucc.add(self, name: "aetherPyReady")
+        ucc.add(self, name: "aetherPyStatus")
         config.userContentController = ucc
 
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10), configuration: config)
+        let wv = WKWebView(frame: CGRect(x: -4, y: -4, width: 2, height: 2), configuration: config)
+        wv.navigationDelegate = self
+        wv.alpha = 0.01
+        wv.isUserInteractionEnabled = false
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
         self.webView = wv
+        attachWebViewToActiveWindow()
         wv.loadHTMLString(Self.pyodideHTML, baseURL: URL(string: "https://cdn.jsdelivr.net/"))
+    }
+
+    /// Attaches the 2x2 alpha=0.01 WKWebView to the active UIWindow so iOS WebKit does NOT suspend
+    /// its network fetches, timers, or WebAssembly compilation.
+    private func attachWebViewToActiveWindow() {
+        guard let wv = webView, wv.superview == nil else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow }) ?? scenes.first?.windows.first
+        if let win = window {
+            wv.frame = CGRect(x: -4, y: -4, width: 2, height: 2)
+            win.addSubview(wv)
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in
+            self.finishRun(
+                runId: self.activeRunId,
+                result: AgentExecResult(output: "WebKit ошибка навигации: \(error.localizedDescription)", exitCode: 1, durationMs: self.elapsedMs(), generatedImages: [])
+            )
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in
+            self.finishRun(
+                runId: self.activeRunId,
+                result: AgentExecResult(output: "WebKit ошибка загрузки: \(error.localizedDescription)", exitCode: 1, durationMs: self.elapsedMs(), generatedImages: [])
+            )
+        }
     }
 
     nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         Task { @MainActor in
             if message.name == "aetherPyReady" {
-                self.isBooted = true
+                self.isShellReady = true
+                if let queued = self.pendingRunJS {
+                    self.pendingRunJS = nil
+                    self.webView?.evaluateJavaScript(queued, completionHandler: nil)
+                }
+                return
+            }
+            if message.name == "aetherPyStatus", let status = message.body as? String, !status.isEmpty {
+                self.statusMessage = status
+                self.activeStatusHandler?(status)
                 return
             }
             if message.name == "aetherPyResult", let body = message.body as? [String: Any] {
-                guard let cont = self.pendingContinuation else { return }
-                self.pendingContinuation = nil
                 let out = (body["output"] as? String) ?? ""
                 let code = (body["exitCode"] as? Int) ?? 0
                 let imgs = (body["images"] as? [String]) ?? []
-                let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - self.startTime) * 1000.0).rounded()))
-                cont.resume(returning: AgentExecResult(output: out, exitCode: code, durationMs: ms, generatedImages: imgs))
+                let res = AgentExecResult(output: out, exitCode: code, durationMs: self.elapsedMs(), generatedImages: imgs)
+                self.finishRun(runId: self.activeRunId, result: res)
             }
         }
     }
@@ -91,16 +211,91 @@ final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
     <html>
     <head>
       <meta charset="utf-8" />
-      <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
     </head>
     <body>
     <script>
+      const PYODIDE_CDNS = [
+        "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/",
+        "https://unpkg.com/pyodide@0.26.4/"
+      ];
+
       let pyodideReadyPromise = null;
+      let activeIndexURL = null;
+
+      function postStatus(msg) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aetherPyStatus) {
+            window.webkit.messageHandlers.aetherPyStatus.postMessage(String(msg));
+          }
+        } catch (e) {}
+      }
+
+      function loadScriptWithTimeout(url, timeoutMs) {
+        return new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              s.remove();
+              reject(new Error("Таймаут загрузки " + url));
+            }
+          }, timeoutMs);
+          s.src = url;
+          s.async = true;
+          s.onload = () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+          s.onerror = () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              s.remove();
+              reject(new Error("Не удалось загрузить " + url));
+            }
+          };
+          document.head.appendChild(s);
+        });
+      }
+
+      async function ensurePyodideScript() {
+        if (typeof loadPyodide === "function" && activeIndexURL) {
+          return activeIndexURL;
+        }
+        let lastErr = null;
+        for (let i = 0; i < PYODIDE_CDNS.length; i++) {
+          const base = PYODIDE_CDNS[i];
+          postStatus(i === 0 ? "Загружаю Pyodide WASM…" : "Переключаюсь на запасной CDN (unpkg)…");
+          try {
+            await loadScriptWithTimeout(base + "pyodide.js", 18000);
+            if (typeof loadPyodide === "function") {
+              activeIndexURL = base;
+              return base;
+            }
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        throw lastErr || new Error("Не удалось подключиться к CDN Pyodide. Проверьте интернет или VPN.");
+      }
+
       async function getPyodide() {
         if (!pyodideReadyPromise) {
-          pyodideReadyPromise = loadPyodide({
-            indexURL: "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
-          });
+          pyodideReadyPromise = (async () => {
+            try {
+              const idxUrl = await ensurePyodideScript();
+              postStatus("Инициализирую ядро Python 3.12…");
+              const py = await loadPyodide({ indexURL: idxUrl });
+              return py;
+            } catch (e) {
+              pyodideReadyPromise = null;
+              throw e;
+            }
+          })();
         }
         return await pyodideReadyPromise;
       }
@@ -109,7 +304,13 @@ final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
         const userCode = (payload && payload.code) ? payload.code : "";
         try {
           const py = await getPyodide();
-          try { await py.loadPackagesFromImports(userCode); } catch (e) {}
+          if (/\\b(numpy|matplotlib|sympy|scipy|pandas|PIL|networkx)\\b/.test(userCode)) {
+            postStatus("Загружаю пакеты Python (numpy / matplotlib)…");
+          }
+          try {
+            await py.loadPackagesFromImports(userCode);
+          } catch (e) {}
+          postStatus("Выполняю скрипт Python…");
           py.globals.set("__aether_user_code__", userCode);
           const runner = `
     import io, sys, base64, traceback
@@ -150,7 +351,7 @@ final class LocalPyodideEngine: NSObject, WKScriptMessageHandler {
           window.webkit.messageHandlers.aetherPyResult.postMessage({ output, exitCode, images });
         } catch (err) {
           window.webkit.messageHandlers.aetherPyResult.postMessage({
-            output: "Ошибка Pyodide: " + (err && err.message ? err.message : String(err)),
+            output: "Ошибка локального Python (Pyodide): " + (err && err.message ? err.message : String(err)),
             exitCode: 1,
             images: []
           });

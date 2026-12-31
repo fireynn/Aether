@@ -895,12 +895,14 @@ final class MobileChatStore: ObservableObject {
                 let maxAgentSteps = (sshStore?.isAgentToolsEnabled == true && !AetherModelInfo.isImageGenerationModel(id: model)) ? 6 : 1
                 var stepCount = 0
                 var runningWire = finalWire
+                var committedProse = ""
 
                 while stepCount < maxAgentSteps && !Task.isCancelled {
                     stepCount += 1
-                    var stepRawOutput = ""
+                    var stepStreamBuffer = ""
+                    let stepBaseProse = committedProse
 
-                    _ = try await router.streamCompletion(
+                    let stepSummary = try await router.streamCompletion(
                         providerRaw: providerRaw,
                         model: model,
                         systemPrompt: systemPrompt,
@@ -930,11 +932,17 @@ final class MobileChatStore: ObservableObject {
                                 self.conversations[cIdx].messages[mIdx].completionTokens = calc.cTok
                                 self.conversations[cIdx].messages[mIdx].costRub = calc.rub
                             case .token(let delta):
-                                stepRawOutput += delta
+                                stepStreamBuffer += delta
                                 liveContentChars += delta.count
-                                // Hide raw <aether_tool> JSON while streaming when possible
-                                if !stepRawOutput.contains("<aether_tool>") {
-                                    self.conversations[cIdx].messages[mIdx].content += delta
+                                // Strip complete AND partial <aether_tool> / DeepSeek DSML / <tool_call> tags live
+                                let cleanStep = AgentToolEngine.stripToolMarkup(from: stepStreamBuffer)
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                if stepBaseProse.isEmpty {
+                                    self.conversations[cIdx].messages[mIdx].content = cleanStep
+                                } else if cleanStep.isEmpty {
+                                    self.conversations[cIdx].messages[mIdx].content = stepBaseProse
+                                } else {
+                                    self.conversations[cIdx].messages[mIdx].content = stepBaseProse + "\n\n" + cleanStep
                                 }
                                 let calc = computeCurrentRub()
                                 self.activeTurnLiveRub = calc.rub
@@ -978,11 +986,32 @@ final class MobileChatStore: ObservableObject {
                         }
                     }
 
-                    // Check if the model invoked an agent tool (<aether_tool>{...}</aether_tool>)
+                    let stepRawOutput = stepSummary.content
+
+                    // Check if the model invoked an agent tool (<aether_tool>, DeepSeek DSML, or <tool_call>)
                     guard let sshStore = sshStore,
                           sshStore.isAgentToolsEnabled,
                           let extracted = AgentToolEngine.extractToolCall(from: stepRawOutput) else {
+                        let finalCleanStep = AgentToolEngine.stripToolMarkup(from: stepRawOutput)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let mergedFinal: String = {
+                            if committedProse.isEmpty { return finalCleanStep }
+                            if finalCleanStep.isEmpty { return committedProse }
+                            return committedProse + "\n\n" + finalCleanStep
+                        }()
+                        await MainActor.run {
+                            if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                               let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
+                                self.conversations[cIdx].messages[mIdx].content = mergedFinal
+                            }
+                        }
                         break
+                    }
+
+                    if !extracted.proseBefore.isEmpty {
+                        committedProse = committedProse.isEmpty
+                            ? extracted.proseBefore
+                            : (committedProse + "\n\n" + extracted.proseBefore)
                     }
 
                     let call = extracted.call
@@ -1010,10 +1039,12 @@ final class MobileChatStore: ObservableObject {
                         status: needsAsk ? .pendingApproval : .running
                     )
 
+                    let committedSnapshot = committedProse
                     await MainActor.run {
                         if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                            let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
-                            // Keep clean prose before the tool block
+                            // Keep clean prose before the tool block (zero leaked tags!)
+                            self.conversations[cIdx].messages[mIdx].content = committedSnapshot
                             var calls = self.conversations[cIdx].messages[mIdx].toolCalls ?? []
                             calls.append(initialRecord)
                             self.conversations[cIdx].messages[mIdx].toolCalls = calls
@@ -1063,7 +1094,17 @@ final class MobileChatStore: ObservableObject {
                         call: call,
                         sshStore: sshStore,
                         stagedAttachmentBase64: stagedUploadBase64
-                    )
+                    ) { liveStatus in
+                        DispatchQueue.main.async {
+                            self.statusPhaseText = liveStatus
+                            if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
+                               let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }),
+                               let tIdx = self.conversations[cIdx].messages[mIdx].toolCalls?.firstIndex(where: { $0.id == recId }),
+                               self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].status == .running {
+                                self.conversations[cIdx].messages[mIdx].toolCalls?[tIdx].output = liveStatus
+                            }
+                        }
+                    }
 
                     await MainActor.run {
                         if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),

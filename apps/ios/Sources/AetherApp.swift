@@ -847,7 +847,7 @@ struct GeminiChatMainView: View {
     // MARK: - Top Bar (Exact Gemini Layout)
 
     private func geminiTopBar(conv: MobileConversation?, ready: [AetherProvider], isEmptyChat: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             // Left circular 2-line hamburger menu button
             Button {
                 isComposerFocused = false
@@ -857,9 +857,9 @@ struct GeminiChatMainView: View {
                 }
             } label: {
                 Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15.5, weight: .medium))
                     .foregroundColor(.white.opacity(0.92))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 36, height: 36)
                     .background(theme.pill)
                     .overlay(Circle().stroke(theme.border, lineWidth: 1))
                     .clipShape(Circle())
@@ -880,7 +880,7 @@ struct GeminiChatMainView: View {
                 )
             }()
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Button {
                     isComposerFocused = false
                     dismissMobileKeyboard()
@@ -890,17 +890,19 @@ struct GeminiChatMainView: View {
                         showModelSheet = true
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text(activeCard?.displayName ?? activeModelLabel(conv: conv, ready: ready))
-                            .font(.system(size: 15.5, weight: .medium))
+                            .font(.system(size: 14.5, weight: .medium))
                             .foregroundColor(.white.opacity(0.94))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(theme.muted)
                     }
                     .padding(.vertical, 6)
                 }
+                .layoutPriority(1)
 
                 // Quick in-chat effort switcher pill (supports both Variant-ID & API reasoning_effort!)
                 if let card = activeCard, (card.isVariantMerged || card.isReasoningCapable) {
@@ -1010,12 +1012,13 @@ struct GeminiChatMainView: View {
                                 .frame(width: 6, height: 6)
                         }
                         Text(pillText)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundColor(isSub2Active ? .cyan : (chatStore.isStreaming ? .green : .white.opacity(0.84)))
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
                     .background(isSub2Active ? Color.cyan.opacity(0.14) : (chatStore.isStreaming ? Color.green.opacity(0.14) : theme.pill))
                     .overlay(
                         Capsule().stroke(

@@ -194,12 +194,14 @@ struct AgentToolCardView: View {
 
 struct SSHServersSheet: View {
     @ObservedObject var sshStore: SSHProfileStore
+    @ObservedObject private var pyodide = LocalPyodideEngine.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var editingProfile: SSHProfile? = nil
     @State private var showAddNew = false
     @State private var testingId: String? = nil
     @State private var testResults: [String: (ok: Bool, detail: String, latencyMs: Int)] = [:]
+    @State private var pyodideWarmResult: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -235,9 +237,43 @@ struct SSHServersSheet: View {
             targetRow(
                 id: SSHProfileStore.targetLocalPython,
                 title: "Локальный Python (iPhone · Pyodide)",
-                subtitle: "Без сервера · расчёты, numpy, sympy, графики",
+                subtitle: pyodide.statusMessage,
                 icon: "cpu"
             )
+
+            HStack(spacing: 8) {
+                if pyodide.isPrewarming {
+                    ProgressView().scaleEffect(0.75)
+                    Text(pyodide.statusMessage)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Button {
+                        pyodideWarmResult = nil
+                        Task {
+                            let res = await pyodide.prewarm()
+                            await MainActor.run {
+                                pyodideWarmResult = res.ok ? "✓ \(res.detail)" : "✗ \(res.detail)"
+                            }
+                        }
+                    } label: {
+                        Label(
+                            pyodide.isPyodideLoaded ? "Python загружен и готов" : "Предзагрузить Python (WASM)",
+                            systemImage: pyodide.isPyodideLoaded ? "checkmark.circle.fill" : "arrow.down.circle.fill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(pyodide.isPyodideLoaded ? .green : Color(red: 0.45, green: 0.68, blue: 1.0))
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            if let warmRes = pyodideWarmResult {
+                Text(warmRes)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(warmRes.hasPrefix("✓") ? .green : .red)
+                    .lineLimit(3)
+            }
 
             ForEach(sshStore.profiles) { p in
                 targetRow(
