@@ -164,6 +164,8 @@ struct MobileChatMessage: Codable, Identifiable {
     var imageBase64: String?
     var imageMimeType: String?
     var generatedImages: [String]? = nil
+    var generatedFiles: [AgentGeneratedFile]? = nil
+    var generatedArtifacts: [AgentHTMLArtifact]? = nil
     var toolCalls: [AgentToolRecord]? = nil
     var attachmentName: String? = nil
     var promptTokens: Int? = nil
@@ -999,19 +1001,21 @@ final class MobileChatStore: ObservableObject {
                         break
                     }
 
-                    if !extracted.proseBefore.isEmpty {
-                        committedProse = committedProse.isEmpty
-                            ? extracted.proseBefore
-                            : (committedProse + "\n\n" + extracted.proseBefore)
-                    }
+                    // Move any intermediate prose emitted before a tool call into the collapsible reasoning trace
+                    // so internal planning / English thoughts never pollute the final user-facing answer!
+                    let intermediateNote = extracted.proseBefore.trimmingCharacters(in: .whitespacesAndNewlines)
 
                     let call = extracted.call
                     let targetLabel: String = {
                         switch call.tool {
-                        case "web_search", "fetch_url", "http_request":
+                        case "web_search", "fetch_url", "http_request", "get_weather", "convert_currency", "youtube_transcript":
                             return "iPhone · Сеть"
-                        case "get_time", "calc", "plot_chart", "clipboard_read", "clipboard_write", "save_memory", "open_url":
-                            return "iPhone · Мгновенно"
+                        case "generate_image":
+                            return "Aether · Image AI"
+                        case "get_time", "calc", "plot_chart", "create_pdf", "create_file", "render_artifact",
+                             "generate_qr", "ocr_image", "schedule_notification", "run_shortcut",
+                             "clipboard_read", "clipboard_write", "save_memory", "open_url":
+                            return "iPhone · Локально"
                         case "run_python":
                             if (call.target == "local") || sshStore?.activeSSHProfile == nil {
                                 return "iPhone · Pyodide"
@@ -1044,8 +1048,13 @@ final class MobileChatStore: ObservableObject {
                     await MainActor.run {
                         if let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
                            let mIdx = self.conversations[cIdx].messages.firstIndex(where: { $0.id == assistantId }) {
-                            // Keep clean prose before the tool block (zero leaked tags!)
                             self.conversations[cIdx].messages[mIdx].content = committedSnapshot
+                            if !intermediateNote.isEmpty {
+                                let prevR = self.conversations[cIdx].messages[mIdx].reasoning ?? ""
+                                self.conversations[cIdx].messages[mIdx].reasoning = prevR.isEmpty
+                                    ? intermediateNote
+                                    : (prevR + "\n\n" + intermediateNote)
+                            }
                             var calls = self.conversations[cIdx].messages[mIdx].toolCalls ?? []
                             calls.append(initialRecord)
                             self.conversations[cIdx].messages[mIdx].toolCalls = calls
@@ -1091,10 +1100,14 @@ final class MobileChatStore: ObservableObject {
                         self.statusPhaseText = "Выполняю \(call.shortTitle)…"
                     }
 
+                    let modelsSnapshot = self.liveModelsByProvider
                     let execResult = await AgentToolEngine.execute(
                         call: call,
                         sshStore: sshStore,
+                        router: router,
+                        modelsByProvider: modelsSnapshot,
                         stagedAttachmentBase64: stagedUploadBase64,
+                        stagedImageBase64: imageBase64,
                         onSaveMemory: { [weak self] fact in
                             self?.addMemoryFact(fact)
                         }
@@ -1126,12 +1139,26 @@ final class MobileChatStore: ObservableObject {
                                 }
                                 self.conversations[cIdx].messages[mIdx].generatedImages = imgs
                             }
+                            if !execResult.generatedFiles.isEmpty {
+                                var files = self.conversations[cIdx].messages[mIdx].generatedFiles ?? []
+                                files.append(contentsOf: execResult.generatedFiles)
+                                self.conversations[cIdx].messages[mIdx].generatedFiles = files
+                            }
+                            if !execResult.generatedArtifacts.isEmpty {
+                                var arts = self.conversations[cIdx].messages[mIdx].generatedArtifacts ?? []
+                                arts.append(contentsOf: execResult.generatedArtifacts)
+                                self.conversations[cIdx].messages[mIdx].generatedArtifacts = arts
+                            }
                         }
                         self.statusPhaseText = "Анализирую вывод…"
                     }
 
                     let resultText = execResult.output.isEmpty ? "(пустой вывод)" : execResult.output
-                    let imgNote = execResult.generatedImages.isEmpty ? "" : "\n[Прикреплено изображений/графиков в чат: \(execResult.generatedImages.count)]"
+                    var attachNotes: [String] = []
+                    if !execResult.generatedImages.isEmpty { attachNotes.append("изображений: \(execResult.generatedImages.count)") }
+                    if !execResult.generatedFiles.isEmpty { attachNotes.append("файлов: \(execResult.generatedFiles.map(\.fileName).joined(separator: ", "))") }
+                    if !execResult.generatedArtifacts.isEmpty { attachNotes.append("интерактивных виджетов: \(execResult.generatedArtifacts.count)") }
+                    let imgNote = attachNotes.isEmpty ? "" : "\n[Прикреплено в чат: \(attachNotes.joined(separator: "; "))]"
                     runningWire.append(WireChatMessage(role: "assistant", content: stepRawOutput, images: nil))
                     runningWire.append(WireChatMessage(role: "user", content: "[Результат инструмента \(call.tool) (exit=\(execResult.exitCode), \(execResult.durationMs) мс)]:\n\(resultText)\(imgNote)\n\nПродолжи анализ или дай понятный итоговый ответ пользователю.", images: nil))
                 }

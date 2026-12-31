@@ -3,11 +3,79 @@ import Citadel
 import Crypto
 import NIO
 
+struct AgentGeneratedFile: Codable, Identifiable, Hashable {
+    let id: String
+    let fileName: String
+    let relativePath: String
+    let mimeType: String
+    let sizeBytes: Int
+
+    init(
+        id: String = UUID().uuidString,
+        fileName: String,
+        relativePath: String,
+        mimeType: String,
+        sizeBytes: Int
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.relativePath = relativePath
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+    }
+
+    var fileURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return docs.appendingPathComponent(relativePath)
+    }
+
+    var formattedSize: String {
+        if sizeBytes >= 1_048_576 {
+            return String(format: "%.1f МБ", Double(sizeBytes) / 1_048_576.0)
+        }
+        if sizeBytes >= 1024 {
+            return String(format: "%.1f КБ", Double(sizeBytes) / 1024.0)
+        }
+        return "\(sizeBytes) Б"
+    }
+}
+
+struct AgentHTMLArtifact: Codable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let html: String
+
+    init(id: String = UUID().uuidString, title: String, html: String) {
+        self.id = id
+        self.title = title
+        self.html = html
+    }
+}
+
 struct AgentExecResult {
     let output: String
     let exitCode: Int
     let durationMs: Int
     let generatedImages: [String]
+    let generatedFiles: [AgentGeneratedFile]
+    let generatedArtifacts: [AgentHTMLArtifact]
+
+    init(
+        output: String,
+        exitCode: Int,
+        durationMs: Int,
+        generatedImages: [String],
+        generatedFiles: [AgentGeneratedFile] = [],
+        generatedArtifacts: [AgentHTMLArtifact] = []
+    ) {
+        self.output = output
+        self.exitCode = exitCode
+        self.durationMs = durationMs
+        self.generatedImages = generatedImages
+        self.generatedFiles = generatedFiles
+        self.generatedArtifacts = generatedArtifacts
+    }
 }
 
 enum SSHEngineError: LocalizedError {

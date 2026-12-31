@@ -83,37 +83,7 @@ private struct GeminiSparkleIcon: View {
     var size: CGFloat = 34
 
     var body: some View {
-        ZStack {
-            GeminiSparkleShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.36, green: 1.0, blue: 0.56),
-                            Color(red: 0.10, green: 0.82, blue: 0.40),
-                            Color(red: 0.04, green: 0.52, blue: 0.24)
-                        ],
-                        startPoint: .topTrailing,
-                        endPoint: .bottomLeading
-                    )
-                )
-                .frame(width: size, height: size)
-                .blur(radius: size * 0.38)
-                .opacity(0.55)
-
-            GeminiSparkleShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.72, green: 1.0, blue: 0.80),
-                            Color(red: 0.16, green: 0.90, blue: 0.44),
-                            Color(red: 0.06, green: 0.64, blue: 0.30)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: size, height: size)
-        }
+        AetherOrbitLogoView(size: size, isActive: true)
     }
 }
 
@@ -1044,10 +1014,10 @@ struct GeminiChatMainView: View {
     // MARK: - Empty Chat Hero (Exact Gemini Minimalism)
 
     private func geminiEmptyHero(hasProviders: Bool) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 18) {
             Spacer()
 
-            GeminiSparkleIcon(size: 36)
+            AetherOrbitLogoView(size: 72, isActive: true)
 
             Text("Над чем\nпоработаем?")
                 .font(.system(size: 30, weight: .regular))
@@ -1864,61 +1834,33 @@ private struct GeminiMessageRow: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                // Collapsible Thinking / Reasoning pill
-                if let r = message.reasoning, !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                thinkingExpanded.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 7) {
-                                GeminiSparkleIcon(size: 13)
-                                Text("Размышления (\(r.count) симв.)")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white.opacity(0.8))
-                                Spacer()
-                                Image(systemName: thinkingExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.caption2)
-                                    .foregroundColor(theme.muted)
-                            }
-                        }
-                        if thinkingExpanded {
-                            Text(r)
-                                .font(.caption)
-                                .foregroundColor(theme.muted)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(theme.card)
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.border, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-
                 let genImgs = message.generatedImages ?? []
                 let hasGenImgs = !genImgs.isEmpty
+                let genFiles = message.generatedFiles ?? []
+                let hasGenFiles = !genFiles.isEmpty
+                let genArts = message.generatedArtifacts ?? []
+                let hasGenArts = !genArts.isEmpty
                 let toolCalls = message.toolCalls ?? []
                 let hasTools = !toolCalls.isEmpty
+                let hasReasoning = !(message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let isImageModel = AetherModelInfo.isImageGenerationModel(id: message.model ?? "")
 
-                if hasTools {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(toolCalls) { rec in
-                            AgentToolCardView(
-                                record: rec,
-                                onApprove: onApproveTool,
-                                onApproveTurbo: onApproveToolTurbo,
-                                onDeny: onDenyTool
-                            )
-                        }
-                    }
+                // Unified 2-level Antigravity-style Thinking & Agent Steps Accordion
+                if hasReasoning || hasTools {
+                    AgentActivityAccordionView(
+                        reasoning: message.reasoning,
+                        toolCalls: toolCalls,
+                        isStreaming: isStreaming,
+                        statusPhaseText: statusPhaseText,
+                        onApproveTool: onApproveTool,
+                        onApproveToolTurbo: onApproveToolTurbo,
+                        onDenyTool: onDenyTool
+                    )
                 }
 
-                if isStreaming && message.content.isEmpty && !hasGenImgs && !hasTools {
+                if isStreaming && message.content.isEmpty && !hasGenImgs && !hasGenFiles && !hasGenArts && !hasTools && !hasReasoning {
                     HStack(spacing: 8) {
-                        GeminiSparkleIcon(size: 16)
+                        AetherOrbitLogoView(size: 20, isActive: true)
                         let phaseLabel = statusPhaseText.isEmpty
                             ? (isImageModel ? "Рисую изображение…" : "Думаю…")
                             : statusPhaseText
@@ -1927,6 +1869,22 @@ private struct GeminiMessageRow: View {
                             .foregroundColor(theme.muted)
                     }
                 } else {
+                    if hasGenFiles {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(genFiles) { f in
+                                AgentGeneratedFileCardView(file: f)
+                            }
+                        }
+                    }
+
+                    if hasGenArts {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(genArts) { art in
+                                AgentHTMLArtifactCardView(artifact: art)
+                            }
+                        }
+                    }
+
                     if hasGenImgs {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(Array(genImgs.enumerated()), id: \.offset) { idx, b64 in
@@ -2268,7 +2226,7 @@ private struct GeminiLiveVoiceOverlay: View {
                         .frame(width: 118, height: 118)
                         .overlay(Circle().stroke(matrixGreen.opacity(0.45), lineWidth: 1.5))
 
-                    GeminiSparkleIcon(size: 46)
+                    AetherOrbitLogoView(size: 86, isActive: true)
                 }
                 .onTapGesture {
                     if voice.isSpeaking {

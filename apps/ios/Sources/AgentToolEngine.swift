@@ -68,6 +68,18 @@ struct ParsedAgentToolCall {
     let text: String?
     let fact: String?
     let pattern: String?
+    // v7.4 Super-tools fields
+    let filename: String?
+    let html: String?
+    let prompt: String?
+    let city: String?
+    let amount: Double?
+    let fromCurrency: String?
+    let toCurrency: String?
+    let afterMinutes: Double?
+    let afterSeconds: Double?
+    let shortcutName: String?
+    let input: String?
 
     var displayCommand: String {
         switch tool {
@@ -82,9 +94,7 @@ struct ParsedAgentToolCall {
         case "get_time": return "Системное время устройства"
         case "calc": return expression ?? ""
         case "plot_chart":
-            if let exprs = expressions, !exprs.isEmpty {
-                return exprs.joined(separator: ", ")
-            }
+            if let exprs = expressions, !exprs.isEmpty { return exprs.joined(separator: ", ") }
             if let expr = expression, !expr.isEmpty { return expr }
             return title ?? "График"
         case "web_search": return query ?? ""
@@ -94,6 +104,19 @@ struct ParsedAgentToolCall {
         case "clipboard_write": return String((text ?? content ?? "").prefix(140))
         case "save_memory": return fact ?? text ?? content ?? ""
         case "open_url": return url ?? ""
+        case "create_pdf": return filename ?? (title ?? "document.pdf")
+        case "create_file": return "\(filename ?? "file.txt") (\((content ?? text ?? "").count) симв.)"
+        case "render_artifact": return title ?? "Интерактивное приложение"
+        case "generate_image": return String((prompt ?? text ?? "").prefix(140))
+        case "get_weather": return city ?? query ?? ""
+        case "convert_currency": return "\(amount ?? 1) \(fromCurrency ?? "USD") → \(toCurrency ?? "RUB")"
+        case "youtube_transcript": return url ?? ""
+        case "generate_qr": return String((text ?? url ?? "").prefix(120))
+        case "ocr_image": return "Apple Vision OCR (RU + EN)"
+        case "schedule_notification":
+            let mins = afterMinutes ?? ((afterSeconds ?? 60) / 60.0)
+            return "\(title ?? "Напоминание") (через \(String(format: "%.0f", max(1, mins))) мин)"
+        case "run_shortcut": return shortcutName ?? title ?? ""
         default: return command ?? code ?? query ?? url ?? path ?? ""
         }
     }
@@ -118,74 +141,68 @@ struct ParsedAgentToolCall {
         case "clipboard_write": return "Копировать в буфер"
         case "save_memory": return "Память Aether"
         case "open_url": return "Открыть ссылку"
+        case "create_pdf": return "Генерация PDF"
+        case "create_file": return "Создание файла"
+        case "render_artifact": return "Интерактивный виджет"
+        case "generate_image": return "Генерация картинки"
+        case "get_weather": return "Погода"
+        case "convert_currency": return "Курс валют"
+        case "youtube_transcript": return "Субтитры YouTube"
+        case "generate_qr": return "QR-код"
+        case "ocr_image": return "OCR текста с фото"
+        case "schedule_notification": return "Напоминание iPhone"
+        case "run_shortcut": return "Команда Apple"
         default: return tool
-        }
-    }
-
-    var isNativeLocalTool: Bool {
-        switch tool {
-        case "get_time", "calc", "plot_chart", "web_search", "fetch_url", "http_request",
-             "clipboard_read", "clipboard_write", "save_memory", "open_url":
-            return true
-        default:
-            return false
         }
     }
 }
 
 enum AgentToolEngine {
-    /// Builds the compact agent-tool system prompt block so ANY LLM picks the fastest & best tool automatically.
+    /// Builds a super-compact tool catalog so ANY LLM can fulfill practically any user request automatically.
     static func buildToolsSystemPrompt(
         modeId: String,
         sshStore: SSHProfileStore?,
         hasUserAttachment: Bool,
         attachmentFileName: String?
     ) -> String {
-        // Pure "Chat" mode disables all tool instructions for maximum speed & lowest token cost
         if modeId == "chat" { return "" }
 
         var lines: [String] = []
         lines.append("\n[АГЕНТ-ИНСТРУМЕНТЫ AETHER]")
         if modeId == "code" {
-            lines.append("Режим КОД: ты инженер-агент. Пиши чистый код, проверяй его запуском и работай с файлами/сервером.")
+            lines.append("Режим КОД: ты инженер-агент. Пиши чистый код, проверяй его запуском, создавай файлы/виджеты и работай с SSH.")
         } else {
-            lines.append("Режим УНИВЕРСАЛЬНЫЙ: всегда выбирай самый БЫСТРЫЙ и точный способ! На обычный вопрос отвечай сразу текстом; для графиков функций/диаграмм используй мгновенный plot_chart (0.05с) вместо медленного Python; для расчётов — calc; для актуальных фактов — web_search/fetch_url; для сложного анализа/библиотек — run_python или SSH.")
+            lines.append("Режим УНИВЕРСАЛЬНЫЙ: выбирай самый БЫСТРЫЙ и точный способ! Обычный вопрос → текст сразу; график → мгновенный plot_chart (0.05с); PDF/файл → create_pdf/create_file; картинка → generate_image; погода/валюта/YouTube → спец-инструмент; игра/калькулятор/презентация → render_artifact.")
         }
-        lines.append("Формат вызова: выведи РОВНО ОДИН валидный JSON внутри <aether_tool>{...}</aether_tool> и сразу остановись, дождавшись результата. ЗАПРЕЩЕНО использовать DSML (<|DSML|...>) или другие XML-теги.")
+        lines.append("Вызов: выведи РОВНО ОДИН валидный JSON в <aether_tool>{...}</aether_tool> и остановись. ЗАПРЕЩЕНО использовать DSML (<|DSML|...>).")
 
-        lines.append("Встроенные быстрые инструменты (iPhone, мгновенно):")
-        lines.append(#"- {"tool":"get_time"} — точное время и дата устройства."#)
-        lines.append(#"- {"tool":"calc","expression":"sin(pi/4)^2 + sqrt(16)"} — быстрый научный калькулятор."#)
-        lines.append(#"- {"tool":"plot_chart","title":"Синусоида","expressions":["sin(x)"],"x_min":-6.283,"x_max":6.283} — МГНОВЕННО (0.05с) строит Retina-график функций (или столбцы/линию через "labels":[...],"values":[...],"chart_type":"bar"|"line") прямо в чат! Всегда предпочитай plot_chart для графиков вместо Python."#)
-        lines.append(#"- {"tool":"web_search","query":"<поисковый запрос>"} — поиск актуальной информации в сети."#)
-        lines.append(#"- {"tool":"fetch_url","url":"https://..."} — прочитать текст страницы или API по ссылке."#)
-        lines.append(#"- {"tool":"http_request","method":"GET","url":"https://...","body":"<опц.>"} — HTTP/REST API запрос."#)
-        lines.append(#"- {"tool":"clipboard_read"} / {"tool":"clipboard_write","text":"..."} — чтение/запись буфера обмена iPhone."#)
-        lines.append(#"- {"tool":"save_memory","fact":"<краткий факт о пользователе>"} — сохранить важный факт в постоянную память."#)
-        lines.append(#"- {"tool":"open_url","url":"https://..."} — открыть ссылку или приложение на iPhone."#)
+        lines.append("Встроенные инструменты iPhone:")
+        lines.append(#"- {"tool":"get_time"} | {"tool":"calc","expression":"..."} | {"tool":"plot_chart","title":"...","expressions":["sin(x)"],"x_min":-6.28,"x_max":6.28} (или "labels":[...],"values":[...],"chart_type":"bar"|"line")"#)
+        lines.append(#"- {"tool":"create_pdf","title":"...","filename":"doc.pdf","html":"<h1>...</h1><p>...</p>"} — создаёт настоящий A4 PDF-файл в чат!"#)
+        lines.append(#"- {"tool":"create_file","filename":"data.csv","content":"..."} — создаёт файл (.csv/.txt/.html/.py/.json) в чат."#)
+        lines.append(#"- {"tool":"render_artifact","title":"...","html":"<!DOCTYPE html>..."} — интерактивное HTML/JS мини-приложение, игра или слайды прямо в чате."#)
+        lines.append(#"- {"tool":"generate_image","prompt":"detailed English image prompt"} — сгенерировать картинку через подключённую image-модель."#)
+        lines.append(#"- {"tool":"web_search","query":"..."} | {"tool":"fetch_url","url":"https://..."} | {"tool":"http_request","method":"GET","url":"...","body":"<опц.>"}"#)
+        lines.append(#"- {"tool":"get_weather","city":"Москва"} | {"tool":"convert_currency","amount":100,"from":"USD","to":"RUB"} (фиат и крипта BTC/ETH/TON/USDT) | {"tool":"youtube_transcript","url":"https://youtu.be/..."}"#)
+        lines.append(#"- {"tool":"generate_qr","text":"..."} | {"tool":"ocr_image"} (распознать текст с фото) | {"tool":"clipboard_read"} | {"tool":"clipboard_write","text":"..."}"#)
+        lines.append(#"- {"tool":"save_memory","fact":"..."} | {"tool":"schedule_notification","title":"...","body":"...","after_minutes":10} | {"tool":"open_url","url":"..."} | {"tool":"run_shortcut","name":"...","input":"<опц.>"}"#)
 
         if let sshStore = sshStore, sshStore.isAgentToolsEnabled {
             if let profile = sshStore.activeSSHProfile {
-                lines.append("SSH-сервер: \(profile.name) (\(profile.username)@\(profile.host):\(profile.port), workdir: \(profile.defaultWorkdir)):")
-                lines.append(#"- {"tool":"ssh_exec","command":"<команда>","workdir":"<опц.>"} — выполнить shell-команду."#)
-                lines.append(#"- {"tool":"ssh_list_dir","path":"<папка>"} — список файлов в папке."#)
-                lines.append(#"- {"tool":"ssh_grep","pattern":"<текст/regex>","path":"<папка>"} — поиск по коду/файлам."#)
-                lines.append(#"- {"tool":"ssh_read_file","path":"<путь>"} / {"tool":"ssh_write_file","path":"<путь>","content":"<текст>"} — чтение/запись файла."#)
-                lines.append(#"- {"tool":"ssh_fetch_file","path":"<путь>"} — прислать картинку/файл с сервера в чат."#)
-                lines.append(#"- {"tool":"run_python","code":"<python3>","target":"ssh"} — Python 3 на сервере (или "target":"local" на iPhone)."#)
+                lines.append("SSH (\(profile.name), \(profile.username)@\(profile.host):\(profile.port), workdir: \(profile.defaultWorkdir)):")
+                lines.append(#"- {"tool":"ssh_exec","command":"..."} | {"tool":"ssh_list_dir","path":"."} | {"tool":"ssh_grep","pattern":"...","path":"."} | {"tool":"ssh_read_file","path":"..."} | {"tool":"ssh_write_file","path":"...","content":"..."} | {"tool":"ssh_fetch_file","path":"..."} | {"tool":"run_python","code":"...","target":"ssh"}"#)
                 if hasUserAttachment {
                     let fname = attachmentFileName ?? "attachment.bin"
-                    lines.append(#"- {"tool":"ssh_upload_attachment","remote_path":"/tmp/\#(fname)"} — загрузить файл пользователя на сервер."#)
+                    lines.append(#"- {"tool":"ssh_upload_attachment","remote_path":"/tmp/\#(fname)"}"#)
                 }
             } else if sshStore.isLocalPythonSelected {
-                lines.append("Локальный Python (iPhone · Pyodide WASM):")
-                lines.append(#"- {"tool":"run_python","code":"<python3>","target":"local"} — сложный Python-скрипт (numpy, sympy, matplotlib), только если не хватает calc/plot_chart."#)
+                lines.append(#"Локальный Python (iPhone Pyodide): {"tool":"run_python","code":"...","target":"local"} (только для сложных скриптов numpy/sympy, когда не хватает calc/plot_chart)."#)
             }
         }
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - Live Streaming Markup Sanitizer (prevents partial "<aether_tool" or "< | DSML" leaks!)
+    // MARK: - Live Streaming Markup Sanitizer
 
     private static let partialTagPrefixes: [String] = [
         "<aether_tool>",
@@ -205,7 +222,6 @@ enum AgentToolEngine {
         "< ｜ DSML ｜ invoke"
     ]
 
-    /// Removes complete tool-call blocks AND any unclosed/partial tool-tag prefix at the tail of streaming text.
     static func stripToolMarkup(from raw: String) -> String {
         guard !raw.isEmpty else { return "" }
         var text = raw
@@ -251,7 +267,7 @@ enum AgentToolEngine {
         return text
     }
 
-    // MARK: - Universal Tool Call Parser (Aether JSON + DeepSeek DSML + Generic <tool_call>)
+    // MARK: - Universal Tool Call Parser
 
     static func extractToolCall(from text: String) -> (call: ParsedAgentToolCall, proseBefore: String)? {
         if let openRange = text.range(of: "<aether_tool>", options: .caseInsensitive),
@@ -426,7 +442,18 @@ enum AgentToolEngine {
             chartType: ((args["chart_type"] as? String) ?? (obj["chart_type"] as? String))?.lowercased(),
             text: (args["text"] as? String) ?? (obj["text"] as? String),
             fact: (args["fact"] as? String) ?? (obj["fact"] as? String),
-            pattern: (args["pattern"] as? String) ?? (obj["pattern"] as? String)
+            pattern: (args["pattern"] as? String) ?? (obj["pattern"] as? String),
+            filename: (args["filename"] as? String) ?? (obj["filename"] as? String) ?? (args["file_name"] as? String),
+            html: (args["html"] as? String) ?? (obj["html"] as? String),
+            prompt: (args["prompt"] as? String) ?? (obj["prompt"] as? String),
+            city: (args["city"] as? String) ?? (obj["city"] as? String),
+            amount: parseDoubleVal(args["amount"] ?? obj["amount"]),
+            fromCurrency: (args["from"] as? String) ?? (obj["from"] as? String),
+            toCurrency: (args["to"] as? String) ?? (obj["to"] as? String),
+            afterMinutes: parseDoubleVal(args["after_minutes"] ?? obj["after_minutes"] ?? args["minutes"] ?? obj["minutes"]),
+            afterSeconds: parseDoubleVal(args["after_seconds"] ?? obj["after_seconds"] ?? args["seconds"] ?? obj["seconds"]),
+            shortcutName: (args["name"] as? String) ?? (args["shortcut"] as? String) ?? (obj["shortcut"] as? String),
+            input: (args["input"] as? String) ?? (obj["input"] as? String)
         )
     }
 
@@ -501,7 +528,18 @@ enum AgentToolEngine {
             chartType: params["chart_type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
             text: params["text"],
             fact: params["fact"],
-            pattern: params["pattern"]
+            pattern: params["pattern"],
+            filename: params["filename"] ?? params["file_name"],
+            html: params["html"],
+            prompt: params["prompt"],
+            city: params["city"],
+            amount: parseDoubleVal(params["amount"]),
+            fromCurrency: params["from"],
+            toCurrency: params["to"],
+            afterMinutes: parseDoubleVal(params["after_minutes"] ?? params["minutes"]),
+            afterSeconds: parseDoubleVal(params["after_seconds"] ?? params["seconds"]),
+            shortcutName: params["name"] ?? params["shortcut"],
+            input: params["input"]
         )
 
         let cleanedProse = stripToolMarkup(from: text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -519,12 +557,15 @@ enum AgentToolEngine {
             switch call.tool {
             case "get_time", "calc", "plot_chart", "web_search", "fetch_url",
                  "clipboard_read", "clipboard_write", "save_memory",
+                 "create_pdf", "create_file", "render_artifact", "generate_image",
+                 "get_weather", "convert_currency", "youtube_transcript",
+                 "generate_qr", "ocr_image", "schedule_notification",
                  "ssh_read_file", "ssh_fetch_file", "ssh_list_dir", "ssh_grep":
                 return false
             case "http_request":
                 let m = (call.method ?? "GET").uppercased()
                 return m != "GET" && m != "HEAD"
-            case "open_url":
+            case "open_url", "run_shortcut":
                 return true
             case "run_python":
                 let isLocal = (call.target == "local") || !hasSSH
@@ -539,15 +580,18 @@ enum AgentToolEngine {
         }
     }
 
-    /// Executes the parsed tool call against NativeAgentTools, SSHClientEngine, or LocalPyodideEngine.
+    /// Executes the parsed tool call against NativeAgentTools, SuperAgentTools, SSHClientEngine, or LocalPyodideEngine.
     static func execute(
         call: ParsedAgentToolCall,
         sshStore: SSHProfileStore?,
+        router: ProviderRouter? = nil,
+        modelsByProvider: [AetherProvider: [AetherModelInfo]] = [:],
         stagedAttachmentBase64: String?,
+        stagedImageBase64: String? = nil,
         onSaveMemory: ((String) -> Void)? = nil,
         onStatus: ((String) -> Void)? = nil
     ) async -> AgentExecResult {
-        // 1. Instant Native iPhone Tools (0-50ms, no SSH/Pyodide required)
+        // 1. Instant Native & Super iPhone Tools
         switch call.tool {
         case "get_time":
             return NativeAgentTools.getTime()
@@ -569,6 +613,76 @@ enum AgentToolEngine {
                 labels: call.labels ?? [],
                 values: call.values ?? [],
                 chartType: call.chartType ?? "bar"
+            )
+
+        case "create_pdf":
+            onStatus?("Создаю PDF A4…")
+            return await SuperAgentTools.createPDF(
+                title: call.title ?? "",
+                htmlBody: call.html ?? call.content ?? call.text ?? "",
+                filename: call.filename
+            )
+
+        case "create_file":
+            onStatus?("Создаю файл…")
+            return SuperAgentTools.createFile(
+                filename: call.filename ?? call.path ?? "aether_file.txt",
+                content: call.content ?? call.html ?? call.text ?? ""
+            )
+
+        case "render_artifact":
+            return SuperAgentTools.renderArtifact(
+                title: call.title ?? "Интерактивное приложение",
+                html: call.html ?? call.content ?? call.code ?? ""
+            )
+
+        case "generate_image":
+            onStatus?("Генерирую изображение…")
+            return await SuperAgentTools.generateImage(
+                prompt: call.prompt ?? call.text ?? call.query ?? "",
+                router: router,
+                modelsByProvider: modelsByProvider
+            )
+
+        case "get_weather":
+            onStatus?("Проверяю погоду…")
+            return await SuperAgentTools.getWeather(city: call.city ?? call.query ?? "")
+
+        case "convert_currency":
+            onStatus?("Получаю курс…")
+            return await SuperAgentTools.convertCurrency(
+                amount: call.amount ?? 1.0,
+                from: call.fromCurrency ?? "USD",
+                to: call.toCurrency ?? "RUB"
+            )
+
+        case "youtube_transcript":
+            onStatus?("Загружаю субтитры YouTube…")
+            return await SuperAgentTools.youtubeTranscript(urlString: call.url ?? call.query ?? "")
+
+        case "generate_qr":
+            return SuperAgentTools.generateQR(text: call.text ?? call.url ?? call.content ?? "")
+
+        case "ocr_image":
+            onStatus?("Распознаю текст с фото…")
+            return await SuperAgentTools.ocrImage(base64: stagedImageBase64 ?? stagedAttachmentBase64)
+
+        case "schedule_notification":
+            let secs: Double = {
+                if let s = call.afterSeconds, s > 0 { return s }
+                if let m = call.afterMinutes, m > 0 { return m * 60.0 }
+                return 60.0
+            }()
+            return await SuperAgentTools.scheduleNotification(
+                title: call.title ?? "Напоминание Aether",
+                body: call.body ?? call.text ?? call.title ?? "",
+                afterSeconds: secs
+            )
+
+        case "run_shortcut":
+            return await SuperAgentTools.runShortcut(
+                name: call.shortcutName ?? call.title ?? "",
+                input: call.input ?? call.text
             )
 
         case "web_search":
@@ -634,7 +748,7 @@ enum AgentToolEngine {
         // 3. Remote SSH Tools
         guard let sshStore = sshStore, let profile = activeProfile else {
             return AgentExecResult(
-                output: "SSH-сервер не выбран. Добавьте сервер в Настройках → Экспериментальные → SSH-серверы.",
+                output: "SSH-сервер не выбран. Добавьте сервер в Настройках → Эксперим. → SSH-серверы.",
                 exitCode: 1,
                 durationMs: 0,
                 generatedImages: []

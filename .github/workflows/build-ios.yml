@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -95,9 +95,9 @@ jobs:
             apps/ios/build/SourcePackages
             apps/ios/build/Build/Intermediates.noindex
             apps/ios/build/Build/Products/Release-iphoneos
-          key: ios-spm-derived-v2-${{ runner.os }}-${{ hashFiles('apps/ios/project.yml') }}
+          key: ios-spm-arm64-v1-${{ runner.os }}
           restore-keys: |
-            ios-spm-derived-v2-${{ runner.os }}-
+            ios-spm-arm64-v1-${{ runner.os }}
 
       - name: Build unsigned Aether iOS app
         working-directory: apps/ios
