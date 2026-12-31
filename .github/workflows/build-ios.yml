@@ -18,11 +18,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            node_modules
+          key: ios-npm-v1-${{ runner.os }}-${{ hashFiles('package.json', 'packages/*/package.json', 'apps/*/package.json') }}
+          restore-keys: |
+            ios-npm-v1-${{ runner.os }}-
 
       - name: Install JS dependencies and build embedded Antigravity Web UI
         run: |
-          npm ci --prefer-offline --no-audit || npm install
+          npm install --prefer-offline --no-audit
           npm run build:ios-ui
           ls -lh apps/ios/Resources/webui.html
 
