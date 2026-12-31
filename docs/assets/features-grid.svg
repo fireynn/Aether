@@ -35,7 +35,7 @@
     <text x="22" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="13" fill="#94A3B8">ползунок уровня рассуждений, до 3</text>
     <text x="22" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="13" fill="#94A3B8">серверов sub2api (0 ₽ подписка), баланс</text>
     <text x="22" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="13" fill="#94A3B8">API и учёт трат в рублях в реальном времени.</text>
-    <text x="22" y="150" font-family="ui-monospace, Menlo, monospace" font-size="11" fill="#4ADE80">sub2api ×3 · CloudCompute · OpenRouter</text>
+    <text x="22" y="150" font-family="ui-monospace, Menlo, monospace" font-size="11" fill="#4ADE80">sub2api ×3 · OpenRouter · Custom ×2</text>
   </g>
 
   <!-- Card 4 -->
