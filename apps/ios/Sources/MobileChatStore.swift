@@ -1106,13 +1106,14 @@ final class MobileChatStore: ObservableObject {
                     }
 
                     let modelsSnapshot = self.liveModelsByProvider
+                    let effectiveImageB64 = imageBase64 ?? self.conversations.first(where: { $0.id == convId })?.messages.last(where: { ($0.imageBase64?.isEmpty == false) })?.imageBase64
                     let execResult = await AgentToolEngine.execute(
                         call: call,
                         sshStore: sshStore,
                         router: router,
                         modelsByProvider: modelsSnapshot,
                         stagedAttachmentBase64: stagedUploadBase64,
-                        stagedImageBase64: imageBase64,
+                        stagedImageBase64: effectiveImageB64,
                         onSaveMemory: { [weak self] fact in
                             self?.addMemoryFact(fact)
                         }

@@ -196,7 +196,7 @@ enum AgentToolEngine {
                     lines.append(#"- {"tool":"ssh_upload_attachment","remote_path":"/tmp/\#(fname)"}"#)
                 }
             } else if sshStore.isLocalPythonSelected {
-                lines.append(#"Локальный Python (iPhone Pyodide): {"tool":"run_python","code":"...","target":"local"} (только для сложных скриптов numpy/sympy, когда не хватает calc/plot_chart)."#)
+                lines.append(#"Локальный Python (iPhone Pyodide): {"tool":"run_python","code":"...","target":"local"} — доступны numpy, pandas, bs4 (BeautifulSoup), lxml, sympy, matplotlib, pillow; для сети/парсинга БЕЗ CORS используй `await aether_http.get(url, headers={})` / `await aether_http.post(url, body=...)` / `await aether_http.render(url)` (JS-рендер страниц), НЕ используй urllib/ssl! Любые файлы, сохранённые в `/out/имя.csv` (или .json/.txt/.html/.png), автоматически прикрепятся карточками в чат."#)
             }
         }
         return lines.joined(separator: "\n")
@@ -209,15 +209,21 @@ enum AgentToolEngine {
         "<tool_call>",
         "<function_call>",
         "< | DSML | calls>",
+        "< | | DSML | | calls>",
         "< | DSML | function_calls>",
+        "< | | DSML | | function_calls>",
         "< | DSML | invoke",
+        "< | | DSML | | invoke",
         "<|DSML|calls>",
+        "<||DSML||calls>",
         "<|DSML|function_calls>",
         "<|DSML|invoke",
+        "<||DSML||invoke",
         "<｜DSML｜calls>",
         "<｜DSML｜function_calls>",
         "<｜DSML｜invoke",
         "< ｜ DSML ｜ calls>",
+        "< ｜ ｜ DSML ｜ ｜ calls>",
         "< ｜ DSML ｜ function_calls>",
         "< ｜ DSML ｜ invoke"
     ]
@@ -230,8 +236,9 @@ enum AgentToolEngine {
             #"(?s)<aether_tool>.*?</aether_tool>"#,
             #"(?s)<tool_call>.*?</tool_call>"#,
             #"(?s)<function_call>.*?</function_call>"#,
-            #"(?s)<\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>.*?</\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\s*>"#,
-            #"(?s)<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\b.*?</\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>"#
+            #"(?s)<\s*[|｜\s]+DSML[|｜\s]+(?:function_)?calls\s*>.*?</\s*[|｜\s]+DSML[|｜\s]+(?:function_)?calls\s*>"#,
+            #"(?s)<\s*[|｜\s]+DSML[|｜\s]+invoke\b.*?</\s*[|｜\s]+DSML[|｜\s]+invoke\s*>"#,
+            #"(?s)</?\s*[|｜\s]+DSML[|｜\s]+(?:function_)?(?:calls|invoke|parameter)[^>]*>"#
         ]
         for pat in completePatterns {
             if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
@@ -243,7 +250,7 @@ enum AgentToolEngine {
             #"(?s)<aether_tool\b.*$"#,
             #"(?s)<tool_call\b.*$"#,
             #"(?s)<function_call\b.*$"#,
-            #"(?s)<\s*[|｜]\s*DSML\b.*$"#
+            #"(?s)<\s*[|｜\s]+DSML\b.*$"#
         ]
         for pat in unclosedPatterns {
             if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
@@ -253,7 +260,7 @@ enum AgentToolEngine {
 
         if let lastLt = text.lastIndex(of: "<") {
             let tail = String(text[lastLt...])
-            if tail.count <= 32 {
+            if tail.count <= 36 {
                 let lowTail = tail.lowercased()
                 let matchesPartial = partialTagPrefixes.contains { prefix in
                     prefix.lowercased().hasPrefix(lowTail)
@@ -458,7 +465,9 @@ enum AgentToolEngine {
     }
 
     private static func extractDSMLToolCall(from text: String) -> (call: ParsedAgentToolCall, proseBefore: String)? {
-        let invokePattern = #"(?s)<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)</\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>"#
+        // Supports single pipe (< | DSML | invoke>), double pipe (< | | DSML | | invoke>),
+        // fullwidth pipes (<｜DSML｜invoke>), AND hybrid DeepSeek JSON inside `invoke name="aether_tool">`!
+        let invokePattern = #"(?s)<\s*[|｜\s]+DSML[|｜\s]+invoke\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)</\s*[|｜\s]+DSML[|｜\s]+invoke\s*>"#
         guard let invokeRx = try? NSRegularExpression(pattern: invokePattern, options: [.caseInsensitive]) else {
             return nil
         }
@@ -474,8 +483,17 @@ enum AgentToolEngine {
         guard !toolName.isEmpty else { return nil }
         let body = String(text[bodyRange])
 
+        // Hybrid case seen on DeepSeek V4: `< | | DSML | | invoke name="aether_tool">{"tool":"create_file",...}</ | | DSML | | parameter></ | | DSML | | invoke>`
+        if toolName == "aether_tool" || toolName == "tool_call" || toolName == "function_call" {
+            let strippedBody = stripToolMarkup(from: body)
+            if let jsonCall = parseJSONToolPayload(strippedBody) {
+                let cleanedProse = stripToolMarkup(from: text).trimmingCharacters(in: .whitespacesAndNewlines)
+                return (jsonCall, cleanedProse)
+            }
+        }
+
         var params: [String: String] = [:]
-        let paramPattern = #"(?s)<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)</\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>"#
+        let paramPattern = #"(?s)<\s*[|｜\s]+DSML[|｜\s]+parameter\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)</\s*[|｜\s]+DSML[|｜\s]+parameter\s*>"#
         if let paramRx = try? NSRegularExpression(pattern: paramPattern, options: [.caseInsensitive]) {
             let bodyNSRange = NSRange(body.startIndex..., in: body)
             for pm in paramRx.matches(in: body, range: bodyNSRange) where pm.numberOfRanges >= 3 {
@@ -485,6 +503,15 @@ enum AgentToolEngine {
                     let val = String(body[vRange])
                     params[key] = val
                 }
+            }
+        }
+
+        // If no `<parameter>` tags were found, check if the invoke body itself is raw JSON!
+        if params.isEmpty {
+            let strippedBody = stripToolMarkup(from: body)
+            if let jsonCall = parseJSONToolPayload(strippedBody) {
+                let cleanedProse = stripToolMarkup(from: text).trimmingCharacters(in: .whitespacesAndNewlines)
+                return (jsonCall, cleanedProse)
             }
         }
 

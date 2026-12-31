@@ -3,9 +3,12 @@ import Foundation
 import UIKit
 import WebKit
 
-/// Runs real Python 3 scripts locally right on the iPhone using Pyodide (WebAssembly) inside an
-/// invisible window-attached WKWebView — supports top-level `await`, captures stdout/stderr,
-/// caches loaded packages (numpy/matplotlib/sympy), and auto-captures matplotlib PNG charts!
+/// Runs real Python 3.12 scripts locally right on the iPhone using Pyodide (WebAssembly) inside an
+/// invisible window-attached WKWebView — with:
+/// 1) Top-level `await` support (`eval_code_async`),
+/// 2) Native Swift HTTP bridge (`await aether_http.get/post/render(...)` — ZERO CORS, real HTTPS + JS page renderer!),
+/// 3) Auto-installed scientific & parsing packages (numpy, pandas, bs4, lxml, sympy, scipy, matplotlib, pillow, regex),
+/// 4) Auto-export of `/out/*` files and `matplotlib` charts directly into chat cards!
 @MainActor
 final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let shared = LocalPyodideEngine()
@@ -69,13 +72,12 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             : "Не загружен (свой URL)"
     }
 
-    /// Quiet background prewarm at app launch — runs inside JS without touching user continuations!
     func prewarmInBackground() {
         guard !isPyodideLoaded && !isPrewarming else { return }
         ensureWebView()
         attachWebViewToActiveWindow()
         isPrewarming = true
-        statusMessage = "Прогреваю Python + numpy/matplotlib…"
+        statusMessage = "Прогреваю Python + numpy/bs4…"
         if isShellReady {
             webView?.evaluateJavaScript("if (window.__aetherPrewarm) { window.__aetherPrewarm(); } true;", completionHandler: nil)
         } else {
@@ -83,13 +85,12 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         }
     }
 
-    /// Explicit prewarm triggered from Settings button.
     func prewarm() async -> (ok: Bool, detail: String) {
         if isPyodideLoaded {
             return (true, "Python 3.12 (Pyodide) уже готов")
         }
         isPrewarming = true
-        statusMessage = "Прогреваю Python + numpy/matplotlib…"
+        statusMessage = "Прогреваю Python + numpy/bs4…"
         let res = await runPython(code: "import sys\nimport numpy\nprint('Python', sys.version.split()[0], 'numpy', numpy.__version__)") { [weak self] st in
             Task { @MainActor in
                 self?.statusMessage = st
@@ -123,7 +124,9 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         activeStatusHandler = onStatus
         onStatus?(isPyodideLoaded ? "Выполняю Python на iPhone…" : "Загружаю ядро Python (Pyodide WASM)…")
 
-        let needsHeavyPkg = code.contains("numpy") || code.contains("matplotlib") || code.contains("scipy") || code.contains("sympy") || code.contains("pandas") || code.contains("PIL")
+        let needsHeavyPkg = code.contains("numpy") || code.contains("matplotlib") || code.contains("scipy")
+            || code.contains("sympy") || code.contains("pandas") || code.contains("PIL")
+            || code.contains("bs4") || code.contains("lxml") || code.contains("sklearn")
 
         return await withCheckedContinuation { continuation in
             if let prev = self.pendingContinuation {
@@ -132,7 +135,6 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             }
             self.pendingContinuation = continuation
 
-            // Always return primitive `true;` so WKWebView never throws "unsupported type" on async Promise!
             let js = "if (window.__aetherRunPython) { window.__aetherRunPython(\(jsonStr)); } true;"
             if self.isShellReady {
                 self.webView?.evaluateJavaScript(js) { [weak self] _, err in
@@ -154,8 +156,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
                 self.pendingRunJS = js
             }
 
-            // Allow 120s when cold or downloading heavy scientific packages (numpy/matplotlib/scipy)
-            let timeoutSec: Double = (!self.isPyodideLoaded || needsHeavyPkg) ? 120.0 : 60.0
+            let timeoutSec: Double = (!self.isPyodideLoaded || needsHeavyPkg) ? 120.0 : 75.0
             DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSec) { [weak self] in
                 guard let self = self, self.activeRunId == thisRunId else { return }
                 self.finishRun(
@@ -196,6 +197,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         ucc.add(self, name: "aetherPyReady")
         ucc.add(self, name: "aetherPyStatus")
         ucc.add(self, name: "aetherPyPrewarmDone")
+        ucc.add(self, name: "aetherPyHttp")
         config.userContentController = ucc
 
         let wv = WKWebView(frame: CGRect(x: -4, y: -4, width: 2, height: 2), configuration: config)
@@ -222,6 +224,185 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             wv.frame = CGRect(x: -4, y: -4, width: 2, height: 2)
             win.addSubview(wv)
         }
+    }
+
+    // MARK: - Native Swift HTTP & Hidden JS-Renderer Bridge for Python (ZERO CORS!)
+
+    private final class OffscreenPageRenderer: NSObject, WKNavigationDelegate {
+        private var wv: WKWebView?
+        private var continuation: CheckedContinuation<(Int, String, String), Never>?
+        private var waitSeconds: Double = 2.0
+
+        @MainActor
+        func render(url: URL, waitSeconds: Double) async -> (Int, String, String) {
+            self.waitSeconds = min(max(waitSeconds, 0.5), 8.0)
+            let cfg = WKWebViewConfiguration()
+            let view = WKWebView(frame: CGRect(x: -420, y: -900, width: 390, height: 844), configuration: cfg)
+            view.navigationDelegate = self
+            view.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+            view.alpha = 0.01
+            view.isUserInteractionEnabled = false
+            self.wv = view
+
+            if let win = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap({ $0.windows })
+                .first(where: { $0.isKeyWindow }) {
+                win.addSubview(view)
+            }
+
+            let res: (Int, String, String) = await withCheckedContinuation { cont in
+                self.continuation = cont
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 18
+                view.load(req)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 18.0) { [weak self] in
+                    self?.finish((408, url.absoluteString, ""))
+                }
+            }
+            view.stopLoading()
+            view.removeFromSuperview()
+            self.wv = nil
+            return res
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + waitSeconds) { [weak self] in
+                guard let self = self, self.continuation != nil else { return }
+                let finalURL = webView.url?.absoluteString ?? ""
+                webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") { [weak self] val, _ in
+                    let html = (val as? String) ?? ""
+                    self?.finish((200, finalURL, String(html.prefix(400_000))))
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            finish((500, webView.url?.absoluteString ?? "", "Render error: \(error.localizedDescription)"))
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            finish((500, webView.url?.absoluteString ?? "", "Load error: \(error.localizedDescription)"))
+        }
+
+        private func finish(_ res: (Int, String, String)) {
+            guard let cont = continuation else { return }
+            continuation = nil
+            cont.resume(returning: res)
+        }
+    }
+
+    private func handlePythonHttpBridge(_ body: [String: Any]) {
+        guard let reqId = body["id"] as? String else { return }
+        let mode = (body["mode"] as? String) ?? "http"
+        var urlStr = ((body["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !urlStr.lowercased().hasPrefix("http://") && !urlStr.lowercased().hasPrefix("https://") {
+            urlStr = "https://" + urlStr
+        }
+        let method = ((body["method"] as? String) ?? "GET").uppercased()
+        let headers = (body["headers"] as? [String: String]) ?? [:]
+        let reqBody = body["body"] as? String
+        let waitSec = (body["wait"] as? Double) ?? 2.2
+
+        Task {
+            var responseDict: [String: Any] = ["id": reqId, "status": 0, "url": urlStr, "text": "", "error": ""]
+            guard let url = URL(string: urlStr) else {
+                responseDict["error"] = "Invalid URL: \(urlStr)"
+                await self.deliverHttpBridgeResult(responseDict)
+                return
+            }
+
+            if mode == "render" {
+                await MainActor.run { self.activeStatusHandler?("Рендер JS-страницы: \(url.host ?? urlStr)…") }
+                let renderer = OffscreenPageRenderer()
+                let (status, finalURL, html) = await renderer.render(url: url, waitSeconds: waitSec)
+                responseDict["status"] = status
+                responseDict["url"] = finalURL
+                responseDict["text"] = html
+                await self.deliverHttpBridgeResult(responseDict)
+                return
+            }
+
+            await MainActor.run { self.activeStatusHandler?("HTTP \(method) \(url.host ?? "")…") }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.timeoutInterval = 22
+            if headers["User-Agent"] == nil && headers["user-agent"] == nil {
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            }
+            if headers["Accept-Language"] == nil {
+                req.setValue("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+            }
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            if let rb = reqBody, !rb.isEmpty, method != "GET", method != "HEAD" {
+                req.httpBody = rb.data(using: .utf8)
+            }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let http = resp as? HTTPURLResponse
+                responseDict["status"] = http?.statusCode ?? 200
+                responseDict["url"] = resp.url?.absoluteString ?? urlStr
+                let text = String(data: data.prefix(450_000), encoding: .utf8)
+                    ?? String(data: data.prefix(450_000), encoding: .windowsCP1251)
+                    ?? data.prefix(450_000).base64EncodedString()
+                responseDict["text"] = text
+            } catch {
+                responseDict["error"] = error.localizedDescription
+            }
+            await self.deliverHttpBridgeResult(responseDict)
+        }
+    }
+
+    private func deliverHttpBridgeResult(_ dict: [String: Any]) async {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        await MainActor.run {
+            let js = "if (window.__aetherResolveHttp) { window.__aetherResolveHttp(\(jsonStr)); } true;"
+            self.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func saveExportedFiles(_ rawFiles: [[String: Any]]) -> (files: [AgentGeneratedFile], extraImages: [String]) {
+        guard !rawFiles.isEmpty else { return ([], []) }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("AetherFiles", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var files: [AgentGeneratedFile] = []
+        var images: [String] = []
+        for item in rawFiles {
+            guard let name = item["name"] as? String, !name.isEmpty,
+                  let b64 = item["base64"] as? String, !b64.isEmpty,
+                  let data = Data(base64Encoded: b64) else { continue }
+            let low = name.lowercased()
+            if low.hasSuffix(".png") || low.hasSuffix(".jpg") || low.hasSuffix(".jpeg") || low.hasSuffix(".webp") {
+                images.append(b64)
+                continue
+            }
+            let safeName = name.replacingOccurrences(of: "/", with: "_")
+            let unique = "\(Int(Date().timeIntervalSince1970))_\(safeName)"
+            let dest = dir.appendingPathComponent(unique)
+            if (try? data.write(to: dest, options: .atomic)) != nil {
+                let mime: String = {
+                    if low.hasSuffix(".pdf") { return "application/pdf" }
+                    if low.hasSuffix(".csv") { return "text/csv" }
+                    if low.hasSuffix(".json") { return "application/json" }
+                    if low.hasSuffix(".html") { return "text/html" }
+                    if low.hasSuffix(".xlsx") { return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
+                    return "text/plain"
+                }()
+                files.append(AgentGeneratedFile(
+                    fileName: safeName,
+                    relativePath: "AetherFiles/\(unique)",
+                    mimeType: mime,
+                    sizeBytes: data.count
+                ))
+            }
+        }
+        return (files, images)
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -255,6 +436,10 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
                 }
                 return
             }
+            if message.name == "aetherPyHttp", let body = message.body as? [String: Any] {
+                self.handlePythonHttpBridge(body)
+                return
+            }
             if message.name == "aetherPyPrewarmDone", let body = message.body as? [String: Any] {
                 self.isPrewarming = false
                 let ok = (body["ok"] as? Bool) ?? false
@@ -273,8 +458,17 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
             if message.name == "aetherPyResult", let body = message.body as? [String: Any] {
                 let out = (body["output"] as? String) ?? ""
                 let code = (body["exitCode"] as? Int) ?? 0
-                let imgs = (body["images"] as? [String]) ?? []
-                let res = AgentExecResult(output: out, exitCode: code, durationMs: self.elapsedMs(), generatedImages: imgs)
+                var imgs = (body["images"] as? [String]) ?? []
+                let rawFiles = (body["files"] as? [[String: Any]]) ?? []
+                let exported = self.saveExportedFiles(rawFiles)
+                imgs.append(contentsOf: exported.extraImages)
+                let res = AgentExecResult(
+                    output: out,
+                    exitCode: code,
+                    durationMs: self.elapsedMs(),
+                    generatedImages: imgs,
+                    generatedFiles: exported.files
+                )
                 self.finishRun(runId: self.activeRunId, result: res)
             }
         }
@@ -312,6 +506,38 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
       let pyodideReadyPromise = null;
       let activeIndexURL = null;
       const loadedPackagesCache = new Set();
+      const pendingHttpMap = new Map();
+      let httpSeq = 0;
+
+      // Swift Native HTTP & JS-Renderer Bridge (ZERO CORS!)
+      window.__aetherNativeHttp = function(mode, method, url, headersObj, bodyStr, waitSec) {
+        return new Promise((resolve, reject) => {
+          const id = "h_" + (++httpSeq) + "_" + Date.now();
+          pendingHttpMap.set(id, { resolve, reject });
+          setTimeout(() => {
+            if (pendingHttpMap.has(id)) {
+              pendingHttpMap.delete(id);
+              resolve({ status: 408, url: String(url || ""), text: "", error: "HTTP bridge timeout" });
+            }
+          }, 26000);
+          window.webkit.messageHandlers.aetherPyHttp.postMessage({
+            id: id,
+            mode: mode || "http",
+            method: method || "GET",
+            url: String(url || ""),
+            headers: headersObj || {},
+            body: bodyStr || "",
+            wait: Number(waitSec || 2.2)
+          });
+        });
+      };
+
+      window.__aetherResolveHttp = function(res) {
+        const entry = pendingHttpMap.get(res.id);
+        if (!entry) return;
+        pendingHttpMap.delete(res.id);
+        entry.resolve(res);
+      };
 
       function postStatus(msg) {
         try {
@@ -400,14 +626,20 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
         "scipy": "scipy",
         "pandas": "pandas",
         "PIL": "pillow",
-        "networkx": "networkx"
+        "bs4": "beautifulsoup4",
+        "BeautifulSoup": "beautifulsoup4",
+        "lxml": "lxml",
+        "sklearn": "scikit-learn",
+        "networkx": "networkx",
+        "regex": "regex",
+        "html5lib": "html5lib"
       };
 
       async function ensurePackagesForCode(py, code) {
         const toLoad = [];
         for (const [impName, pkgName] of Object.entries(PKG_MAP)) {
           if (new RegExp("\\\\b" + impName + "\\\\b").test(code) && !loadedPackagesCache.has(pkgName)) {
-            toLoad.push(pkgName);
+            if (!toLoad.includes(pkgName)) toLoad.push(pkgName);
           }
         }
         if (toLoad.length > 0) {
@@ -424,12 +656,13 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
       window.__aetherPrewarm = async function() {
         try {
           const py = await getPyodide();
-          if (!loadedPackagesCache.has("numpy")) {
-            await py.loadPackage(["numpy"]);
-            loadedPackagesCache.add("numpy");
+          const preload = ["numpy", "beautifulsoup4"].filter((p) => !loadedPackagesCache.has(p));
+          if (preload.length > 0) {
+            await py.loadPackage(preload);
+            preload.forEach((p) => loadedPackagesCache.add(p));
           }
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aetherPyPrewarmDone) {
-            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: true, detail: "Готов · Python 3.12 + numpy" });
+            window.webkit.messageHandlers.aetherPyPrewarmDone.postMessage({ ok: true, detail: "Готов · Python 3.12 + numpy + bs4" });
           }
         } catch (e) {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aetherPyPrewarmDone) {
@@ -445,10 +678,40 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
           await ensurePackagesForCode(py, userCode);
           postStatus("Выполняю скрипт Python…");
           py.globals.set("__aether_user_code__", userCode);
-          // Supports BOTH synchronous Python AND top-level `await` (e.g. `await pyfetch(...)`)!
           const runner = `
-    import io, sys, base64, traceback
+    import io, os, sys, json, types, base64, traceback
+    import js
     from pyodide.code import eval_code_async
+    from pyodide.ffi import to_js
+
+    # Install native Swift HTTP & JS-Renderer bridge module (`aether_http`) with ZERO CORS!
+    _http_mod = types.ModuleType("aether_http")
+    async def _aether_req(mode, method, url, headers=None, body=None, wait=2.2):
+        h_js = to_js(headers or {}, dict_converter=js.Object.fromEntries)
+        b_str = json.dumps(body, ensure_ascii=False) if isinstance(body, (dict, list)) else ("" if body is None else str(body))
+        raw = await js.window.__aetherNativeHttp(mode, method, str(url), h_js, b_str, float(wait))
+        res = raw.to_py()
+        if res.get("error"):
+            raise RuntimeError(res["error"])
+        return res
+    async def _get(url, headers=None):
+        return await _aether_req("http", "GET", url, headers=headers)
+    async def _post(url, body=None, headers=None):
+        return await _aether_req("http", "POST", url, headers=headers, body=body)
+    async def _render(url, wait=2.2):
+        return await _aether_req("render", "GET", url, wait=wait)
+    _http_mod.get = _get
+    _http_mod.post = _post
+    _http_mod.render = _render
+    _http_mod.request = lambda method, url, headers=None, body=None: _aether_req("http", method, url, headers=headers, body=body)
+    sys.modules["aether_http"] = _http_mod
+
+    # Clean /out directory so files written by the script auto-attach to the chat!
+    os.makedirs("/out", exist_ok=True)
+    for _fn in os.listdir("/out"):
+        try: os.remove(os.path.join("/out", _fn))
+        except Exception: pass
+
     _buf = io.StringIO()
     _imgs = []
     _old_out, _old_err = sys.stdout, sys.stderr
@@ -467,7 +730,7 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
     except Exception:
         pass
     _rc = 0
-    _ns = {"__name__": "__main__"}
+    _ns = {"__name__": "__main__", "aether_http": _http_mod}
     try:
         await eval_code_async(__aether_user_code__, globals=_ns, filename="<aether>")
     except Exception:
@@ -476,20 +739,32 @@ final class LocalPyodideEngine: NSObject, ObservableObject, WKScriptMessageHandl
     finally:
         sys.stdout = _old_out
         sys.stderr = _old_err
-    (_buf.getvalue(), _rc, _imgs)
+
+    _exported = []
+    try:
+        for _fn in sorted(os.listdir("/out"))[:10]:
+            _fp = os.path.join("/out", _fn)
+            if os.path.isfile(_fp) and os.path.getsize(_fp) <= 8_000_000:
+                with open(_fp, "rb") as _f:
+                    _exported.append({"name": _fn, "base64": base64.b64encode(_f.read()).decode("ascii")})
+    except Exception:
+        pass
+    (_buf.getvalue(), _rc, _imgs, _exported)
     `;
           const resProxy = await py.runPythonAsync(runner);
-          const arr = resProxy.toJs();
+          const arr = resProxy.toJs({ dict_converter: Object.fromEntries });
           resProxy.destroy();
           const output = String(arr[0] || "").slice(0, 16000);
           const exitCode = Number(arr[1] || 0);
           const images = Array.from(arr[2] || []);
-          window.webkit.messageHandlers.aetherPyResult.postMessage({ output, exitCode, images });
+          const files = Array.from(arr[3] || []);
+          window.webkit.messageHandlers.aetherPyResult.postMessage({ output, exitCode, images, files });
         } catch (err) {
           window.webkit.messageHandlers.aetherPyResult.postMessage({
             output: "Ошибка локального Python (Pyodide): " + (err && err.message ? err.message : String(err)),
             exitCode: 1,
-            images: []
+            images: [],
+            files: []
           });
         }
       };
