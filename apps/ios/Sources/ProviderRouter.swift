@@ -614,20 +614,23 @@ final class ProviderRouter {
         reasoningEffort: String? = nil,
         enableWebSearch: Bool = false,
         maxTokens: Int? = nil,
+        autoCandidates: [(AetherProvider, String)]? = nil,
         onEvent: @escaping (StreamChunkEvent) -> Void
     ) async throws -> CompletionSummary {
         let hasImages = messages.contains { !($0.images ?? []).isEmpty }
 
         if providerRaw.lowercased() == "auto" {
-            var candidates: [(AetherProvider, String)] = []
-            for p in AetherProvider.allCases where isReady(p) {
-                let models = fallbackModels(for: p)
-                if hasImages {
-                    if let v = models.first(where: { $0.supportsVision }) {
-                        candidates.append((p, v.id))
+            var candidates: [(AetherProvider, String)] = autoCandidates ?? []
+            if candidates.isEmpty {
+                for p in AetherProvider.allCases where isReady(p) {
+                    let models = fallbackModels(for: p)
+                    if hasImages {
+                        if let v = models.first(where: { $0.supportsVision }) {
+                            candidates.append((p, v.id))
+                        }
+                    } else {
+                        candidates.append((p, defaultModel(for: p)))
                     }
-                } else {
-                    candidates.append((p, defaultModel(for: p)))
                 }
             }
             guard !candidates.isEmpty else { throw RouterError.noProviders }

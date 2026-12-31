@@ -333,6 +333,7 @@ struct GeminiChatMainView: View {
     @State private var showPlusSheet = false
     @State private var showSettingsSheet = false
     @State private var settingsInitialTab: AetherSettingsTab = .general
+    @State private var showAutoSettingsSheet = false
     @State private var showKeysSheet = false
     @State private var showSSHSheet = false
     @State private var showLiveVoiceModal = false
@@ -499,7 +500,7 @@ struct GeminiChatMainView: View {
                                                     voice.toggleSpeak(messageId: msg.id, text: msg.content)
                                                 },
                                                 onRegenerate: {
-                                                    chatStore.regenerateLast(router: gateway.router, sshStore: sshStore)
+                                                    chatStore.regenerateLast(router: gateway.router, sshStore: sshStore, netHealth: netHealth)
                                                 },
                                                 onEditUserMessage: {
                                                     editDraftText = msg.content
@@ -750,6 +751,12 @@ struct GeminiChatMainView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                         showKeysSheet = true
                     }
+                },
+                onOpenAutoSettings: {
+                    showModelSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        showAutoSettingsSheet = true
+                    }
                 }
             )
         }
@@ -773,7 +780,20 @@ struct GeminiChatMainView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                         showSSHSheet = true
                     }
+                },
+                onOpenAutoSettings: {
+                    showSettingsSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        showAutoSettingsSheet = true
+                    }
                 }
+            )
+        }
+        .sheet(isPresented: $showAutoSettingsSheet) {
+            AutoRouterSettingsSheet(
+                gateway: gateway,
+                chatStore: chatStore,
+                netHealth: netHealth
             )
         }
         .sheet(isPresented: $showSSHSheet) {
@@ -790,7 +810,7 @@ struct GeminiChatMainView: View {
             Button("Отмена", role: .cancel) { editingMessage = nil }
             Button("Переотправить") {
                 if let m = editingMessage {
-                    chatStore.editAndResend(messageId: m.id, newPrompt: editDraftText, router: gateway.router, sshStore: sshStore)
+                    chatStore.editAndResend(messageId: m.id, newPrompt: editDraftText, router: gateway.router, sshStore: sshStore, netHealth: netHealth)
                 }
                 editingMessage = nil
             }
@@ -1497,6 +1517,7 @@ struct GeminiChatMainView: View {
             attachmentMimeType: doc?.mimeType,
             webSearchEnabled: webSearchEnabled,
             sshStore: sshStore,
+            netHealth: netHealth,
             router: gateway.router
         )
     }
@@ -1545,7 +1566,7 @@ struct GeminiChatMainView: View {
         if ready.isEmpty { return "Aether · API" }
         guard let conv = conv else { return "Aether" }
         if conv.provider == "auto" {
-            return ready.count >= 2 ? "Aether Auto" : (ready.first?.displayName ?? "Aether")
+            return "Aether Auto · \(chatStore.preferences.autoRouter.strategy.shortLabel)"
         }
         let pName = AetherProvider(rawValue: conv.provider)?.displayName ?? conv.provider
         if conv.model.isEmpty { return pName }
@@ -2729,6 +2750,7 @@ struct MobileModelPickerSheet: View {
     @ObservedObject var chatStore: MobileChatStore
     @ObservedObject var netHealth: NetworkHealthMonitor
     let onOpenKeys: () -> Void
+    let onOpenAutoSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var search = ""
@@ -3057,25 +3079,53 @@ struct MobileModelPickerSheet: View {
                             .padding(.vertical, 6)
                         }
                     } else {
-                        if selectedSource == .all && quickFilter == .all && ready.count >= 2 && (q.isEmpty || "авто auto".contains(q)) {
-                            Section("Умный режим") {
-                                Button {
-                                    chatStore.updateActiveModel(provider: "auto", model: "", reasoningEffort: "auto")
-                                    dismiss()
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("Aether Auto")
-                                                .foregroundColor(.white)
-                                            Text("Автопереход при лимите 429 (\(ready.count) провайдеров)")
-                                                .font(.caption2)
-                                                .foregroundColor(.secondary)
+                        if selectedSource == .all && quickFilter == .all && ready.count >= 1 && (q.isEmpty || "авто auto".contains(q)) {
+                            Section("Умный режим Auto") {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        chatStore.updateActiveModel(provider: "auto", model: "", reasoningEffort: "auto")
+                                        dismiss()
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text("Aether Auto")
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundColor(.white)
+                                                    Text(chatStore.preferences.autoRouter.strategy.shortLabel)
+                                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                        .foregroundColor(Color(red: 0.14, green: 0.88, blue: 0.44))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color(red: 0.14, green: 0.88, blue: 0.44).opacity(0.16))
+                                                        .clipShape(Capsule())
+                                                }
+                                                let lockNote = chatStore.preferences.autoRouter.freeAndSubscriptionOnly ? " · Только 0 ₽" : ""
+                                                Text("Подбор модели под задачу (\(ready.count) пров.\(lockNote))")
+                                                    .font(.caption2)
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            Spacer()
+                                            if conv?.provider == "auto" {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .foregroundColor(Color(red: 0.14, green: 0.88, blue: 0.44))
+                                            }
                                         }
-                                        Spacer()
-                                        if conv?.provider == "auto" {
-                                            Image(systemName: "checkmark").foregroundColor(.white)
-                                        }
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        onOpenAutoSettings()
+                                    } label: {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.white.opacity(0.85))
+                                            .frame(width: 32, height: 32)
+                                            .background(Color.white.opacity(0.08))
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.borderless)
                                 }
                             }
                         }
@@ -3721,6 +3771,7 @@ struct MobileSettingsAndGatewaySheet: View {
     var initialTab: AetherSettingsTab = .general
     let onOpenKeys: () -> Void
     let onOpenSSH: () -> Void
+    let onOpenAutoSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: AetherSettingsTab = .general
@@ -3785,6 +3836,34 @@ struct MobileSettingsAndGatewaySheet: View {
 
     @ViewBuilder
     private var generalTab: some View {
+        Section(
+            header: Text("Умный Aether Auto"),
+            footer: Text("Настройка стратегии (цена / скорость / качество / баланс), порядка провайдеров, любимых моделей под каждую задачу и тест маршрутизации.")
+        ) {
+            Button {
+                onOpenAutoSettings()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .foregroundColor(Color(red: 0.14, green: 0.88, blue: 0.44))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Настроить Aether Auto")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.white)
+                        let cfg = chatStore.preferences.autoRouter
+                        let lockStr = cfg.freeAndSubscriptionOnly ? " · Только 0 ₽" : (cfg.maxOutputPriceRubPerMillion > 0 ? " · до \(Int(cfg.maxOutputPriceRubPerMillion)) ₽/1M" : "")
+                        Text("\(cfg.strategy.label)\(lockStr)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+
         Section(
             header: Text("Параметры ИИ и моделей"),
             footer: Text("Универсальный режим сам выбирает самый быстрый путь: обычный ответ, мгновенный график, поиск в сети, калькулятор или Python/SSH.")

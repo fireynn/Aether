@@ -98,6 +98,7 @@ struct MobileChatPreferences: Codable {
     var strictTokenSaver: Bool = false
     var autoPingOnLaunch: Bool = true
     var modelSpendStats: [String: ModelSpendStat] = [:]
+    var autoRouter: AutoRouterConfig = AutoRouterConfig()
 
     init() {}
 
@@ -124,6 +125,7 @@ struct MobileChatPreferences: Codable {
         case strictTokenSaver
         case autoPingOnLaunch
         case modelSpendStats
+        case autoRouter
     }
 
     init(from decoder: Decoder) throws {
@@ -150,6 +152,7 @@ struct MobileChatPreferences: Codable {
         strictTokenSaver = try c.decodeIfPresent(Bool.self, forKey: .strictTokenSaver) ?? false
         autoPingOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoPingOnLaunch) ?? true
         modelSpendStats = try c.decodeIfPresent([String: ModelSpendStat].self, forKey: .modelSpendStats) ?? [:]
+        autoRouter = try c.decodeIfPresent(AutoRouterConfig.self, forKey: .autoRouter) ?? AutoRouterConfig()
     }
 }
 
@@ -393,11 +396,6 @@ final class MobileChatStore: ObservableObject {
             return
         }
         if curProvider == "auto" {
-            if ready.count == 1, let only = ready.first {
-                conversations[idx].provider = only.rawValue
-                conversations[idx].model = router.defaultModel(for: only)
-                saveConversations()
-            }
             return
         }
         if let p = AetherProvider(rawValue: curProvider), !router.isReady(p) {
@@ -676,6 +674,7 @@ final class MobileChatStore: ObservableObject {
         attachmentMimeType: String? = nil,
         webSearchEnabled: Bool = false,
         sshStore: SSHProfileStore? = nil,
+        netHealth: NetworkHealthMonitor? = nil,
         router: ProviderRouter
     ) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -689,6 +688,33 @@ final class MobileChatStore: ObservableObject {
         let effort = conversations[convIdx].reasoningEffort
         let strictSaver = preferences.strictTokenSaver
         let persona = MobilePersona.find(conversations[convIdx].personaId)
+
+        // Smart Auto-Router planning (uses strategy, provider priority, per-task pins, live prices & pings!)
+        let isAutoProvider = (providerRaw.lowercased() == "auto")
+        let autoPlan: AutoRoutingPlan? = {
+            guard isAutoProvider else { return nil }
+            let hasVisualInput = (imageBase64 != nil)
+                || ((attachmentMimeType ?? "").lowercased().hasPrefix("image/"))
+            return AutoRouterEngine.plan(
+                prompt: trimmed,
+                hasImages: hasVisualInput,
+                personaId: persona.id,
+                config: preferences.autoRouter,
+                router: router,
+                liveModelsByProvider: liveModelsByProvider,
+                providerPings: netHealth?.providerPings ?? [:],
+                modelProbes: netHealth?.modelProbes ?? [:],
+                rubPerUsd: preferences.rubPerUsd > 0 ? preferences.rubPerUsd : 92.0
+            )
+        }()
+        let autoCandidatePairs: [(AetherProvider, String)]? = {
+            guard let plan = autoPlan, !plan.candidates.isEmpty else { return nil }
+            return plan.candidates.map { ($0.provider, $0.model.id) }
+        }()
+        let effectiveIsImageModel = isAutoProvider
+            ? (autoPlan?.taskKind == .imageGen)
+            : AetherModelInfo.isImageGenerationModel(id: model)
+
         let customSys = preferences.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         var sysParts: [String] = []
         if strictSaver {
@@ -708,7 +734,7 @@ final class MobileChatStore: ObservableObject {
         }
         let stagedUploadBase64 = attachmentBase64 ?? imageBase64
         let stagedUploadName = attachmentName ?? (imageBase64 != nil ? "photo.jpg" : nil)
-        let agentToolsActive = (persona.id != "chat" && !AetherModelInfo.isImageGenerationModel(id: model))
+        let agentToolsActive = (persona.id != "chat" && !effectiveIsImageModel)
         if agentToolsActive {
             let toolsPrompt = AgentToolEngine.buildToolsSystemPrompt(
                 modeId: persona.id,
@@ -738,15 +764,21 @@ final class MobileChatStore: ObservableObject {
             attachmentName: attachmentName,
             createdAt: nowMs()
         )
+        let initialReasoningNote: String = {
+            if let plan = autoPlan, preferences.autoRouter.showRoutingReason, !plan.candidates.isEmpty {
+                return "[\(plan.summaryLine)]\n"
+            }
+            return ""
+        }()
         let assistantId = UUID().uuidString
         let assistantMsg = MobileChatMessage(
             id: assistantId,
             role: "assistant",
             content: "",
-            reasoning: "",
-            provider: providerRaw,
-            model: model,
-            reasoningEffort: effort == "auto" ? nil : effort,
+            reasoning: initialReasoningNote,
+            provider: autoPlan?.primary?.provider.displayName ?? providerRaw,
+            model: autoPlan?.primary?.model.id ?? model,
+            reasoningEffort: (effort == "auto" ? autoPlan?.recommendedEffort : effort),
             imageBase64: nil,
             imageMimeType: nil,
             attachmentName: nil,
@@ -760,7 +792,11 @@ final class MobileChatStore: ObservableObject {
 
         isStreaming = true
         activeTurnLiveRub = 0.0
-        statusPhaseText = webSearchEnabled ? "Ищу в интернете…" : (AetherModelInfo.isImageGenerationModel(id: model) ? "Рисую изображение…" : "Думаю…")
+        if let top = autoPlan?.primary, preferences.autoRouter.showRoutingReason {
+            statusPhaseText = "Auto → \(top.shortModelName)…"
+        } else {
+            statusPhaseText = webSearchEnabled ? "Ищу в интернете…" : (effectiveIsImageModel ? "Рисую изображение…" : "Думаю…")
+        }
         haptic(.light)
 
         let rawHistory = Array(conversations[convIdx].messages.dropLast())
@@ -886,9 +922,10 @@ final class MobileChatStore: ObservableObject {
                 }
 
                 let effectiveEffort: String? = {
-                    if effort == "auto" { return nil }
-                    if strictSaver && (effort == "high" || effort == "xhigh") { return "low" }
-                    return effort
+                    let chosen = (effort == "auto") ? autoPlan?.recommendedEffort : effort
+                    guard let c = chosen, c != "auto" else { return nil }
+                    if strictSaver && (c == "high" || c == "xhigh") { return "low" }
+                    return c
                 }()
 
                 let maxAgentSteps = agentToolsActive ? 6 : 1
@@ -909,7 +946,8 @@ final class MobileChatStore: ObservableObject {
                         temperature: temp,
                         reasoningEffort: effectiveEffort,
                         enableWebSearch: webSearchEnabled && stepCount == 1,
-                        maxTokens: strictSaver ? 1024 : nil
+                        maxTokens: strictSaver ? 1024 : nil,
+                        autoCandidates: autoCandidatePairs
                     ) { event in
                         DispatchQueue.main.async {
                             guard let cIdx = self.conversations.firstIndex(where: { $0.id == convId }),
@@ -1243,7 +1281,7 @@ final class MobileChatStore: ObservableObject {
         }
     }
 
-    func regenerateLast(router: ProviderRouter, sshStore: SSHProfileStore? = nil) {
+    func regenerateLast(router: ProviderRouter, sshStore: SSHProfileStore? = nil, netHealth: NetworkHealthMonitor? = nil) {
         guard !isStreaming, let idx = activeIndex() else { return }
         let msgs = conversations[idx].messages
         guard msgs.count >= 2, msgs.last?.role == "assistant" else { return }
@@ -1257,11 +1295,12 @@ final class MobileChatStore: ObservableObject {
             imageBase64: lastUser.imageBase64,
             imageMimeType: lastUser.imageMimeType,
             sshStore: sshStore,
+            netHealth: netHealth,
             router: router
         )
     }
 
-    func editAndResend(messageId: String, newPrompt: String, router: ProviderRouter, sshStore: SSHProfileStore? = nil) {
+    func editAndResend(messageId: String, newPrompt: String, router: ProviderRouter, sshStore: SSHProfileStore? = nil, netHealth: NetworkHealthMonitor? = nil) {
         let clean = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !isStreaming, let idx = activeIndex() else { return }
         guard let msgIdx = conversations[idx].messages.firstIndex(where: { $0.id == messageId }) else { return }
@@ -1273,6 +1312,7 @@ final class MobileChatStore: ObservableObject {
             imageBase64: orig.imageBase64,
             imageMimeType: orig.imageMimeType,
             sshStore: sshStore,
+            netHealth: netHealth,
             router: router
         )
     }
